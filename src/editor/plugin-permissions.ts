@@ -150,6 +150,31 @@ export function isKnownPermission(p: string): boolean {
   return Object.prototype.hasOwnProperty.call(PLUGIN_PERMISSIONS, p);
 }
 
+/** Features THIS build implements inside a permission's methods: a new
+ *  field or option that an older build would ignore or refuse without
+ *  saying why. Ids use the permission grammar,
+ *  `<permission or namespace>.<method>.<feature>`. Like permissions, a
+ *  feature id is never renamed or removed once released; add one for
+ *  every such field (`api.supports` reports it). */
+export const PLUGIN_FEATURES: ReadonlySet<string> = Object.freeze(
+  new Set<string>([
+    // `doc.read(…, { formatting: true })` (PluginTextSpan lists).
+    'doc.read.formatting',
+    // `PluginCard.bodyRead` (read-aloud ranges).
+    'doc.read.bodyRead',
+  ]),
+);
+
+export function isKnownFeature(f: string): boolean {
+  return PLUGIN_FEATURES.has(f);
+}
+
+/** `api.supports(id)`: whether this build implements a permission or a
+ *  feature id, granted or not. Anything that isn't a string is false. */
+export function supportsId(id: unknown): boolean {
+  return typeof id === 'string' && (isKnownPermission(id) || isKnownFeature(id));
+}
+
 /** This sanitizer normalizes an untrusted permission list: strings of the right format
  *  only, deduplicated, capped, sorted. Never throws; anything that isn't
  *  an array yields []. */

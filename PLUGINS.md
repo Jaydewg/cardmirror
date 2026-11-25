@@ -557,6 +557,10 @@ export interface CardMirrorPluginApi {
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
+  /** Whether this build implements a permission id (`'doc.create'`) or a
+   *  feature id (`'doc.read.formatting'`), granted or not. Builds before
+   *  it lack it: `api.supports?.(id) === true` is the check. */
+  supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
   /** `files.data`. */
@@ -610,6 +614,10 @@ export interface CardMirrorPluginApi {
   `status` field for the HTTP result.
 - `docInfo()` - `docId` and `docTitle` of the focused document, or
   `null` when there is none or the doc has no id yet.
+- `supports(id)` - whether this build implements a permission id or a
+  feature id, whether or not your plugin has it. See "Feature
+  detection" below. Builds before it lack the method, so call it as
+  `api.supports?.(id) === true`.
 - `showToast(message)` - a transient notification in the app.
 - `storage` - per-plugin persistent key-value storage. Values must be
   JSON-serializable. The `__settings` key is reserved (section 2).
@@ -684,6 +692,29 @@ if (r.status === 'granted') await r.api.collab?.join(address);
 - `request` exists on every build that has `api.permissions`. Older
   builds have neither, so feature-detect with
   `api.permissions?.request`.
+
+#### Feature detection (`api.supports`)
+
+A method's presence tells you its permission is granted. It doesn't tell you whether this build understands a newer **field** on that method. An older build may ignore a field it doesn't know, or refuse the whole call with a vague `bad-request`. So every field like that gets a **feature id**, and `api.supports(id)` says whether this build implements it:
+
+```ts
+if (api.supports?.('doc.read.formatting')) {
+  const snap = api.doc?.read?.(undefined, { formatting: true });
+} else {
+  // Older CardMirror: plain text only, or tell the user to update.
+}
+```
+
+- Feature ids look like permission ids: `<permission or namespace>.<method>.<feature>`.
+- `supports` also takes permission ids (`api.supports?.('net.fetch')`). Unlike `permissions.status`, it answers for permissions you didn't declare, which helps decide whether to ask for one at all.
+- It reports what the build implements, not what you were granted. A supported feature still needs its permission.
+- Ids are never renamed or removed once released. An id this build doesn't know returns `false`, never an error.
+- Builds before `supports` existed don't have it, and `api.supports?.(id) === true` is then false. Fall back to the checks each section gives (such as `card.formatting !== undefined`).
+
+| Feature id | What it covers |
+| --- | --- |
+| `doc.read.formatting` | `doc.read(docUid, { formatting: true })` and the `formatting` span lists |
+| `doc.read.bodyRead` | `PluginCard.bodyRead` read-aloud ranges |
 
 #### Documents: `docUid` and `docId`
 
@@ -865,7 +896,7 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 - Spans of different styles overlap freely. Spans with the same style and color never overlap, and adjacent ones are merged. Lists are sorted by `from`.
 - Only direct formatting is reported. What a paragraph's own style implies (tags are bold, cite paragraphs are small) is not, so render each part with its usual look and apply spans on top.
 - The option costs a pass over every text run. Ask for it when you need it (an export, an analysis), not on every `events.onDocChange`.
-- Builds before it existed ignore the option. Check `card.formatting !== undefined`.
+- Builds before it existed ignore the option. Check `api.supports?.('doc.read.formatting')` first, or `card.formatting !== undefined` after the call.
 
 <!-- permission-table:start -->
 <!-- Generated from src/editor/plugin-permissions.ts and src/editor/plugin-call-rules.ts. Do not edit by hand: run `npm run docs:permissions`. -->

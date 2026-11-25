@@ -50,9 +50,9 @@ beforeEach(() => {
 });
 
 describe('api surface by grant', () => {
-  it('without grants: exactly the v1 keys plus `permissions`', () => {
+  it('without grants: exactly the v1 keys plus `permissions` and `supports`', () => {
     const api = createPluginApi('demo', deps);
-    expect(Object.keys(api).sort()).toEqual([...V1_KEYS, 'permissions'].sort());
+    expect(Object.keys(api).sort()).toEqual([...V1_KEYS, 'permissions', 'supports'].sort());
     expect(api.ui).toBeUndefined();
     expect(api.permissions!.list()).toEqual([]);
   });
@@ -70,6 +70,17 @@ describe('api surface by grant', () => {
     expect(api.permissions!.status('files.data')).toBe('undeclared');
     const granted = createPluginApi('demo', deps, grant(['ui.dialogs']));
     expect(granted.permissions!.status('ui.dialogs')).toBe('granted');
+  });
+
+  it('supports answers for permission and feature ids, granted or not', () => {
+    const api = createPluginApi('demo', deps);
+    expect(api.supports!('doc.edit')).toBe(true); // not declared, still implemented
+    expect(api.supports!('doc.read.formatting')).toBe(true);
+    expect(api.supports!('doc.read.bodyRead')).toBe(true);
+    expect(api.supports!('made.up')).toBe(false);
+    expect(api.supports!('doc.read.made')).toBe(false);
+    expect(api.supports!(42 as unknown as string)).toBe(false);
+    expect(api.supports!('hasOwnProperty')).toBe(false);
   });
 
   it('the grant snapshot cannot be mutated by the plugin', () => {

@@ -54,6 +54,15 @@ describe('createFakePluginApi', () => {
     expect(createFakePluginApi({ declared: ['made.up'] }).api.permissions!.status('made.up')).toBe('unsupported');
   });
 
+  it('supports: the host\'s ids, minus what `unsupported` hides', () => {
+    const { api } = createFakePluginApi({ unsupported: ['doc.read.bodyRead', 'net.fetch'] });
+    expect(api.supports!('doc.read.formatting')).toBe(true);
+    expect(api.supports!('doc.edit')).toBe(true);
+    expect(api.supports!('doc.read.bodyRead')).toBe(false);
+    expect(api.supports!('net.fetch')).toBe(false);
+    expect(api.supports!('made.up')).toBe(false);
+  });
+
   it('uses your implementations and records hooks you didn\'t implement', async () => {
     const opened: unknown[] = [];
     const fake = createFakePluginApi({
