@@ -715,6 +715,7 @@ if (api.supports?.('doc.read.formatting')) {
 | --- | --- |
 | `doc.read.formatting` | `doc.read(docUid, { formatting: true })` and the `formatting` span lists |
 | `doc.read.bodyRead` | `PluginCard.bodyRead` read-aloud ranges |
+| `doc.insert.paragraphs` | `doc.insert({ paragraphs })` formatted insert |
 
 #### Documents: `docUid` and `docId`
 
@@ -834,6 +835,34 @@ const r = await api.doc?.insert?.({
 ```
 
 Each call is one undo step, and Repeat (Mod-Y) never replays it. An insert is refused, never silently dropped, in read mode, for spectators, inside live views and linked copies, and in AI-locked regions. `{ after: id }` inserts at the end of that heading's section or card.
+
+##### Formatted paragraphs (`paragraphs`)
+
+Instead of `text`, pass `paragraphs`: one entry per paragraph, using the same span format `doc.read(…, { formatting: true })` returns. A card you read can go back in unchanged. Check `api.supports?.('doc.insert.paragraphs')` first, because older builds refuse the call with `bad-request`.
+
+```ts
+const r = await api.doc?.insert?.({
+  paragraphs: [
+    { role: 'block', text: 'Advantage two' },
+    { role: 'tag',   text: 'Warming is real' },
+    { role: 'cite',  text: 'Smith 24, professor', formatting: [{ from: 0, to: 8, style: 'cite' }] },
+    { role: 'body',  text: 'Read this, not this.',
+      formatting: [{ from: 0, to: 9, style: 'highlight', color: 'yellow' }, { from: 0, to: 9, style: 'underline' }] },
+  ],
+  at: 'end',
+});
+// { ok: true, ignoredStyles?: string[] } | { ok: false, error }
+```
+
+- `role` is `'pocket' | 'hat' | 'block' | 'tag' | 'analytic' | 'cite' | 'body' | 'undertag'`. A `tag` starts a card and an `analytic` starts an analytic unit. The `cite`, `body` and `undertag` entries after it go inside that card or unit, until the next heading.
+- `cite`, `body` and `undertag` entries **before** the first heading go where `role: 'card'` text goes: into the card at the target, or as plain paragraphs outside a card. The headings and cards that follow are placed at the nearest outline slot, the same place a dragged heading would land, so they never split a card.
+- `text` is one paragraph, with no line breaks. Spans use `[from, to)` offsets into `text`. Different styles may overlap.
+- `cite` and `emphasis` can't overlap on the same characters. Where they do, `emphasis` wins. Either one replaces `underline` in body text, matching what the editor does.
+- An unknown highlight color becomes yellow. `shading` needs `#rrggbb`.
+- A style this build doesn't know is skipped, and its name is listed in `ignoredStyles`. It is never applied silently.
+- Each paragraph carries only the formatting you send. Text without spans is plain.
+- The whole call is one undo step. Heading ids are new: `headingId`s from a card you read are never reused.
+- Any of these makes the call `bad-request`: both `text` and `paragraphs`, an empty or non-array `paragraphs`, more than 2,000 entries, more than 100,000 characters in total, an unknown role, a line break in `text`, or a span out of range.
 
 #### Events (`doc.events` → `api.events`)
 

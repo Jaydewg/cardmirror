@@ -77,6 +77,7 @@ describe('api surface by grant', () => {
     expect(api.supports!('doc.edit')).toBe(true); // not declared, still implemented
     expect(api.supports!('doc.read.formatting')).toBe(true);
     expect(api.supports!('doc.read.bodyRead')).toBe(true);
+    expect(api.supports!('doc.insert.paragraphs')).toBe(true);
     expect(api.supports!('made.up')).toBe(false);
     expect(api.supports!('doc.read.made')).toBe(false);
     expect(api.supports!(42 as unknown as string)).toBe(false);

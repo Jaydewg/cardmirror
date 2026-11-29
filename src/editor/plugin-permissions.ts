@@ -162,6 +162,8 @@ export const PLUGIN_FEATURES: ReadonlySet<string> = Object.freeze(
     'doc.read.formatting',
     // `PluginCard.bodyRead` (read-aloud ranges).
     'doc.read.bodyRead',
+    // `doc.insert({ paragraphs })` (formatted paragraphs).
+    'doc.insert.paragraphs',
   ]),
 );
 

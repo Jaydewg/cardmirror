@@ -10,26 +10,59 @@
  *   `locked`, an unknown heading → `not-found`.
  */
 import { closeHistory } from 'prosemirror-history';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { coordinatorBlocks } from '../ai/edit-coordinator.js';
 import { collabCopresenceFor, collabPluginSourceFor } from '../collab/collab-hooks.js';
 import { buildExternalInsertTransaction, type ExternalInsertRole } from '../external-insert.js';
 import { collectHeadings, computeHeadingRange } from '../headings.js';
+import { insertAtCursorPos } from '../insert-position.js';
+import { newHeadingId } from '../../schema/ids.js';
+import type { PluginTextSpan } from './doc-read.js';
+import { cleanSpans, spansToText } from './text-spans.js';
 import { inMirroredContent } from '../plugin-jump.js';
 import { REPEAT_IGNORE_META } from '../repeat-last-action.js';
 
 /** Transaction meta naming the plugin that made an edit. */
 export const PLUGIN_EDIT_META = 'cm-plugin-edit';
-/** Largest insert one call may make. */
+/** Largest insert one call may make (all paragraphs' text together). */
 export const PLUGIN_INSERT_MAX_CHARS = 100_000;
+/** Most `paragraphs` one call may carry. */
+export const PLUGIN_INSERT_MAX_PARAGRAPHS = 2_000;
 
 export type PluginInsertRole = ExternalInsertRole;
 const ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic', 'body', 'card', 'cite', 'inline']);
 
-export interface PluginInsertRequest {
-  /** Lines become paragraphs / headings per `role`. */
+/** What one `paragraphs` entry becomes. Heading roles are the outline
+ *  levels; `tag` / `analytic` start a card / analytic unit that the
+ *  following `cite` / `body` / `undertag` entries fill. */
+export type PluginParagraphRole =
+  | 'pocket'
+  | 'hat'
+  | 'block'
+  | 'tag'
+  | 'analytic'
+  | 'cite'
+  | 'body'
+  | 'undertag';
+
+/** One paragraph of a formatted insert, in `doc.read`'s vocabulary:
+ *  `formatting` uses the same `PluginTextSpan` offsets into `text`. */
+export interface PluginInsertParagraph {
+  role: PluginParagraphRole;
+  /** One paragraph: no line breaks. */
   text: string;
+  formatting?: PluginTextSpan[];
+}
+
+export interface PluginInsertRequest {
+  /** Lines become paragraphs / headings per `role`. Give either `text`
+   *  or `paragraphs`, not both. */
+  text?: string;
+  /** Formatted paragraphs, one undo step for all of them (feature id
+   *  `doc.insert.paragraphs`; `role` and `newParagraph` don't apply). */
+  paragraphs?: PluginInsertParagraph[];
   /** What the text becomes. Default `card` (body paragraphs). Heading
    *  roles insert a heading; `tag` / `analytic` insert a one-heading card
    *  or unit. */
@@ -51,19 +84,151 @@ export type PluginEditError =
   | 'locked'
   | 'bad-request';
 
-export type PluginEditResult = { ok: true } | { ok: false; error: PluginEditError };
+export type PluginEditResult =
+  /** `ignoredStyles`: span styles this build doesn't know, skipped (only
+   *  when there were any). */
+  | { ok: true; ignoredStyles?: string[] }
+  | { ok: false; error: PluginEditError };
+
+const PARAGRAPH_ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic', 'cite', 'body', 'undertag']);
+const HEADING_ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic']);
+/** Roles whose textblock is structural (underline_direct). */
+const STRUCTURAL_ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic', 'undertag']);
+
+interface CleanParagraph {
+  role: PluginParagraphRole;
+  text: string;
+  spans: NonNullable<ReturnType<typeof cleanSpans>>;
+}
+
+/** Validate an untrusted `paragraphs` list; null when malformed. */
+function cleanParagraphs(
+  raw: unknown,
+  ignored: Set<string>,
+): CleanParagraph[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > PLUGIN_INSERT_MAX_PARAGRAPHS) return null;
+  const out: CleanParagraph[] = [];
+  let chars = 0;
+  for (const p of raw as unknown[]) {
+    if (!p || typeof p !== 'object') return null;
+    const { role, text, formatting } = p as Record<string, unknown>;
+    if (typeof role !== 'string' || !PARAGRAPH_ROLES.has(role)) return null;
+    if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
+    chars += text.length;
+    if (chars > PLUGIN_INSERT_MAX_CHARS) return null;
+    const spans = cleanSpans(formatting, text.length, ignored);
+    if (!spans) return null;
+    out.push({ role: role as PluginParagraphRole, text, spans });
+  }
+  return out;
+}
+
+/** Whether the selection sits inside a card / analytic unit. */
+function inCardContainer(state: EditorState): boolean {
+  const $from = state.selection.$from;
+  for (let d = $from.depth; d > 0; d--) {
+    const t = $from.node(d).type.name;
+    if (t === 'card' || t === 'analytic_unit') return true;
+  }
+  return false;
+}
+
+/**
+ * Build a `paragraphs` insert against `state` (selection = the target).
+ *
+ * - Leading `cite` / `body` / `undertag` entries (before any heading)
+ *   land where `role: 'card'` text does: into the card at the cursor, or
+ *   as doc-level blocks (`body` as a plain paragraph) — a fresh sibling
+ *   at the cursor, the cursor's trailing text joining the last one.
+ * - From the first heading on, the rest is one block fragment placed at
+ *   the outline slot a drag would use (cards are never split): a `tag`
+ *   / `analytic` opens a card / unit that the following non-heading
+ *   entries fill; after a pocket / hat / block they are doc-level blocks.
+ */
+function buildParagraphsTransaction(state: EditorState, paras: CleanParagraph[]): Transaction | null {
+  const { schema } = state;
+  const node = (name: string, p: CleanParagraph, attrs?: Record<string, unknown>): PMNode | null => {
+    const type = schema.nodes[name];
+    if (!type) return null;
+    return type.create(attrs ?? null, spansToText(schema, p.text, p.spans, STRUCTURAL_ROLES.has(p.role)));
+  };
+  const looseName = (role: PluginParagraphRole, inCard: boolean): string =>
+    role === 'cite' ? 'cite_paragraph' : role === 'undertag' ? 'undertag' : inCard ? 'card_body' : 'paragraph';
+
+  const firstHeading = paras.findIndex((p) => HEADING_ROLES.has(p.role));
+  const lead = firstHeading < 0 ? paras : paras.slice(0, firstHeading);
+  const rest = firstHeading < 0 ? [] : paras.slice(firstHeading);
+
+  let tr = state.tr;
+  if (lead.length > 0) {
+    const inCard = inCardContainer(state);
+    const nodes: PMNode[] = [];
+    for (const p of lead) {
+      const n = node(looseName(p.role, inCard), p);
+      if (!n) return null;
+      nodes.push(n);
+    }
+    tr = tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 1));
+  }
+
+  if (rest.length > 0) {
+    const blocks: PMNode[] = [];
+    let container: { name: 'card' | 'analytic_unit'; children: PMNode[] } | null = null;
+    const close = (): boolean => {
+      if (!container) return true;
+      const type = schema.nodes[container.name];
+      if (!type) return false;
+      blocks.push(type.create(null, container.children));
+      container = null;
+      return true;
+    };
+    for (const p of rest) {
+      if (HEADING_ROLES.has(p.role)) {
+        if (!close()) return null;
+        const heading = node(p.role, p, { id: newHeadingId() });
+        if (!heading) return null;
+        if (p.role === 'tag' || p.role === 'analytic') {
+          container = { name: p.role === 'tag' ? 'card' : 'analytic_unit', children: [heading] };
+        } else {
+          blocks.push(heading);
+        }
+      } else {
+        const n = node(looseName(p.role, container != null), p);
+        if (!n) return null;
+        if (container) (container as { children: PMNode[] }).children.push(n);
+        else blocks.push(n);
+      }
+    }
+    if (!close()) return null;
+    const content = Fragment.fromArray(blocks);
+    const at = insertAtCursorPos(tr.doc, tr.selection.head, content);
+    tr = tr.insert(at, content);
+    tr.setSelection(Selection.near(tr.doc.resolve(at + content.size), -1));
+  }
+  tr.setStoredMarks([]);
+  return tr;
+}
 
 /** Build the insert against `state`. Pure: no dispatch. */
 export function buildPluginInsert(
   state: EditorState,
   req: PluginInsertRequest,
   pluginId: string,
-): { tr: Transaction } | { error: PluginEditError } {
-  if (!req || typeof req.text !== 'string' || req.text.length > PLUGIN_INSERT_MAX_CHARS) {
+): { tr: Transaction; ignoredStyles?: string[] } | { error: PluginEditError } {
+  if (!req || typeof req !== 'object') return { error: 'bad-request' };
+  const hasText = req.text !== undefined;
+  const hasParagraphs = req.paragraphs !== undefined;
+  if (hasText === hasParagraphs) return { error: 'bad-request' };
+  const ignored = new Set<string>();
+  let paras: CleanParagraph[] | null = null;
+  if (hasParagraphs) {
+    paras = cleanParagraphs(req.paragraphs, ignored);
+    if (!paras) return { error: 'bad-request' };
+  } else if (typeof req.text !== 'string' || req.text.length > PLUGIN_INSERT_MAX_CHARS) {
     return { error: 'bad-request' };
   }
   const role = req.role ?? 'card';
-  if (!ROLES.has(role)) return { error: 'bad-request' };
+  if (!paras && !ROLES.has(role)) return { error: 'bad-request' };
   const at = req.at ?? 'cursor';
 
   let target: Selection;
@@ -88,11 +253,13 @@ export function buildPluginInsert(
   // the live state (a selection change doesn't alter the doc, so the
   // builder's steps apply unchanged).
   const base = target.eq(state.selection) ? state : state.apply(state.tr.setSelection(target));
-  const built = buildExternalInsertTransaction(base, {
-    text: req.text,
-    role,
-    newParagraph: req.newParagraph !== false,
-  });
+  const built = paras
+    ? buildParagraphsTransaction(base, paras)
+    : buildExternalInsertTransaction(base, {
+        text: req.text as string,
+        role,
+        newParagraph: req.newParagraph !== false,
+      });
   if (!built) return { error: 'bad-request' };
   let tr = state.tr;
   if (base !== state) tr.setSelection(target);
@@ -105,7 +272,7 @@ export function buildPluginInsert(
   tr.setMeta(REPEAT_IGNORE_META, true); // Mod-Y must not repeat a plugin's edit
   tr.setMeta(PLUGIN_EDIT_META, pluginId);
   if (at === 'cursor') tr.scrollIntoView();
-  return { tr };
+  return ignored.size > 0 ? { tr, ignoredStyles: [...ignored].sort() } : { tr };
 }
 
 const viewDestroyed = (view: EditorView): boolean =>
@@ -133,7 +300,7 @@ export function runPluginInsert(
       // second — isolate so this edit is its own step there too.
       collabPluginSourceFor(uid)?.isolateNextStep?.();
       view.dispatch(built.tr);
-      resolve({ ok: true });
+      resolve(built.ignoredStyles ? { ok: true, ignoredStyles: built.ignoredStyles } : { ok: true });
     }, 0);
   });
 }

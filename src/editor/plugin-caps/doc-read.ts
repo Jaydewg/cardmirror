@@ -11,6 +11,7 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { collectCiteText, collectHeadings } from '../headings.js';
 import { countCards, countReadAloudSplit, isHighlightedRead } from '../word-count.js';
+import { textSpans } from './text-spans.js';
 
 export type PluginHeadingType = 'pocket' | 'hat' | 'block' | 'tag' | 'analytic';
 
@@ -196,72 +197,4 @@ export function readRanges(block: PMNode): [number, number][] {
     return false;
   });
   return out;
-}
-
-/** The styles (with colors) one text run carries. */
-function runStyles(node: PMNode): { style: PluginTextStyle; color?: string }[] {
-  const out: { style: PluginTextStyle; color?: string }[] = [];
-  for (const m of node.marks) {
-    switch (m.type.name) {
-      case 'highlight': {
-        const color = String(m.attrs['color'] ?? 'yellow');
-        if (color !== 'none') out.push({ style: 'highlight', color });
-        break;
-      }
-      case 'shading': {
-        const hex = String(m.attrs['color'] ?? 'D2D2D2').replace(/^#/, '').toLowerCase();
-        out.push({ style: 'shading', color: `#${/^[0-9a-f]{6}$/.test(hex) ? hex : 'd2d2d2'}` });
-        break;
-      }
-      case 'underline_mark':
-      case 'underline_direct':
-        if (!out.some((s) => s.style === 'underline')) out.push({ style: 'underline' });
-        break;
-      case 'emphasis_mark':
-        out.push({ style: 'emphasis' });
-        break;
-      case 'cite_mark':
-        out.push({ style: 'cite' });
-        break;
-      case 'bold':
-        out.push({ style: 'bold' });
-        break;
-      case 'italic':
-        out.push({ style: 'italic' });
-        break;
-    }
-  }
-  return out;
-}
-
-/** Formatting spans of one textblock, with offsets into its
- *  `textContent` (text-node characters only, as in `readRanges`). */
-export function textSpans(block: PMNode): PluginTextSpan[] {
-  const out: PluginTextSpan[] = [];
-  /** Open span per style+color key, extendable while runs stay adjacent. */
-  const open = new Map<string, PluginTextSpan>();
-  let offset = 0;
-  block.descendants((node) => {
-    if (!node.isText) return true;
-    const len = node.text?.length ?? 0;
-    if (len === 0) return false;
-    for (const s of runStyles(node)) {
-      const key = s.color ? `${s.style}|${s.color}` : s.style;
-      const prev = open.get(key);
-      if (prev && prev.to === offset) {
-        prev.to = offset + len;
-      } else {
-        const span: PluginTextSpan =
-          s.color ? { from: offset, to: offset + len, style: s.style, color: s.color }
-                  : { from: offset, to: offset + len, style: s.style };
-        out.push(span);
-        open.set(key, span);
-      }
-    }
-    offset += len;
-    return false;
-  });
-  // Pushed in order of first appearance, so already sorted by `from`;
-  // stable-sort anyway to keep the documented order independent of that.
-  return out.sort((a, b) => a.from - b.from);
 }

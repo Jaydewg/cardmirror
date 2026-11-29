@@ -16,7 +16,14 @@ export type {
   PluginTextSpan,
   PluginTextStyle,
 } from './doc-read.js';
-export type { PluginEditError, PluginEditResult, PluginInsertRequest, PluginInsertRole } from './doc-edit.js';
+export type {
+  PluginEditError,
+  PluginEditResult,
+  PluginInsertParagraph,
+  PluginInsertRequest,
+  PluginInsertRole,
+  PluginParagraphRole,
+} from './doc-edit.js';
 
 export interface PluginDocSnapshot extends PluginDocStructure {
   docUid: string;
@@ -35,9 +42,10 @@ export interface PluginDocApi {
    *  character spans — costlier, so ask only when you need it. Builds
    *  before it existed ignore the option: check `formatting !== undefined`. */
   read?(docUid?: string, opts?: PluginReadOptions): PluginDocSnapshot | null;
-  /** Insert text as cards / headings / body. One undo step per call;
-   *  refused (never silently dropped) in read mode, for spectators, in
-   *  live views / linked copies, and in AI-locked regions. */
+  /** Insert text as cards / headings / body, or formatted `paragraphs`
+   *  (check `api.supports?.('doc.insert.paragraphs')` first). One undo
+   *  step per call; refused (never silently dropped) in read mode, for
+   *  spectators, in live views / linked copies, and in AI-locked regions. */
   insert?(req: PluginInsertRequest & { docUid?: string }): Promise<PluginEditResult>;
   /** Scroll to a heading (an id from `read`: `PluginOutlineItem.id`,
    *  `PluginCard.headingId`, or a menu target's `headingId`) and put the
