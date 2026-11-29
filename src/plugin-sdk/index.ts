@@ -66,7 +66,13 @@ export type {
   PluginNoticeOptions,
   PluginNoticesApi,
 } from '../editor/plugin-api.js';
-export type { PluginDocContext, PluginFilesApi, PluginSaveResult } from '../editor/plugin-api.js';
+export type {
+  PluginDocContext,
+  PluginFilesApi,
+  PluginOpenHook,
+  PluginSaveHook,
+  PluginSaveResult,
+} from '../editor/plugin-api.js';
 export type {
   PluginCollabApi,
   PluginCrossServer,
@@ -81,16 +87,23 @@ export type {
 } from '../editor/plugin-api.js';
 export type {
   PluginCard,
+  PluginCardFormatting,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
+  PluginDocStructure,
   PluginEditError,
   PluginEditResult,
   PluginHeadingType,
+  PluginInsertParagraph,
   PluginInsertRequest,
   PluginInsertRole,
   PluginJumpTarget,
   PluginOutlineItem,
+  PluginParagraphRole,
+  PluginReadOptions,
+  PluginTextSpan,
+  PluginTextStyle,
 } from '../editor/plugin-api.js';
 export type {
   PluginDocChangeEvent,

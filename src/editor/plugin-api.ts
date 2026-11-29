@@ -16,7 +16,7 @@ import { extractSelection } from './plugin-extract.js';
 import { jumpToTokenInView } from './plugin-jump.js';
 import { getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
 import { parseSourceToken } from './plugin-source-token.js';
-import { permissionStatus, type PermissionStatus } from './plugin-permissions.js';
+import { permissionStatus, supportsId, type PermissionStatus } from './plugin-permissions.js';
 import type { CapabilityContext, PluginApiDeps } from './plugin-caps/context.js';
 import { buildUiApi, type PluginUiApi } from './plugin-caps/ui.js';
 import { buildFilesApi, type PluginFilesApi } from './plugin-caps/files.js';
@@ -32,7 +32,13 @@ import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey }
 
 export type { PluginApiDeps } from './plugin-caps/context.js';
 export type { PluginChoiceOption, PluginUiApi } from './plugin-caps/ui.js';
-export type { PluginDocContext, PluginFilesApi, PluginSaveResult } from './plugin-caps/files.js';
+export type {
+  PluginDocContext,
+  PluginFilesApi,
+  PluginOpenHook,
+  PluginSaveHook,
+  PluginSaveResult,
+} from './plugin-caps/files.js';
 export type {
   PluginCollabApi,
   PluginCrossServer,
@@ -48,16 +54,23 @@ export type {
 } from './plugin-caps/collab.js';
 export type {
   PluginCard,
+  PluginCardFormatting,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
+  PluginDocStructure,
   PluginEditError,
   PluginEditResult,
   PluginHeadingType,
+  PluginInsertParagraph,
   PluginInsertRequest,
   PluginInsertRole,
   PluginJumpTarget,
   PluginOutlineItem,
+  PluginParagraphRole,
+  PluginReadOptions,
+  PluginTextSpan,
+  PluginTextStyle,
 } from './plugin-caps/doc.js';
 export type {
   PluginDocChangeEvent,
@@ -225,6 +238,10 @@ export interface CardMirrorPluginApi {
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
+  /** Whether this build implements a permission id (`'doc.create'`) or a
+   *  feature id (`'doc.read.formatting'`), granted or not. Builds before
+   *  it lack it: `api.supports?.(id) === true` is the check. */
+  supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
   /** `files.data`. */
@@ -379,6 +396,7 @@ export function createPluginApi(
   });
   self = {
     permissions,
+    supports: (id: string) => supportsId(id),
     ...buildNamespaces({ pluginId, name: displayName, granted: grantSet, deps }, live),
     appVersion: deps.appVersion,
     extractSelection() {

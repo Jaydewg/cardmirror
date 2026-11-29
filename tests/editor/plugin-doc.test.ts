@@ -117,6 +117,83 @@ describe('doc.read bodyRead', () => {
   });
 });
 
+describe('doc.read formatting', () => {
+  const m = (name: string, attrs?: Record<string, unknown>) => marks[name]!.create(attrs ?? null);
+  const card = (...paras: PMNode[]): PMNode =>
+    nodes['doc']!.createChecked(null, [
+      nodes['hat']!.create({ id: 'h' }, [schema.text('Hat '), schema.text('one', [m('italic')])]),
+      nodes['card']!.create(null, [
+        nodes['tag']!.create({ id: 't' }, [schema.text('Tag '), schema.text('X', [m('highlight', { color: 'cyan' })])]),
+        ...paras,
+      ]),
+    ]);
+
+  it('is absent unless asked for', () => {
+    const r = readDocStructure(card(nodes['card_body']!.create(null, schema.text('x'))));
+    expect(r.cards[0]!.formatting).toBeUndefined();
+    expect(r.outline[0]!.formatting).toBeUndefined();
+  });
+
+  it('reports spans per part, parallel to the text fields', () => {
+    const doc = card(
+      nodes['cite_paragraph']!.create(null, [
+        schema.text('Smith 24', [m('cite_mark')]),
+        schema.text(' (prof)'),
+      ]),
+      nodes['card_body']!.create(null, [
+        schema.text('ab', [m('underline_mark'), m('highlight', { color: 'yellow' })]),
+        schema.text('cd', [m('underline_mark'), m('highlight', { color: 'green' })]),
+        schema.text('ef', [m('emphasis_mark'), m('highlight', { color: 'green' })]),
+        schema.text('gh', [m('highlight', { color: 'none' }), m('shading', { color: 'A0B1C2' })]),
+        schema.text('ij', [m('bold')]),
+      ]),
+      nodes['undertag']!.create(null, schema.text('u')),
+    );
+    const r = readDocStructure(doc, { formatting: true });
+    expect(r.outline.map((o) => o.formatting)).toEqual([
+      [{ from: 4, to: 7, style: 'italic' }],
+      [{ from: 4, to: 5, style: 'highlight', color: 'cyan' }],
+    ]);
+    const f = r.cards[0]!.formatting!;
+    expect(f.heading).toEqual([{ from: 4, to: 5, style: 'highlight', color: 'cyan' }]);
+    expect(f.citeParagraphs).toEqual([[{ from: 0, to: 8, style: 'cite' }]]);
+    expect(f.undertags).toEqual([[]]);
+    expect(f.body).toHaveLength(1);
+    expect(f.body[0]).toEqual([
+      { from: 0, to: 4, style: 'underline' }, // merged across the color change
+      { from: 0, to: 2, style: 'highlight', color: 'yellow' },
+      { from: 2, to: 6, style: 'highlight', color: 'green' }, // same color merged
+      { from: 4, to: 6, style: 'emphasis' },
+      { from: 6, to: 8, style: 'shading', color: '#a0b1c2' }, // 'none' highlight dropped
+      { from: 8, to: 10, style: 'bold' },
+    ]);
+  });
+
+  it('counts underline_direct (structural paragraphs) as underline', () => {
+    const doc = nodes['doc']!.createChecked(null, [
+      nodes['card']!.create(null, [
+        nodes['tag']!.create({ id: 't' }, schema.text('Tag', [m('underline_direct')])),
+      ]),
+    ]);
+    expect(readDocStructure(doc, { formatting: true }).cards[0]!.formatting!.heading).toEqual([
+      { from: 0, to: 3, style: 'underline' },
+    ]);
+  });
+
+  it('offsets match textContent across inline atoms', () => {
+    const doc = card(
+      nodes['card_body']!.create(null, [
+        schema.text('one'),
+        nodes['image']!.create(),
+        schema.text('two', [m('italic')]),
+      ]),
+    );
+    const c = readDocStructure(doc, { formatting: true }).cards[0]!;
+    const [span] = c.formatting!.body[0]!;
+    expect(c.body[0]!.slice(span!.from, span!.to)).toBe('two');
+  });
+});
+
 describe('doc.edit engine', () => {
   const state = (): EditorState => EditorState.create({ doc: sampleDoc(), plugins: [history()] });
 
@@ -148,6 +225,142 @@ describe('doc.edit engine', () => {
     expect(buildPluginInsert(state(), { text: 'x', role: 'table' as never }, 'demo')).toEqual({ error: 'bad-request' });
     expect(buildPluginInsert(state(), { text: 7 as never }, 'demo')).toEqual({ error: 'bad-request' });
     expect(buildPluginInsert(state(), { text: 'x'.repeat(100_001) }, 'demo')).toEqual({ error: 'bad-request' });
+  });
+});
+
+describe('doc.edit engine: paragraphs', () => {
+  const state = (): EditorState => EditorState.create({ doc: sampleDoc(), plugins: [history()] });
+  const insert = (req: Parameters<typeof buildPluginInsert>[1], st = state()) => {
+    const built = buildPluginInsert(st, req, 'demo');
+    if (!('tr' in built)) throw new Error(built.error);
+    return { st, built, next: st.apply(built.tr) };
+  };
+
+  it('builds cards from tag + cite + body, with formatting, as one undo step', () => {
+    const { st, built, next } = insert({
+      at: 'end',
+      paragraphs: [
+        { role: 'block', text: 'New block' },
+        { role: 'tag', text: 'Tag two', formatting: [{ from: 0, to: 3, style: 'underline' }] },
+        { role: 'cite', text: 'Jones 25, prof', formatting: [{ from: 0, to: 8, style: 'cite' }] },
+        {
+          role: 'body',
+          text: 'Read me, skip me.',
+          formatting: [
+            { from: 0, to: 7, style: 'highlight', color: 'cyan' },
+            { from: 0, to: 4, style: 'underline' },
+          ],
+        },
+        { role: 'undertag', text: 'An undertag' },
+        { role: 'analytic', text: 'Analytic two' },
+        { role: 'body', text: 'Its body' },
+      ],
+    });
+    expect(built.ignoredStyles).toBeUndefined();
+    const s = readDocStructure(next.doc, { formatting: true });
+    expect(s.outline.slice(-3).map((o) => [o.type, o.text])).toEqual([
+      ['block', 'New block'],
+      ['tag', 'Tag two'],
+      ['analytic', 'Analytic two'],
+    ]);
+    const [card, unit] = s.cards.slice(-2);
+    expect(card).toMatchObject({
+      kind: 'card',
+      heading: 'Tag two',
+      cite: 'Jones 25',
+      body: ['Read me, skip me.'],
+      bodyRead: [[[0, 7]]],
+      undertags: ['An undertag'],
+    });
+    expect(card!.headingId).toMatch(/.+/);
+    expect(card!.formatting).toEqual({
+      heading: [{ from: 0, to: 3, style: 'underline' }],
+      citeParagraphs: [[{ from: 0, to: 8, style: 'cite' }]],
+      body: [[
+        { from: 0, to: 4, style: 'underline' },
+        { from: 0, to: 7, style: 'highlight', color: 'cyan' },
+      ]],
+      undertags: [[]],
+    });
+    expect(unit).toMatchObject({ kind: 'analytic', heading: 'Analytic two', body: ['Its body'] });
+    // Structural vs body underline (the named-style normalizer's rule).
+    let direct = 0;
+    let named = 0;
+    next.doc.descendants((n) => {
+      if (n.marks.some((m) => m.type.name === 'underline_direct')) direct++;
+      if (n.marks.some((m) => m.type.name === 'underline_mark')) named++;
+    });
+    expect([direct, named]).toEqual([1, 1]);
+    let undone = next;
+    undo(next, (tr) => (undone = next.apply(tr)));
+    expect(undone.doc.eq(st.doc)).toBe(true);
+  });
+
+  it('round-trips a card read with formatting', () => {
+    const st = state();
+    const src = readDocStructure(st.doc, { formatting: true }).cards[0]!;
+    const f = src.formatting!;
+    const { next } = insert(
+      {
+        at: 'end',
+        paragraphs: [
+          { role: 'tag', text: src.heading, formatting: f.heading },
+          ...src.citeParagraphs.map((text, i) => ({ role: 'cite' as const, text, formatting: f.citeParagraphs[i] })),
+          ...src.body.map((text, i) => ({ role: 'body' as const, text, formatting: f.body[i] })),
+        ],
+      },
+      st,
+    );
+    const copy = readDocStructure(next.doc, { formatting: true }).cards.at(-1)!;
+    expect({ ...copy, headingId: null }).toEqual({ ...src, headingId: null });
+  });
+
+  it('leading body paragraphs join the card at the target', () => {
+    const { next } = insert({ at: { after: TAG_ID }, paragraphs: [{ role: 'body', text: 'More evidence' }] });
+    expect(readDocStructure(next.doc).cards[0]!.body).toEqual(['Read this not this.', 'More evidence']);
+  });
+
+  it('skips and reports unknown styles; normalizes highlight colors and shading', () => {
+    const { built, next } = insert({
+      at: 'end',
+      paragraphs: [
+        {
+          role: 'tag',
+          text: 'Tag',
+        },
+        {
+          role: 'body',
+          text: 'abcdef',
+          formatting: [
+            { from: 0, to: 2, style: 'sparkle' as never },
+            { from: 0, to: 2, style: 'highlight', color: 'plaid' },
+            { from: 2, to: 4, style: 'shading', color: '#FFFF00' },
+          ],
+        },
+      ],
+    });
+    expect(built.ignoredStyles).toEqual(['sparkle']);
+    expect(readDocStructure(next.doc, { formatting: true }).cards.at(-1)!.formatting!.body[0]).toEqual([
+      { from: 0, to: 2, style: 'highlight', color: 'yellow' },
+      { from: 2, to: 4, style: 'shading', color: '#ffff00' },
+    ]);
+  });
+
+  it('refuses malformed requests', () => {
+    const bad = (req: unknown) => expect(buildPluginInsert(state(), req as never, 'demo')).toEqual({ error: 'bad-request' });
+    bad({});
+    bad({ text: 'x', paragraphs: [{ role: 'body', text: 'y' }] });
+    bad({ paragraphs: [] });
+    bad({ paragraphs: 'x' });
+    bad({ paragraphs: [{ role: 'card', text: 'x' }] });
+    bad({ paragraphs: [{ text: 'x' }] });
+    bad({ paragraphs: [{ role: 'body', text: 'two\nlines' }] });
+    bad({ paragraphs: [{ role: 'body', text: 'abc', formatting: [{ from: 2, to: 4, style: 'bold' }] }] });
+    bad({ paragraphs: [{ role: 'body', text: 'abc', formatting: [{ from: 1, to: 1, style: 'bold' }] }] });
+    bad({ paragraphs: [{ role: 'body', text: 'abc', formatting: [{ from: 0, to: 1, style: 'shading', color: 'red' }] }] });
+    bad({ paragraphs: [{ role: 'body', text: 'abc', formatting: {} }] });
+    bad({ paragraphs: Array.from({ length: 2_001 }, () => ({ role: 'body', text: 'x' })) });
+    bad({ paragraphs: [{ role: 'body', text: 'x'.repeat(60_000) }, { role: 'body', text: 'x'.repeat(40_001) }] });
   });
 });
 
@@ -184,6 +397,15 @@ describe('api.doc', () => {
     expect(snap).toMatchObject({ docUid: 'd1', docId: 'id-d1', title: 'd1.cmir' });
     expect(snap.cards).toHaveLength(2);
     expect(h.api().doc!.read!('missing')).toBeNull();
+  });
+
+  it('read passes { formatting: true } through and ignores junk options', () => {
+    const h = makeHarness({ d1: mount() });
+    h.register('demo', ['doc.read']);
+    expect(h.api().doc!.read!(undefined, { formatting: true })!.cards[0]!.formatting).toBeDefined();
+    expect(h.api().doc!.read!()!.cards[0]!.formatting).toBeUndefined();
+    expect(h.api().doc!.read!(undefined, { formatting: 'yes' } as never)!.cards[0]!.formatting).toBeUndefined();
+    expect(h.api().doc!.read!(undefined, 'formatting' as never)!.cards[0]!.formatting).toBeUndefined();
   });
 
   it('insert dispatches (deferred) and reports read mode instead of dropping silently', async () => {

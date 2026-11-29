@@ -21,7 +21,7 @@
  *   const results = fake.save({ docUid: 'u1', docId: 'd1', title: 'a.cmir' });
  */
 import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey } from '../editor/plugin-call-rules.js';
-import { isKnownPermission } from '../editor/plugin-permissions.js';
+import { isKnownPermission, supportsId } from '../editor/plugin-permissions.js';
 import type {
   CardMirrorPluginApi,
   PermissionStatus,
@@ -61,8 +61,9 @@ export interface FakePluginApiOptions {
   /** Permissions the plugin declared (default: `granted`). Drives
    *  `permissions.status` (`undeclared` for anything not listed). */
   declared?: readonly string[];
-  /** Simulate an older CardMirror that doesn't know these permissions:
-   *  `status()` says `unsupported` and their methods are absent. */
+  /** Simulate an older CardMirror that doesn't know these permissions
+   *  or feature ids: `status()` says `unsupported`, their methods are
+   *  absent, and `supports()` says false. */
   unsupported?: readonly string[];
   /** Simulate an older CardMirror that lacks individual methods, as
    *  `'namespace.method'` (e.g. `'collab.shareAddress'`). */
@@ -245,6 +246,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
     const api = {
       ...namespaces,
       appVersion: opts.appVersion ?? 'test',
+      supports: (id: string) => supportsId(id) && !unsupported.has(id),
       extractSelection: opts.core?.extractSelection ?? (() => ({ ok: false, error: 'no-active-doc' })),
       jumpToSource: opts.core?.jumpToSource ?? (async () => ({ ok: false, error: 'doc-not-open' })),
       flowApps: opts.core?.flowApps ?? (async () => []),
