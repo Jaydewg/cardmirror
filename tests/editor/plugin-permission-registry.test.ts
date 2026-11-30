@@ -218,6 +218,40 @@ describe('activate lifecycle', () => {
     err.mockRestore();
   });
 
+  it('an async activate\'s resolved cleanup runs before the next activation', async () => {
+    installPluginRegistry(recordingFactory().create);
+    setPluginConsent('demo', []);
+    const log: string[] = [];
+    let n = 0;
+    const activate = async (): Promise<() => void> => {
+      const k = ++n;
+      log.push(`activate ${k}`);
+      await Promise.resolve();
+      return () => void log.push(`cleanup ${k}`);
+    };
+    registerPluginDefinition(def({ permissions: ['ui.dialogs'], activate }));
+    await new Promise((r) => setTimeout(r, 0));
+    regrantPlugin('demo', ['ui.dialogs']);
+    expect(log).toEqual(['activate 1', 'cleanup 1', 'activate 2']);
+    await new Promise((r) => setTimeout(r, 0));
+    unregisterPlugin('demo');
+    expect(log).toEqual(['activate 1', 'cleanup 1', 'activate 2', 'cleanup 2']);
+  });
+
+  it('a cleanup resolved after the activation was superseded runs at once', async () => {
+    installPluginRegistry(recordingFactory().create);
+    setPluginConsent('demo', []);
+    const cleanup = vi.fn();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    registerPluginDefinition(def({ activate: async () => (await gate, cleanup) }));
+    unregisterPlugin('demo'); // before activate settled
+    expect(cleanup).not.toHaveBeenCalled();
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a non-function activate', () => {
     installPluginRegistry(recordingFactory().create);
     const res = registerPluginDefinition(def({ activate: 'nope' as never }));

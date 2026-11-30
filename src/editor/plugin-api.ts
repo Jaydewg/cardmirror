@@ -55,6 +55,8 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginCreateRequest,
+  PluginCreateResult,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
@@ -74,6 +76,7 @@ export type {
 } from './plugin-caps/doc.js';
 export type {
   PluginDocChangeEvent,
+  PluginDocLifecycleEvent,
   PluginEventsApi,
   PluginFocusEvent,
   PluginSelectionEvent,

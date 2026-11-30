@@ -2989,6 +2989,14 @@ class MultiPaneShell {
     if (rec) this.setFileForUid(rec.host.uid, file);
   }
 
+  /** Bring the doc with `uid` to the front of its slot (no-op when it is
+   *  already visible, or not open). Plugin `doc.jumpTo` raises its target
+   *  first, for the reason `findViewForDocId`'s `raise` gives. */
+  raiseDocByUid(uid: string): void {
+    const hit = this.findRecordByUid(uid);
+    if (hit) hit.slot.showRecord(hit.rec);
+  }
+
   /** The slot whose stack holds `uid`, and the record. Null when the doc
    *  was closed meanwhile. */
   private findRecordByUid(uid: string): { slot: Slot; rec: DocRecord } | null {
@@ -3695,6 +3703,20 @@ class MultiPaneShell {
     const tr = record.view.state.tr.setSelection(Selection.atEnd(record.view.state.doc));
     record.view.dispatch(tr);
     if (!slot.paneEl.hidden) record.view.focus();
+  }
+
+  /** Plugin `doc.create`: open `doc` as a new unsaved doc named `title`
+   *  in the focused slot (the first shown slot when none is focused) —
+   *  no slot picker, since the plugin call follows the user's own action
+   *  in that slot. Caret at the end, focused like `createNewDoc`. */
+  createPluginDoc(title: string, doc: PMNode): string | null {
+    const slot = this.focusedSlot ?? SLOT_IDS.map((id) => this.slots[id]).find((s) => this.slotShown(s)) ?? this.slots.slot1;
+    const record = buildDocRecord(title, doc, slot, { handle: null, format: null });
+    slot.push(record);
+    const tr = record.view.state.tr.setSelection(Selection.atEnd(record.view.state.doc));
+    record.view.dispatch(tr);
+    if (!slot.paneEl.hidden) record.view.focus();
+    return record.host.uid;
   }
 
   /** Create a fresh unsaved doc to hold a joining/resuming co-editing
@@ -4526,6 +4548,7 @@ export function mountMultiPaneShell(): void {
     onFilesOpen: (files) => shell!.onFilesOpen(files),
     showInContext: (req) => shell!.showInContext(req),
     onNewDoc: () => shell!.createNewDoc(),
+    createPluginDoc: (title, doc) => shell!.createPluginDoc(title, doc),
     toggleReadMode: () => shell!.toggleFocusedReadMode(),
     arrangeForSpeech: (side, pct) => shell!.arrangeForSpeech(side, pct),
     toggleReaderView: () => shell!.toggleFocusedReaderView(),
@@ -4551,6 +4574,7 @@ export function mountMultiPaneShell(): void {
     setFocusedDocId: (id) => shell!.setFocusedDocId(id),
     setDocIdForUid: (uid, id) => shell!.setDocIdForUid(uid, id),
     findViewForDocId: (id, opts) => shell!.findViewForDocId(id, opts),
+    raiseDocByUid: (uid) => shell!.raiseDocByUid(uid),
     getAllFilenames: () => shell!.getAllFilenames(),
     getFilenameForUid: (uid) => shell!.filenameForUid(uid),
     getDocIdForUid: (uid) => shell!.docIdForUid(uid),

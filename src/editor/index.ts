@@ -108,6 +108,7 @@ import {
   notifyPluginDocChanged,
   notifyPluginFocusChanged,
   notifyPluginSelectionChanged,
+  syncPluginOpenDocs,
 } from './plugin-caps/events.js';
 import { installPluginJumpHost } from './plugin-jump-host.js';
 import { isPluginEnabled, reconcilePluginState } from './plugins-store.js';
@@ -1060,6 +1061,26 @@ function makeSpeechBlankDoc(title: string): PMNode {
   ]);
 }
 
+/** Plugin `doc.create`: in the workspace, a new tab in the focused slot;
+ *  in single-document mode, a new window (desktop only — the web build
+ *  can't spawn one, so null). The doc opens unsaved, as `.cmir`. */
+async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: string } | null> {
+  if (multiDocActive) {
+    const uid = multiDocCreatePluginDoc?.(title, doc) ?? null;
+    return uid ? { docUid: uid } : null;
+  }
+  const host = getHost();
+  if (!host.canSpawnWindow) return null;
+  const uid = newSessionDocUid();
+  try {
+    await host.spawnWindow({ filename: `${title}.cmir`, bytes: serializeNative(doc), handle: null, format: 'cmir', uid });
+  } catch (err) {
+    console.error('Plugin doc.create: spawning a window failed:', err);
+    return null;
+  }
+  return { docUid: uid };
+}
+
 /** Concatenate a folder path with a filename, handling trailing
  *  separators on the folder. Forward slash works on every platform
  *  Electron supports (Windows accepts both `/` and `\` in fs paths). */
@@ -1196,6 +1217,8 @@ let multiDocShowInContext: ((req: ShowInContextRequest) => Promise<void> | void)
 /** When the multi-pane shell is active, this delegates the
  *  "New doc" ribbon button to the shell's slot-routing flow. */
 let multiDocOnNewDoc: (() => Promise<void> | void) | null = null;
+/** Plugin `doc.create` in the workspace: open `doc` as a new tab. */
+let multiDocCreatePluginDoc: ((title: string, doc: PMNode) => string | null) | null = null;
 /** When the multi-pane shell is active, this delegates the
  *  read-mode ribbon button to the shell's per-pane toggle. */
 let multiDocToggleReadMode: (() => void) | null = null;
@@ -1311,6 +1334,7 @@ let multiDocSetDocIdForUid: ((uid: string, docId: string) => void) | null = null
 let multiDocFindViewForDocId:
   | ((docId: string, opts?: { raise?: boolean }) => EditorView | null)
   | null = null;
+let multiDocRaiseDocByUid: ((uid: string) => void) | null = null;
 /** Web unload hooks: any unsaved pane, and flush pending journals now. */
 let multiDocAnyDirty: (() => boolean) | null = null;
 let multiDocFlushJournals: (() => void) | null = null;
@@ -1406,6 +1430,8 @@ export function enableMultiDocMode(opts: {
    *  `raise` surfaces a background pane so the user can see the landing
    *  spot; only `/jump` asks for it (see `findViewForDocId` below). */
   findViewForDocId?: (docId: string, opts?: { raise?: boolean }) => EditorView | null;
+  /** Bring the doc with `uid` to the front of its slot (plugin `doc.jumpTo`). */
+  raiseDocByUid?: (uid: string) => void;
   getAllFilenames?: () => (string | null)[];
   /** Filename of the open doc with `uid` (across all panes + stacks), or null.
    *  Lets collab publish/label a session with its OWNER doc's name rather than
@@ -1440,12 +1466,16 @@ export function enableMultiDocMode(opts: {
   toggleAllNav?: () => void;
   showAllNav?: () => void;
   arrangeForSpeech?: (side: 'left' | 'right', speechPct: number) => boolean;
+  /** Plugin `doc.create`: open `doc` as a new unsaved doc named `title`
+   *  in the focused slot; its uid, or null when it couldn't. */
+  createPluginDoc?: (title: string, doc: PMNode) => string | null;
 }): void {
   multiDocActive = true;
   multiDocOnFileOpen = opts.onFileOpen;
   multiDocOnFilesOpen = opts.onFilesOpen ?? null;
   multiDocShowInContext = opts.showInContext ?? null;
   multiDocOnNewDoc = opts.onNewDoc ?? null;
+  multiDocCreatePluginDoc = opts.createPluginDoc ?? null;
   multiDocToggleReadMode = opts.toggleReadMode ?? null;
   multiDocToggleReaderView = opts.toggleReaderView ?? null;
   multiDocToggleAutosave = opts.toggleAutosave ?? null;
@@ -1471,6 +1501,7 @@ export function enableMultiDocMode(opts: {
   multiDocSetFocusedDocId = opts.setFocusedDocId ?? null;
   multiDocSetDocIdForUid = opts.setDocIdForUid ?? null;
   multiDocFindViewForDocId = opts.findViewForDocId ?? null;
+  multiDocRaiseDocByUid = opts.raiseDocByUid ?? null;
   multiDocGetAllFilenames = opts.getAllFilenames ?? null;
   multiDocGetFilenameForUid = opts.getFilenameForUid ?? null;
   multiDocGetDocIdForUid = opts.getDocIdForUid ?? null;
@@ -10861,6 +10892,14 @@ async function initPlugins(): Promise<void> {
     // the async plugin load), and an uninstalled plugin's button vanishes.
     renderCustomRibbonButtons();
   };
+  // `events.onDocOpen` / `onDocClose`: the doc registry is this window's
+  // one list of open docs (both shells register every view there), so
+  // diff it on each change. Seeded now, so docs open at boot count.
+  {
+    const docs = getSpeechDocResolver();
+    syncPluginOpenDocs(docs.localUids());
+    docs.subscribe(() => syncPluginOpenDocs(docs.localUids()));
+  }
   installPluginRegistry((pluginId, grant) =>
     createPluginApi(pluginId, {
       appVersion,
@@ -10885,6 +10924,9 @@ async function initPlugins(): Promise<void> {
         return { docId: resolveDocPersistentId(uid), docTitle: resolveDocFilename(uid) || 'Untitled' };
       },
       collab: pluginCollabBridge,
+      createDoc: (title, doc) => createPluginDoc(title, doc),
+      // Single-doc has one visible doc, so only the workspace can raise.
+      raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {
         try {
           // Same three-step path the Learn flows use: mint the id, register

@@ -90,8 +90,13 @@ export interface PluginDefinition {
    *  long-lived hooks here (`api.files?.onOpen(...)`, `api.events?...`),
    *  feature-detecting each namespace. Return a cleanup function; it runs
    *  before the next activation and when the plugin is unregistered.
+   *  An async `activate` may resolve to the cleanup instead (feature id
+   *  `plugin.activate.asyncCleanup`; older builds ignore a resolved
+   *  cleanup, so return it synchronously when you must support them). If
+   *  the api was re-minted or the plugin unregistered before the promise
+   *  settled, the cleanup runs as soon as it arrives.
    *  Older CardMirror builds ignore this field. */
-  activate?: (api: CardMirrorPluginApi) => void | (() => void);
+  activate?: (api: CardMirrorPluginApi) => void | (() => void) | Promise<void | (() => void)>;
 }
 
 declare global {
@@ -115,6 +120,9 @@ interface RegisteredPlugin {
   activate: PluginDefinition['activate'] | undefined;
   /** What the last `activate` returned, run before the next one. */
   cleanup: (() => void) | null;
+  /** Bumped by every deactivation: an async `activate` whose generation
+   *  is stale when it settles runs its cleanup at once. */
+  activationGen: number;
 }
 
 export type CreatePluginApi = (pluginId: string, grant: PluginGrantContext) => CardMirrorPluginApi;
@@ -319,6 +327,7 @@ export function registerPluginDefinition(
     granted: new Set(),
     activate,
     cleanup: null,
+    activationGen: 0,
   };
   mintApi(entry);
   plugins.set(def.id, entry);
@@ -346,9 +355,13 @@ function mintApi(p: RegisteredPlugin): void {
 
 /** Run the previous activation's cleanup, if any. */
 function deactivatePlugin(p: RegisteredPlugin): void {
+  p.activationGen++;
   const cleanup = p.cleanup;
   p.cleanup = null;
-  if (!cleanup) return;
+  if (cleanup) runCleanup(p, cleanup);
+}
+
+function runCleanup(p: RegisteredPlugin, cleanup: () => void): void {
   try {
     cleanup();
   } catch (err) {
@@ -363,12 +376,19 @@ function activatePlugin(p: RegisteredPlugin): void {
   const activate = p.activate;
   if (!activate) return;
   const report = (err: unknown): void => console.error(`[plugins] ${p.def.id} activate failed:`, err);
+  const gen = p.activationGen;
   try {
     const result: unknown = activate(p.api);
     if (typeof result === 'function') {
       p.cleanup = result as () => void;
     } else if (result && typeof (result as Promise<unknown>).then === 'function') {
-      (result as Promise<unknown>).then(undefined, report);
+      (result as Promise<unknown>).then((cleanup) => {
+        if (typeof cleanup !== 'function') return;
+        // Still the current activation: keep it for the next one.
+        // Superseded (re-minted, unregistered): undo it now.
+        if (p.activationGen === gen && p.cleanup === null) p.cleanup = cleanup as () => void;
+        else runCleanup(p, cleanup as () => void);
+      }, report);
     }
   } catch (err) {
     report(err);

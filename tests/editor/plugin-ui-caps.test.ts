@@ -20,6 +20,7 @@ import {
   notifyPluginFocusChanged,
   notifyPluginSelectionChanged,
   resetPluginEventsForTests,
+  syncPluginOpenDocs,
   DOC_CHANGE_DEBOUNCE_MS,
   SELECTION_DEBOUNCE_MS,
 } from '../../src/editor/plugin-caps/events.js';
@@ -78,6 +79,41 @@ describe('doc.events', () => {
     notifyPluginFocusChanged(() => uid);
     await flushMicrotasks();
     expect(cb.mock.calls).toEqual([[{ docUid: 'new' }]]);
+  });
+
+  it('onDocOpen / onDocClose follow the set of open docs; open replays docs already open', async () => {
+    syncPluginOpenDocs(['a']);
+    const h = makeHarness();
+    h.register('demo', ['doc.events']);
+    const log: string[] = [];
+    h.api().events!.onDocOpen((e) => log.push(`open ${e.docUid}`));
+    h.api().events!.onDocClose((e) => log.push(`close ${e.docUid}`));
+    expect(log).toEqual([]); // the replay waits for the current task
+    await flushMicrotasks();
+    expect(log).toEqual(['open a']);
+    syncPluginOpenDocs(['a', 'b']);
+    syncPluginOpenDocs(['a', 'b']); // no change, no events
+    syncPluginOpenDocs(['c']); // single-doc swap: close first, then open
+    expect(log).toEqual(['open a', 'open b', 'close a', 'close b', 'open c']);
+  });
+
+  it('a closed doc drops its pending change event; unsubscribing stops the replay', async () => {
+    vi.useFakeTimers();
+    syncPluginOpenDocs(['a']);
+    const h = makeHarness();
+    h.register('demo', ['doc.events']);
+    const change = vi.fn();
+    h.api().events!.onDocChange(change);
+    notifyPluginDocChanged('a', false);
+    syncPluginOpenDocs([]);
+    vi.advanceTimersByTime(DOC_CHANGE_DEBOUNCE_MS);
+    expect(change).not.toHaveBeenCalled();
+
+    syncPluginOpenDocs(['b']);
+    const open = vi.fn();
+    h.api().events!.onDocOpen(open)();
+    await flushMicrotasks();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it('a revoked plugin stops hearing events; a throwing listener never stops others', () => {

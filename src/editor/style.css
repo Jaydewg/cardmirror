@@ -7008,6 +7008,27 @@ label.pmd-plugin-perm-row {
   margin-right: auto;
 }
 
+/* Stable theme tokens for plugin UI (PLUGINS.md, "Theme tokens"). A
+   PUBLIC contract: never rename or remove one; add new ones only. They
+   map onto the internal --pmd-c-* palette, which may change, so they
+   follow dark mode, the color-vision presets and the user's colors.
+   Defined on :root (any plugin DOM) and again on the panel, so they
+   resolve against the panel's own palette if it ever differs. */
+:root,
+.pmd-plugin-panel {
+  --plugin-bg: var(--pmd-c-bg-soft);
+  --plugin-surface: var(--pmd-c-surface);
+  --plugin-text: var(--pmd-c-text);
+  --plugin-text-muted: var(--pmd-c-text-muted);
+  --plugin-border: var(--pmd-c-border);
+  --plugin-accent: var(--pmd-c-accent);
+  --plugin-on-accent: var(--pmd-c-text-on-accent);
+  --plugin-hover: var(--pmd-c-hover);
+  --plugin-danger: var(--pmd-c-danger);
+  --plugin-warning: var(--pmd-c-warning);
+  --plugin-font: var(--pmd-ui-font);
+}
+
 /* Plugin panel (`ui.panel`, plugin-caps/panel.ts): a right-docked column
    the host frames (tabs naming each plugin, hide button, resize handle)
    and plugins render into. Width rides `--pmd-plugin-panel-width`, set

@@ -670,8 +670,9 @@ if (r.status === 'granted') await r.api.collab?.join(address);
   your plugin:
   - the user ran one of its commands, clicked its menu item or a
     notice button, or used its panel;
-  - a file with its data opened (`files.onOpen`), or the focused
-    document changed (`events.onFocusChange`).
+  - a file with its data opened (`files.onOpen`), a document opened
+    (`events.onDocOpen`), or the focused document changed
+    (`events.onFocusChange`).
 
   Typing, selection changes and saves never count. Outside that window,
   `request` resolves `denied` without asking, so don't call it from
@@ -716,6 +717,7 @@ if (api.supports?.('doc.read.formatting')) {
 | `doc.read.formatting` | `doc.read(docUid, { formatting: true })` and the `formatting` span lists |
 | `doc.read.bodyRead` | `PluginCard.bodyRead` read-aloud ranges |
 | `doc.insert.paragraphs` | `doc.insert({ paragraphs })` formatted insert |
+| `plugin.activate.asyncCleanup` | The cleanup an `async` `activate` resolves to is honored |
 
 #### Documents: `docUid` and `docId`
 
@@ -740,7 +742,8 @@ activate(api) {
 },
 ```
 
-- Return a cleanup function. It runs before the next activation and when the plugin is unregistered. Only a cleanup returned **synchronously** counts: if `activate` is `async`, the cleanup it resolves is ignored, so keep the hook registration synchronous. A throw or a rejection is logged, and the plugin stays registered.
+- Return a cleanup function. It runs before the next activation and when the plugin is unregistered. A throw or a rejection is logged, and the plugin stays registered.
+- An `async` `activate` may resolve to its cleanup instead. If the api was re-minted or the plugin unregistered before the promise settled, CardMirror runs that cleanup as soon as it arrives, so a slow activation never leaves hooks behind. Builds before this ignore a resolved cleanup (`api.supports?.('plugin.activate.asyncCleanup')` says which you have). To support them, register hooks synchronously and return the cleanup synchronously.
 - Unsubscribe in the cleanup, or a re-activation registers your listeners twice. (`files.onSave` / `files.onOpen` keep one hook per plugin, so registering again replaces them.)
 - Keep using the newest `api`. An old reference keeps its methods, but a call to one whose permission was revoked throws `PluginPermissionError` (or rejects with it, for a method that returns a promise).
 
@@ -864,15 +867,38 @@ const r = await api.doc?.insert?.({
 - The whole call is one undo step. Heading ids are new: `headingId`s from a card you read are never reused.
 - Any of these makes the call `bad-request`: both `text` and `paragraphs`, an empty or non-array `paragraphs`, more than 2,000 entries, more than 100,000 characters in total, an unknown role, a line break in `text`, or a span out of range.
 
+#### Opening new documents (`doc.create` → `api.doc.create`)
+
+```ts
+const r = await api.doc?.create?.({
+  title: 'Condensed 1AC',      // the unsaved doc's name; default 'Untitled'
+  paragraphs,                  // optional, the same shape as doc.insert({ paragraphs })
+});
+// { ok: true, docUid, ignoredStyles? } | { ok: false, error: 'unavailable' | 'needs-user-action' | 'bad-request' }
+```
+
+- The document opens unsaved and focused. The user decides whether and where to save it. Nothing is written to disk.
+- In the three-pane workspace it opens as a new tab in the focused slot, and `docUid` works with every other method. In single-document mode on desktop it opens in a **new window**: `docUid` names it, but methods in this window can't reach it. The web version's single-document mode can't open another document, so it returns `unavailable`.
+- Like `doc.jumpTo`, it only works within 10 seconds of a trigger for your plugin, and otherwise returns `needs-user-action`.
+- `title` is at most 120 characters. Path separators and control characters become spaces.
+- `paragraphs` follows the `doc.insert` rules. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
+- `doc.create` needs neither `doc.read` nor `doc.edit`. It never touches a document that is already open.
+
 #### Events (`doc.events` → `api.events`)
 
 ```ts
 const off = api.events?.onDocChange((e) => {/* e.docUid, e.fromCollaborator */}); // debounced ~250 ms per doc
 api.events?.onSelectionChange((e) => {/* e.docUid */});                          // debounced ~150 ms per doc
 api.events?.onFocusChange((e) => {/* e.docUid, or null (e.g. the home screen) */});
+api.events?.onDocOpen((e) => {/* e.docUid */});  // also once per doc already open when you register
+api.events?.onDocClose((e) => {/* e.docUid: forget anything you keep for it */});
 ```
 
 Events say **that** something happened, never what changed. Read the document again (with `doc.read`) if you need the content. `fromCollaborator` is true only when every change in the batch came from a co-editing partner. Each `on*` returns an unsubscribe. Call it in your `activate` cleanup.
+
+- `onDocOpen` fires for every document that opens in this window: new, opened from a file, recovered, or a co-editing session. It also fires once for each document already open when you register, after your `activate` returns. `files.onOpen`, by contrast, fires only for files that carry your own data.
+- `onDocClose` fires when a document in this window closes, or when single-document mode replaces it with another (close first, then open). After it, that `docUid` means nothing. A pending `onDocChange` / `onSelectionChange` for the doc is dropped. Neither event fires when the window or the app quits, so don't rely on `onDocClose` to save anything.
+- Neither event is debounced. They're older-build-safe through the usual `api.events?.onDocOpen?.(…)` check.
 
 #### Side panel (`ui.panel` → `api.panel`)
 
@@ -884,6 +910,26 @@ panel?.onVisibilityChange((v) => { if (v) refresh(); });
 ```
 
 `get` creates the panel hidden on the first call and returns the same handle after that. Render into `el`, which CardMirror empties when the plugin loses `ui.panel`. `hide()` closes the column only if your tab is the one showing. `isVisible()` means the column is open **and** your tab is active. The tab always shows your plugin's name next to `setTitle`'s text.
+
+##### Theme tokens
+
+Style your UI with these CSS custom properties. They follow light and dark mode, the color-vision presets and the user's own colors. They are a stable contract: never renamed or removed, only added to. They're defined on `:root`, so they work in the panel and in any other DOM your plugin adds. CardMirror's internal `--pmd-*` variables are **not** part of the API and may change in any release, including upstream merges.
+
+| Token | Use |
+| --- | --- |
+| `--plugin-bg` | Panel background |
+| `--plugin-surface` | Raised surfaces: cards, inputs, popovers |
+| `--plugin-text` | Body text |
+| `--plugin-text-muted` | Secondary text, hints |
+| `--plugin-border` | Borders and dividers |
+| `--plugin-accent` | Links, primary buttons, focus |
+| `--plugin-on-accent` | Text on `--plugin-accent` |
+| `--plugin-hover` | Hover background for rows and buttons |
+| `--plugin-danger` | Errors, destructive actions |
+| `--plugin-warning` | Warnings |
+| `--plugin-font` | The UI font family |
+
+Builds before them don't define the tokens, so give a fallback when you need one: `color: var(--plugin-text, #222)`.
 
 #### Right-click items (`ui.contextMenu` → `api.menu`)
 
@@ -939,8 +985,9 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 | `collab.shareCode` | high | Read your session share codes | `collab.shareCode`, `collab.shareAddress` |
 | `collab.viewCode` | medium | Read your sessions’ view-only links | `collab.viewCode`, `collab.viewAddress` |
 | `doc.annotate` | low | Mark text in your documents | `annotations.set`, `annotations.clear` |
+| `doc.create` | low | Open new documents | `doc.create` |
 | `doc.edit` | high | Add content to your documents | `doc.insert` |
-| `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange` |
+| `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange`, `events.onDocOpen`, `events.onDocClose` |
 | `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
 | `net.fetch` | high | Connect to websites | `net.fetch` |
@@ -955,10 +1002,12 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 
 ```ts
 const r = await api.doc?.jumpTo?.({ headingId: card.headingId!, part: 'cite' });
-// r: JumpResult — { ok: true } | { ok: false, error: 'doc-not-open' | 'not-found' | 'bad-request' }
+// r: { ok: true } | { ok: false, error: 'doc-not-open' | 'not-found' | 'bad-request' | 'needs-user-action' }
 ```
 
-Takes any heading id the plugin got from `doc.read` (`PluginCard.headingId`, an outline item's `id`) or from a menu target. It puts the cursor there and scrolls to it. `part: 'cite'` lands on the start of the card's first cite paragraph instead (the heading when it has none). `docUid` targets another open document. Headings inside live views and linked copies are never targets.
+It moves the user's cursor, so it only works within 10 seconds of a trigger for your plugin. Triggers are the same as for permission prompts (see "Asking when a feature needs it"): the user running your command, clicking your menu item, notice button or panel, or a `files.onOpen` / `onFocusChange` / `onDocOpen` event. Outside that window it returns `needs-user-action` and the cursor stays put. Call it from the handler of what the user clicked, not from a timer or on load.
+
+Takes any heading id the plugin got from `doc.read` (`PluginCard.headingId`, an outline item's `id`) or from a menu target. It puts the cursor there and scrolls to it. `part: 'cite'` lands on the start of the card's first cite paragraph instead (the heading when it has none). `docUid` targets another open document. A document in a background tab is brought to the front first, so the user sees where the cursor went. Headings inside live views and linked copies are never targets.
 
 #### Marking text (`doc.annotate` → `api.annotations`)
 
