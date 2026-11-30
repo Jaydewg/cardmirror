@@ -31,6 +31,7 @@ import {
 import { postNotice } from '../../src/editor/status-notices.js';
 import { permissionConsentDialog } from '../../src/editor/plugin-permission-dialog.js';
 import { showToast } from '../../src/editor/toast.js';
+import { BRAND } from '../../src/brand-build.js';
 import { resetPluginRegistryForTests } from '../../src/editor/plugin-registry.js';
 import { setPluginPermissionPrefs } from '../../src/editor/plugin-permission-requests.js';
 import {
@@ -130,7 +131,7 @@ describe('silent updates', () => {
     expect(notices()).toEqual([
       expect.objectContaining({
         key: 'plugin-auto-updated',
-        body: 'Updated Thing v2.0.0. Restart CardMirror to use the new version.',
+        body: `Updated Thing v2.0.0. Restart ${BRAND.productName} to use the new version.`,
       }),
     ]);
   });

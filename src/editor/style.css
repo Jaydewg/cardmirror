@@ -1300,6 +1300,12 @@ button {
 html {
   scroll-padding-top: var(--ribbon-height);
   scroll-padding-bottom: var(--status-bar-height);
+  /* Native checkboxes, radios, sliders and progress bars follow the app's
+     accent (and its theme / custom accent setting), not the OS: Chromium
+     on Windows otherwise paints them in the user's Windows accent colour.
+     Inherited, so one declaration covers every control; a component that
+     needs something else can still set its own. */
+  accent-color: var(--pmd-c-accent);
 }
 html:has(body.pmd-speech-banner-visible) {
   scroll-padding-top: calc(var(--ribbon-height) + var(--speech-banner-height));
@@ -4661,6 +4667,16 @@ html.pmd-home-active #speech-doc-banner {
   font-size: 0.8rem;
   font-weight: 400;
   letter-spacing: 0;
+  color: var(--pmd-c-text-muted);
+}
+.pmd-home-lineage {
+  /* About 37% of the 2rem title, light italic, muted: it describes the
+   * product, it is not part of its name (brand lockup rule). */
+  margin: 0.15rem 0 0;
+  font-size: 0.75rem;
+  font-style: italic;
+  font-weight: 300;
+  letter-spacing: 0.01em;
   color: var(--pmd-c-text-muted);
 }
 .pmd-home-tagline {

@@ -15,6 +15,8 @@
  *     journals, and auto-update.
  */
 
+// FIRST: pins userData before any other module can read it.
+import './user-data-pin.js';
 import { arrangementRects, type ArrangeOptions } from './arrange-windows.js';
 import {
   fallbackRestoreRect,
@@ -135,6 +137,14 @@ import {
   flowPost,
 } from './bridge-handshake.js';
 import { hardenStdio } from './stdio-harden.js';
+import { BRAND } from './brand-build.js';
+
+/** Running from a Microsoft Store (AppX/MSIX) package. Electron sets
+ *  `process.windowsStore` at runtime, so one build serves both channels:
+ *  the Store delivers updates itself, so this build never runs
+ *  electron-updater (which would also fail: the package directory is
+ *  read-only). */
+const STORE_BUILD = process.windowsStore === true;
 
 // FIRST executable statement: once stdio's far end can be a closed
 // pipe (Linux launches), any console call — ours or Electron's own
@@ -206,8 +216,8 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // pull the dump from there manually and attach it to a bug report.
 // No telemetry, no remote endpoint, no third-party SDK.
 crashReporter.start({
-  productName: 'CardMirror',
-  companyName: 'CardMirror',
+  productName: `${BRAND.productName}`,
+  companyName: `${BRAND.productName}`,
   submitURL: '',
   uploadToServer: false,
 });
@@ -519,7 +529,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     // degradation from there.
     minWidth: 0,
     minHeight: 0,
-    title: 'CardMirror',
+    title: `${BRAND.productName}`,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -593,9 +603,9 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     recentReloads.push(now);
     if (recentReloads.length > 3) {
       dialog.showErrorBox(
-        'CardMirror kept crashing',
+        `${BRAND.productName} kept crashing`,
         'The editor window crashed several times in a row. Your unsaved work is preserved ' +
-          'in the recovery journal — please quit and reopen CardMirror.',
+          `in the recovery journal — please quit and reopen ${BRAND.productName}.`,
       );
       return;
     }
@@ -646,7 +656,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
         type: 'warning',
         message: 'This window has stopped responding.',
         detail:
-          'CardMirror can keep waiting, or restart this window. Restarting reloads the ' +
+          `${BRAND.productName} can keep waiting, or restart this window. Restarting reloads the ` +
           'document and restores unsaved work from the recovery journal. Your other ' +
           'windows are not affected.',
         buttons: ['Wait', 'Restart Window', 'Close Window'],
@@ -824,6 +834,7 @@ ipcMain.handle('host:toggle-devtools', (event) => {
  *  of running; the renderer path returns `'dev'` so the UI can
  *  do the same. */
 ipcMain.handle('host:check-for-updates', async () => {
+  if (STORE_BUILD) return { status: 'store' };
   if (!app.isPackaged) return { status: 'dev' };
   return new Promise<{ status: 'latest' | 'updating' | 'error'; message?: string }>((resolve) => {
     const offNotAvailable = (): void => {
@@ -2079,7 +2090,7 @@ ipcMain.handle('host:pick-history-file', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const result = await dialog.showOpenDialog(win ?? BrowserWindow.getAllWindows()[0]!, {
     defaultPath: journalsDir(),
-    filters: [{ name: 'CardMirror session history', extensions: ['cmir-history'] }],
+    filters: [{ name: `${BRAND.productName} session history`, extensions: ['cmir-history'] }],
     properties: ['openFile'],
   });
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;
@@ -2126,6 +2137,19 @@ async function pruneHistoryFiles(): Promise<void> {
 }
 
 void app.whenReady().then(() => {
+  // No camera, ever: the app has no video feature, so refuse any media
+  // request or check that involves video (microphone requests for voice
+  // control still go through). Defense in depth for the Store (MSIX)
+  // build, where Windows treats camera access as a privacy event.
+  // Everything else keeps Electron's default (granted).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
+    callback(!(permission === 'media' && types.includes('video')));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) => {
+    return !(permission === 'media' && (details as { mediaType?: string }).mediaType === 'video');
+  });
+
   // Lite enforcement, desktop edition: the CSP equivalent. Every
   // http(s)/ws request from ANY renderer session is cancelled at the
   // network layer — "does not talk to the internet" as a property of
@@ -3274,7 +3298,7 @@ function buildMenu(): Menu {
       { type: 'separator' },
       // Lite never contacts an update server — the menu item goes
       // rather than clicking into silence.
-      ...(LITE_BUILD
+      ...(LITE_BUILD || STORE_BUILD
         ? []
         : [
             {
@@ -3471,7 +3495,7 @@ function showUpdateAvailableDialog(info: { version: string }): void {
       defaultId: 0,
       cancelId: macManual ? 1 : 0,
       title: 'Update available',
-      message: `CardMirror ${info.version} is available.`,
+      message: `${BRAND.productName} ${info.version} is available.`,
       detail: macManual
         ? "Open the release page to download the new .dmg and reinstall — this install can't update itself automatically."
         : 'Downloading in the background. When it finishes, a chip appears in the status bar — click it to restart into the update.',
@@ -3506,6 +3530,20 @@ interface UpdateCheckOpts {
  *  auto-launch path is a complete no-op in dev. */
 function runUpdateCheck(opts: UpdateCheckOpts): void {
   if (LITE_BUILD) return; // Lite never contacts the update host
+  if (STORE_BUILD) {
+    // The Store delivers updates; the Help item is hidden, but answer a
+    // manual check (e.g. a stale renderer) instead of clicking into silence.
+    if (opts.alertOnLatest) {
+      const win = dialogParentWindow();
+      if (win) {
+        void dialog.showMessageBox(win, {
+          type: 'info',
+          message: 'Updates for this version come from the Microsoft Store.',
+        });
+      }
+    }
+    return;
+  }
   if (!app.isPackaged) {
     if (opts.alertOnLatest) {
       const win = dialogParentWindow();
@@ -3540,7 +3578,7 @@ function runUpdateCheck(opts: UpdateCheckOpts): void {
       type: 'info',
       title: 'No updates',
       message: "You're on the latest version.",
-      detail: `CardMirror ${app.getVersion()}`,
+      detail: `${BRAND.productName} ${app.getVersion()}`,
     });
   };
 
@@ -3784,7 +3822,7 @@ function openTimerWindow(popoutOpts?: TimerPopoutOpts): void {
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    title: 'Timer — CardMirror',
+    title: `Timer — ${BRAND.productName}`,
     webPreferences: {
       // Minimal dedicated preload: exposes ONLY a resize call (see
       // timer-popout-preload.ts). Everything else the pop-out does
@@ -3976,7 +4014,7 @@ ipcMain.handle('host:update-chip-action', () => {
 });
 
 function startAutoUpdate(): void {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || STORE_BUILD) return;
   // macOS: Squirrel.Mac can't INSTALL into unsigned/self-signed builds,
   // but electron-updater's download path (zip + sha512 verification
   // against the release metadata) works fine — so we stage manually via

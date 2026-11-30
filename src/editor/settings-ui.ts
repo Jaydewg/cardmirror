@@ -121,6 +121,7 @@ import {
   renderSpeechFilename,
 } from './speech-filename.js';
 import { isBackdropClick } from './backdrop-click.js';
+import { BRAND } from '../brand-build.js';
 
 interface SeatCandidateUi {
   routingCode: string;
@@ -2040,7 +2041,8 @@ function buildInstallInfoSection(): HTMLElement {
   // OS (update check via electron-updater, crash-dumps folder via
   // shell.openPath). The web edition has neither capability.
   const electronHost = getElectronHost();
-  if (electronHost && !isLiteBuild()) {
+  const storeBuild = electronHost?.isStoreBuild?.() === true;
+  if (electronHost && !isLiteBuild() && !storeBuild) {
     // "Check for updates automatically" toggle — kept next to the
     // manual Check-for-updates button since both govern updates.
     // When enabled, the app checks at launch AND once a day, staying
@@ -2141,6 +2143,8 @@ function buildInstallInfoSection(): HTMLElement {
           showToast('Update available — downloading in the background; watch for the status-bar chip.');
         } else if (result.status === 'dev') {
           showToast('Update checks are only active in packaged builds.');
+        } else if (result.status === 'store') {
+          showToast('Updates for this version come from the Microsoft Store.');
         } else {
           showToast(`Update check failed: ${result.message ?? 'unknown error'}`);
         }
@@ -2156,13 +2160,22 @@ function buildInstallInfoSection(): HTMLElement {
     wrap.appendChild(pauseWrap);
   }
 
+  if (electronHost && storeBuild && !isLiteBuild()) {
+    // Store install: the Store owns updates, so no toggle or button here.
+    const storeNote = document.createElement('div');
+    storeNote.className = 'pmd-update-pause-desc';
+    storeNote.textContent =
+      'Updates for this version are delivered by the Microsoft Store.';
+    wrap.appendChild(storeNote);
+  }
+
   if (electronHost && isLiteBuild()) {
     // Lite: say WHY there is no update UI instead of showing
     // controls that silently do nothing (field find, 2026-08-18).
     const liteNote = document.createElement('div');
     liteNote.className = 'pmd-update-pause-desc';
     liteNote.textContent =
-      'CardMirror Lite never checks for updates or connects to the ' +
+      `${BRAND.liteName} never checks for updates or connects to the ` +
       'internet. To upgrade, install a newer Lite build from the ' +
       'releases page.';
     wrap.appendChild(liteNote);
@@ -2188,7 +2201,7 @@ function buildCrashDumpsSection(): HTMLElement | null {
   const desc = document.createElement('div');
   desc.className = 'pmd-settings-row-desc';
   desc.textContent =
-    'If CardMirror ever crashes, the system saves a diagnostic dump in this ' +
+    `If ${BRAND.productName} ever crashes, the system saves a diagnostic dump in this ` +
     'folder. Attaching the newest file to a bug report helps pin down the ' +
     'cause — nothing is sent anywhere unless you share it yourself.';
   section.appendChild(desc);
@@ -4225,9 +4238,28 @@ function buildVoiceInputDeviceEditor(): HTMLElement {
     select.appendChild(opt);
   };
   addOption('', 'System default');
+  // Until the real list loads, a saved choice still shows as selected.
+  const placeholder = current !== '' ? document.createElement('option') : null;
+  if (placeholder) {
+    placeholder.value = current;
+    placeholder.textContent = 'Saved microphone';
+    placeholder.selected = true;
+    select.appendChild(placeholder);
+  }
 
-  if (navigator.mediaDevices?.enumerateDevices) {
+  // List devices LAZILY: Chromium's enumerateDevices() always enumerates
+  // cameras too, and in the Microsoft Store (MSIX) build Windows counts
+  // that as the app accessing the camera. So only enumerate once this
+  // picker is actually on screen (the Voice control section scrolled into
+  // view) or focused, never merely because Settings opened.
+  let populated = false;
+  let observer: IntersectionObserver | null = null;
+  const populate = (): void => {
+    if (populated || !navigator.mediaDevices?.enumerateDevices) return;
+    populated = true;
+    observer?.disconnect();
     void navigator.mediaDevices.enumerateDevices().then((devices) => {
+      placeholder?.remove();
       let n = 0;
       let sawCurrent = current === '';
       for (const d of devices) {
@@ -4240,6 +4272,14 @@ function buildVoiceInputDeviceEditor(): HTMLElement {
       // so the user can see (and clear) a stale selection.
       if (!sawCurrent) addOption(current, 'Saved device (not connected)');
     });
+  };
+  select.addEventListener('focus', populate);
+  select.addEventListener('pointerdown', populate);
+  if (typeof IntersectionObserver !== 'undefined') {
+    observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) populate();
+    });
+    observer.observe(select);
   }
 
   select.addEventListener('change', () => {
@@ -4775,7 +4815,7 @@ function buildSpeechDocFormatEditor(): HTMLElement {
   wrap.className = 'pmd-multi-doc-layout-mode-editor';
   const options: { value: 'docx' | 'cmir'; label: string }[] = [
     { value: 'docx', label: '.docx — Verbatim-compatible (default)' },
-    { value: 'cmir', label: '.cmir — CardMirror native (enables autosave)' },
+    { value: 'cmir', label: `.cmir — ${BRAND.productName} native (enables autosave)` },
   ];
   const groupName = `pmd-speech-doc-format-${Math.random().toString(36).slice(2, 8)}`;
   for (const o of options) {
@@ -5918,14 +5958,14 @@ function buildAccessibilityRendererEditor(): HTMLElement {
       // The Chromium switch only applies at process start, so this needs a full
       // app restart. Offer to do it now; otherwise it applies next launch.
       const restartNow = await confirmDialog(
-        `Screen reader support will turn ${enabled ? 'on' : 'off'} after CardMirror restarts. Restart now?`,
+        `Screen reader support will turn ${enabled ? 'on' : 'off'} after ${BRAND.productName} restarts. Restart now?`,
         { okLabel: 'Restart' },
       );
       if (restartNow) {
         void electron.relaunchApp();
       } else {
         showToast(
-          `Restart CardMirror to ${enabled ? 'enable' : 'disable'} screen reader support.`,
+          `Restart ${BRAND.productName} to ${enabled ? 'enable' : 'disable'} screen reader support.`,
         );
       }
     });
@@ -5966,8 +6006,8 @@ function buildAccessibilityRendererEditor(): HTMLElement {
     status.textContent =
       appliedState !== null && appliedState !== cur
         ? cur
-          ? 'Restart CardMirror to turn screen reader support on.'
-          : 'Restart CardMirror to turn screen reader support off.'
+          ? `Restart ${BRAND.productName} to turn screen reader support on.`
+          : `Restart ${BRAND.productName} to turn screen reader support off.`
         : '';
   }
 
@@ -6440,7 +6480,7 @@ function buildSaveFormatEditor(): HTMLElement {
   wrap.className = 'pmd-multi-doc-layout-mode-editor';
   const options: { value: 'docx' | 'cmir'; label: string }[] = [
     { value: 'docx', label: '.docx — Word / Verbatim-compatible (default)' },
-    { value: 'cmir', label: '.cmir — CardMirror native (enables autosave)' },
+    { value: 'cmir', label: `.cmir — ${BRAND.productName} native (enables autosave)` },
   ];
   const groupName = `pmd-save-format-${Math.random().toString(36).slice(2, 8)}`;
   for (const o of options) {
@@ -6472,7 +6512,7 @@ function buildDocTypeFormatEditor(key: 'sendDocFormat' | 'readDocFormat' | 'mark
   wrap.className = 'pmd-multi-doc-layout-mode-editor pmd-doc-type-format-editor';
   const options: { value: 'default' | 'docx' | 'cmir'; label: string }[] = [
     { value: 'docx', label: '.docx — Word / Verbatim-compatible (default)' },
-    { value: 'cmir', label: '.cmir — CardMirror native' },
+    { value: 'cmir', label: `.cmir — ${BRAND.productName} native` },
     { value: 'default', label: 'Same as new documents' },
   ];
   const groupName = `pmd-doc-type-format-${key}-${Math.random().toString(36).slice(2, 8)}`;
