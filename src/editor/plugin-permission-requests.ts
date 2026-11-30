@@ -48,6 +48,16 @@ export function notePluginActivation(pluginId: string, kind: ActivationKind, now
   activations.set(pluginId, { at: now, kind: keepUser ? 'user' : kind });
 }
 
+/** Whether a trigger (user action or event) reached `pluginId` within
+ *  the last REQUEST_WINDOW_MS — the same window permission prompts use.
+ *  Gates the calls that act on the user's screen (`doc.jumpTo` moves the
+ *  cursor, `doc.create` opens a document), so a plugin can't do either
+ *  on its own from a timer or at load. */
+export function activationWindowOpen(pluginId: string, now = Date.now()): boolean {
+  const a = activations.get(pluginId);
+  return a != null && now - a.at <= REQUEST_WINDOW_MS;
+}
+
 /** Why a request may or may not prompt right now. */
 export type PromptGate = { ok: true; kind: ActivationKind } | { ok: false };
 

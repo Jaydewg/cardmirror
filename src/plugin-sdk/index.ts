@@ -88,6 +88,8 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginCreateRequest,
+  PluginCreateResult,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
@@ -107,6 +109,7 @@ export type {
 } from '../editor/plugin-api.js';
 export type {
   PluginDocChangeEvent,
+  PluginDocLifecycleEvent,
   PluginEventsApi,
   PluginFocusEvent,
   PluginSelectionEvent,

@@ -105,7 +105,7 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   'doc.read': {
     label: 'Read your open documents',
     description:
-      'Read the outline, cards (tags, cites, card text and its formatting, such as what is highlighted) and word counts of documents you have open.',
+      'Read the outline, cards (tags, cites, card text and its formatting, such as what is highlighted) and word counts of documents you have open, and move your cursor to a heading in them right after you use the plugin.',
     sensitivity: 'medium',
   },
   'doc.edit': {
@@ -113,6 +113,12 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
     description:
       'Insert cards, headings and text into your open documents. Each insert is a single step you can undo; nothing is added in read mode.',
     sensitivity: 'high',
+  },
+  'doc.create': {
+    label: 'Open new documents',
+    description:
+      'Open new, unsaved documents filled with content it provides, right after you use the plugin. Nothing is saved unless you save it.',
+    sensitivity: 'low',
   },
   'doc.events': {
     label: 'Notice when you edit or switch documents',
@@ -164,6 +170,8 @@ export const PLUGIN_FEATURES: ReadonlySet<string> = Object.freeze(
     'doc.read.bodyRead',
     // `doc.insert({ paragraphs })` (formatted paragraphs).
     'doc.insert.paragraphs',
+    // A cleanup resolved by an async `activate` is honored.
+    'plugin.activate.asyncCleanup',
   ]),
 );
 

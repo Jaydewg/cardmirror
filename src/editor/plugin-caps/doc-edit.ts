@@ -10,7 +10,7 @@
  *   `locked`, an unknown heading → `not-found`.
  */
 import { closeHistory } from 'prosemirror-history';
-import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
 import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { coordinatorBlocks } from '../ai/edit-coordinator.js';
@@ -133,28 +133,66 @@ function inCardContainer(state: EditorState): boolean {
   return false;
 }
 
+/** One textblock node for paragraph `p`, of node type `name`. */
+function paragraphNode(schema: Schema, name: string, p: CleanParagraph, attrs?: Record<string, unknown>): PMNode | null {
+  const type = schema.nodes[name];
+  if (!type) return null;
+  return type.create(attrs ?? null, spansToText(schema, p.text, p.spans, STRUCTURAL_ROLES.has(p.role)));
+}
+
+/** The node type a non-heading entry becomes: inside a card / unit, or
+ *  at doc level (`body` → a plain paragraph). */
+const looseName = (role: PluginParagraphRole, inCard: boolean): string =>
+  role === 'cite' ? 'cite_paragraph' : role === 'undertag' ? 'undertag' : inCard ? 'card_body' : 'paragraph';
+
+/** Doc-level blocks for `paras`: a `tag` / `analytic` opens a card /
+ *  unit that the following non-heading entries fill; other entries are
+ *  doc-level blocks. Every heading gets a fresh id. */
+function buildBlocks(schema: Schema, paras: CleanParagraph[]): PMNode[] | null {
+  const blocks: PMNode[] = [];
+  let container: { name: 'card' | 'analytic_unit'; children: PMNode[] } | null = null;
+  const close = (): boolean => {
+    if (!container) return true;
+    const type = schema.nodes[container.name];
+    if (!type) return false;
+    blocks.push(type.create(null, container.children));
+    container = null;
+    return true;
+  };
+  for (const p of paras) {
+    if (HEADING_ROLES.has(p.role)) {
+      if (!close()) return null;
+      const heading = paragraphNode(schema, p.role, p, { id: newHeadingId() });
+      if (!heading) return null;
+      if (p.role === 'tag' || p.role === 'analytic') {
+        container = { name: p.role === 'tag' ? 'card' : 'analytic_unit', children: [heading] };
+      } else {
+        blocks.push(heading);
+      }
+    } else {
+      const open = container as { children: PMNode[] } | null;
+      const n = paragraphNode(schema, looseName(p.role, open != null), p);
+      if (!n) return null;
+      if (open) open.children.push(n);
+      else blocks.push(n);
+    }
+  }
+  return close() ? blocks : null;
+}
+
 /**
  * Build a `paragraphs` insert against `state` (selection = the target).
  *
  * - Leading `cite` / `body` / `undertag` entries (before any heading)
  *   land where `role: 'card'` text does: into the card at the cursor, or
- *   as doc-level blocks (`body` as a plain paragraph) — a fresh sibling
- *   at the cursor, the cursor's trailing text joining the last one.
- * - From the first heading on, the rest is one block fragment placed at
- *   the outline slot a drag would use (cards are never split): a `tag`
- *   / `analytic` opens a card / unit that the following non-heading
- *   entries fill; after a pocket / hat / block they are doc-level blocks.
+ *   as doc-level blocks — a fresh sibling at the cursor, the cursor's
+ *   trailing text joining the last one.
+ * - From the first heading on, the rest is one block fragment
+ *   (`buildBlocks`) placed at the outline slot a drag would use (cards
+ *   are never split).
  */
 function buildParagraphsTransaction(state: EditorState, paras: CleanParagraph[]): Transaction | null {
   const { schema } = state;
-  const node = (name: string, p: CleanParagraph, attrs?: Record<string, unknown>): PMNode | null => {
-    const type = schema.nodes[name];
-    if (!type) return null;
-    return type.create(attrs ?? null, spansToText(schema, p.text, p.spans, STRUCTURAL_ROLES.has(p.role)));
-  };
-  const looseName = (role: PluginParagraphRole, inCard: boolean): string =>
-    role === 'cite' ? 'cite_paragraph' : role === 'undertag' ? 'undertag' : inCard ? 'card_body' : 'paragraph';
-
   const firstHeading = paras.findIndex((p) => HEADING_ROLES.has(p.role));
   const lead = firstHeading < 0 ? paras : paras.slice(0, firstHeading);
   const rest = firstHeading < 0 ? [] : paras.slice(firstHeading);
@@ -164,7 +202,7 @@ function buildParagraphsTransaction(state: EditorState, paras: CleanParagraph[])
     const inCard = inCardContainer(state);
     const nodes: PMNode[] = [];
     for (const p of lead) {
-      const n = node(looseName(p.role, inCard), p);
+      const n = paragraphNode(schema, looseName(p.role, inCard), p);
       if (!n) return null;
       nodes.push(n);
     }
@@ -172,34 +210,8 @@ function buildParagraphsTransaction(state: EditorState, paras: CleanParagraph[])
   }
 
   if (rest.length > 0) {
-    const blocks: PMNode[] = [];
-    let container: { name: 'card' | 'analytic_unit'; children: PMNode[] } | null = null;
-    const close = (): boolean => {
-      if (!container) return true;
-      const type = schema.nodes[container.name];
-      if (!type) return false;
-      blocks.push(type.create(null, container.children));
-      container = null;
-      return true;
-    };
-    for (const p of rest) {
-      if (HEADING_ROLES.has(p.role)) {
-        if (!close()) return null;
-        const heading = node(p.role, p, { id: newHeadingId() });
-        if (!heading) return null;
-        if (p.role === 'tag' || p.role === 'analytic') {
-          container = { name: p.role === 'tag' ? 'card' : 'analytic_unit', children: [heading] };
-        } else {
-          blocks.push(heading);
-        }
-      } else {
-        const n = node(looseName(p.role, container != null), p);
-        if (!n) return null;
-        if (container) (container as { children: PMNode[] }).children.push(n);
-        else blocks.push(n);
-      }
-    }
-    if (!close()) return null;
+    const blocks = buildBlocks(schema, rest);
+    if (!blocks) return null;
     const content = Fragment.fromArray(blocks);
     const at = insertAtCursorPos(tr.doc, tr.selection.head, content);
     tr = tr.insert(at, content);
@@ -207,6 +219,34 @@ function buildParagraphsTransaction(state: EditorState, paras: CleanParagraph[])
   }
   tr.setStoredMarks([]);
   return tr;
+}
+
+/** A whole new document from an untrusted `paragraphs` list (`doc.create`):
+ *  the blocks `buildBlocks` makes, plus a trailing empty paragraph for
+ *  the cursor (a blank doc when `raw` is undefined). Null when malformed. */
+export function buildPluginDocNode(
+  schema: Schema,
+  raw: unknown,
+): { doc: PMNode; ignoredStyles?: string[] } | null {
+  const ignored = new Set<string>();
+  let blocks: PMNode[] = [];
+  if (raw !== undefined) {
+    const paras = cleanParagraphs(raw, ignored);
+    if (!paras) return null;
+    const built = buildBlocks(schema, paras);
+    if (!built) return null;
+    blocks = built;
+  }
+  const docType = schema.nodes['doc'];
+  const para = schema.nodes['paragraph'];
+  if (!docType || !para) return null;
+  let doc: PMNode;
+  try {
+    doc = docType.createChecked(null, [...blocks, para.create()]);
+  } catch {
+    return null;
+  }
+  return ignored.size > 0 ? { doc, ignoredStyles: [...ignored].sort() } : { doc };
 }
 
 /** Build the insert against `state`. Pure: no dispatch. */

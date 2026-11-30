@@ -100,6 +100,7 @@ import {
   notifyPluginDocChanged,
   notifyPluginFocusChanged,
   notifyPluginSelectionChanged,
+  syncPluginOpenDocs,
 } from './plugin-caps/events.js';
 import { installPluginJumpHost } from './plugin-jump-host.js';
 import { isPluginEnabled, reconcilePluginState } from './plugins-store.js';
@@ -955,6 +956,26 @@ function makeSpeechBlankDoc(title: string): PMNode {
   ]);
 }
 
+/** Plugin `doc.create`: in the workspace, a new tab in the focused slot;
+ *  in single-document mode, a new window (desktop only — the web build
+ *  can't spawn one, so null). The doc opens unsaved, as `.cmir`. */
+async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: string } | null> {
+  if (multiDocActive) {
+    const uid = multiDocCreatePluginDoc?.(title, doc) ?? null;
+    return uid ? { docUid: uid } : null;
+  }
+  const host = getHost();
+  if (!host.canSpawnWindow) return null;
+  const uid = newSessionDocUid();
+  try {
+    await host.spawnWindow({ filename: `${title}.cmir`, bytes: serializeNative(doc), handle: null, format: 'cmir', uid });
+  } catch (err) {
+    console.error('Plugin doc.create: spawning a window failed:', err);
+    return null;
+  }
+  return { docUid: uid };
+}
+
 /** Concatenate a folder path with a filename, handling trailing
  *  separators on the folder. Forward slash works on every platform
  *  Electron supports (Windows accepts both `/` and `\` in fs paths). */
@@ -1072,6 +1093,8 @@ let multiDocShowInContext: ((req: ShowInContextRequest) => Promise<void> | void)
 /** When the multi-pane shell is active, this delegates the
  *  "New doc" ribbon button to the shell's slot-routing flow. */
 let multiDocOnNewDoc: (() => Promise<void> | void) | null = null;
+/** Plugin `doc.create` in the workspace: open `doc` as a new tab. */
+let multiDocCreatePluginDoc: ((title: string, doc: PMNode) => string | null) | null = null;
 /** When the multi-pane shell is active, this delegates the
  *  read-mode ribbon button to the shell's per-pane toggle. */
 let multiDocToggleReadMode: (() => void) | null = null;
@@ -1181,7 +1204,10 @@ let multiDocSetDocIdForUid: ((uid: string, docId: string) => void) | null = null
  *  DocRecord carries `docId`, else null. Backs the inbound-jump host and
  *  the plugin API's local-first jump, so a doc open in an unfocused pane
  *  jumps without the main-process broadcast hop. */
-let multiDocFindViewForDocId: ((docId: string) => EditorView | null) | null = null;
+let multiDocFindViewForDocId:
+  | ((docId: string, opts?: { raise?: boolean }) => EditorView | null)
+  | null = null;
+let multiDocRaiseDocByUid: ((uid: string) => void) | null = null;
 /** Crash-recovery hook: clear the focused pane's journal after a
  *  successful save in multi-doc mode. The shell knows the
  *  DocRecord's uid; the editor only knows it has a focused doc. */
@@ -1271,7 +1297,9 @@ export function enableMultiDocMode(opts: {
   anyDirty?: () => boolean;
   flushJournals?: () => void;
   /** Live view of any pane holding `docId` (focused or background), or null. */
-  findViewForDocId?: (docId: string) => EditorView | null;
+  findViewForDocId?: (docId: string, opts?: { raise?: boolean }) => EditorView | null;
+  /** Bring the doc with `uid` to the front of its slot (plugin `doc.jumpTo`). */
+  raiseDocByUid?: (uid: string) => void;
   getAllFilenames?: () => (string | null)[];
   /** Filename of the open doc with `uid` (across all panes + stacks), or null.
    *  Lets collab publish/label a session with its OWNER doc's name rather than
@@ -1312,12 +1340,16 @@ export function enableMultiDocMode(opts: {
   toggleAllNav?: () => void;
   showAllNav?: () => void;
   arrangeForSpeech?: (side: 'left' | 'right', speechPct: number) => boolean;
+  /** Plugin `doc.create`: open `doc` as a new unsaved doc named `title`
+   *  in the focused slot; its uid, or null when it couldn't. */
+  createPluginDoc?: (title: string, doc: PMNode) => string | null;
 }): void {
   multiDocActive = true;
   multiDocOnFileOpen = opts.onFileOpen;
   multiDocOnFilesOpen = opts.onFilesOpen ?? null;
   multiDocShowInContext = opts.showInContext ?? null;
   multiDocOnNewDoc = opts.onNewDoc ?? null;
+  multiDocCreatePluginDoc = opts.createPluginDoc ?? null;
   multiDocToggleReadMode = opts.toggleReadMode ?? null;
   multiDocToggleReaderView = opts.toggleReaderView ?? null;
   multiDocToggleAutosave = opts.toggleAutosave ?? null;
@@ -1339,6 +1371,7 @@ export function enableMultiDocMode(opts: {
   multiDocSetFocusedDocId = opts.setFocusedDocId ?? null;
   multiDocSetDocIdForUid = opts.setDocIdForUid ?? null;
   multiDocFindViewForDocId = opts.findViewForDocId ?? null;
+  multiDocRaiseDocByUid = opts.raiseDocByUid ?? null;
   multiDocGetAllFilenames = opts.getAllFilenames ?? null;
   multiDocGetFilenameForUid = opts.getFilenameForUid ?? null;
   multiDocGetDocIdForUid = opts.getDocIdForUid ?? null;
@@ -6669,8 +6702,8 @@ function activeDocIdentity(): { docId: string | null; sessionUid: string } {
 /** Find the live view for a doc open anywhere in THIS window — any pane
  *  in multi-pane, the single view in single-doc — regardless of focus.
  *  Returns null when no open doc has that id. */
-function findViewForDocId(docId: string): EditorView | null {
-  if (multiDocActive && multiDocFindViewForDocId) return multiDocFindViewForDocId(docId);
+function findViewForDocId(docId: string, opts?: { raise?: boolean }): EditorView | null {
+  if (multiDocActive && multiDocFindViewForDocId) return multiDocFindViewForDocId(docId, opts);
   return currentDocId === docId ? getActiveView() : null;
 }
 
@@ -10489,7 +10522,15 @@ installExternalInsertHost({
 // answer `external:jump`, regardless of the `pluginsEnabled` switch.
 // No-ops when the preload bridge is absent (web / old shells).
 installPluginJumpHost({
-  findViewForDocId: (docId) => findViewForDocId(docId),
+  // Passed by REFERENCE, not wrapped: the jump host asks to raise a
+  // background pane, and a wrapper is one edit away from un-raising it
+  // silently. `findViewForDocId: (docId) => findViewForDocId(docId)`
+  // typechecks here - a one-parameter arrow is assignable - so dropping
+  // `opts` compiles clean, lints clean, and lands the caret in a detached
+  // editor with nothing on screen. A reference can neither drop nor invent
+  // an argument. Do not tidy this back into an arrow. The two quiet
+  // hosts below keep their argument-dropping wrappers deliberately.
+  findViewForDocId,
 });
 // External-app consent: mirror the toggle + per-app decisions to main
 // (which enforces them on /insert and /jump), run the first-contact
@@ -10522,6 +10563,14 @@ async function initPlugins(): Promise<void> {
     // the async plugin load), and an uninstalled plugin's button vanishes.
     renderCustomRibbonButtons();
   };
+  // `events.onDocOpen` / `onDocClose`: the doc registry is this window's
+  // one list of open docs (both shells register every view there), so
+  // diff it on each change. Seeded now, so docs open at boot count.
+  {
+    const docs = getSpeechDocResolver();
+    syncPluginOpenDocs(docs.localUids());
+    docs.subscribe(() => syncPluginOpenDocs(docs.localUids()));
+  }
   installPluginRegistry((pluginId, grant) =>
     createPluginApi(pluginId, {
       appVersion,
@@ -10530,7 +10579,11 @@ async function initPlugins(): Promise<void> {
       isGranted: pluginHasPermission,
       requestPermission: requestPluginPermission,
       getView: () => getActiveView(),
-      findViewForDocId: (docId) => findViewForDocId(docId),
+      // Passed by reference for the same reason as the jump host above: the
+      // only consumer is `jumpToSource`, which raises a background pane, and
+      // a wrapper that dropped `opts` would un-raise it with no error
+      // anywhere.
+      findViewForDocId,
       getDocIdentity: () => {
         const a = activeDocIdentity();
         return { docId: a.docId, docTitle: activeFile().filename || 'Untitled' };
@@ -10542,6 +10595,9 @@ async function initPlugins(): Promise<void> {
         return { docId: resolveDocPersistentId(uid), docTitle: resolveDocFilename(uid) || 'Untitled' };
       },
       collab: pluginCollabBridge,
+      createDoc: (title, doc) => createPluginDoc(title, doc),
+      // Single-doc has one visible doc, so only the workspace can raise.
+      raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {
         try {
           // Same three-step path the Learn flows use: mint the id, register

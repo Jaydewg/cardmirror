@@ -11,6 +11,12 @@ import { schema, newHeadingId } from '../../src/schema/index.js';
 import { readDocStructure } from '../../src/editor/plugin-caps/doc-read.js';
 import { buildPluginInsert, PLUGIN_EDIT_META } from '../../src/editor/plugin-caps/doc-edit.js';
 import { REPEAT_IGNORE_META } from '../../src/editor/repeat-last-action.js';
+import {
+  notePluginActivation,
+  REQUEST_WINDOW_MS,
+  resetPluginPermissionRequestsForTests,
+} from '../../src/editor/plugin-permission-requests.js';
+import { cleanTitle } from '../../src/editor/plugin-caps/doc.js';
 import { makeHarness } from './_plugin-harness.js';
 import {
   registerCollabPluginSource,
@@ -386,6 +392,8 @@ describe('api.doc', () => {
     expect(Object.keys(h.api().doc!)).toEqual(['read', 'jumpTo']);
     h.register('editor', ['doc.edit']);
     expect(Object.keys(h.api('editor').doc!)).toEqual(['insert']);
+    h.register('maker', ['doc.create']);
+    expect(Object.keys(h.api('maker').doc!)).toEqual(['create']);
     h.register('none', ['doc.read'], []);
     expect(h.api('none').doc).toBeUndefined();
   });
@@ -456,10 +464,31 @@ describe('api.doc.jumpTo', () => {
     return view;
   }
 
+  it('needs a trigger within the request window (it moves the cursor)', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({ d1: mount() });
+      h.register('demo', ['doc.read']);
+      const doc = h.api('demo').doc!;
+      resetPluginPermissionRequestsForTests();
+      expect(await doc.jumpTo!({ headingId: TAG_ID })).toEqual({ ok: false, error: 'needs-user-action' });
+      notePluginActivation('demo', 'event'); // events count, like permission prompts
+      expect(await doc.jumpTo!({ headingId: TAG_ID })).toEqual({ ok: true });
+      vi.advanceTimersByTime(REQUEST_WINDOW_MS + 1);
+      expect(await doc.jumpTo!({ headingId: TAG_ID })).toEqual({ ok: false, error: 'needs-user-action' });
+      // Another plugin's trigger doesn't count.
+      notePluginActivation('other', 'user');
+      expect(await doc.jumpTo!({ headingId: TAG_ID })).toEqual({ ok: false, error: 'needs-user-action' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('selects the heading, or the start of its first cite paragraph', async () => {
     const v = mount();
     const h = makeHarness({ d1: v });
     h.register('demo', ['doc.read']);
+    notePluginActivation('demo', 'user');
     const doc = h.api('demo').doc!;
     expect(await doc.jumpTo!({ headingId: TAG_ID })).toEqual({ ok: true });
     expect(v.state.selection.$from.parent.type.name).toBe('tag');
@@ -474,12 +503,80 @@ describe('api.doc.jumpTo', () => {
     expect(v.state.selection.$from.parent.type.name).toBe('block');
   });
 
+  it('raises a background tab before moving the cursor', async () => {
+    const raised: string[] = [];
+    const h = makeHarness({ d1: mount() }, { raiseDoc: (uid) => void raised.push(uid) });
+    h.register('demo', ['doc.read']);
+    notePluginActivation('demo', 'user');
+    expect(await h.api('demo').doc!.jumpTo!({ headingId: TAG_ID, docUid: 'd1' })).toEqual({ ok: true });
+    expect(raised).toEqual(['d1']);
+  });
+
   it('reports not-found, doc-not-open and bad-request', async () => {
     const h = makeHarness({ d1: mount() });
     h.register('demo', ['doc.read']);
+    notePluginActivation('demo', 'user');
     const doc = h.api('demo').doc!;
     expect(await doc.jumpTo!({ headingId: 'gone' })).toEqual({ ok: false, error: 'not-found' });
     expect(await doc.jumpTo!({ headingId: TAG_ID, docUid: 'nope' })).toEqual({ ok: false, error: 'doc-not-open' });
     expect(await doc.jumpTo!({} as never)).toEqual({ ok: false, error: 'bad-request' });
+  });
+});
+
+describe('api.doc.create', () => {
+  const opened: { title: string; doc: PMNode }[] = [];
+  const host = { createDoc: async (title: string, doc: PMNode) => (opened.push({ title, doc }), { docUid: `new-${opened.length}` }) };
+  afterEach(() => {
+    opened.length = 0;
+    resetPluginPermissionRequestsForTests();
+  });
+
+  it('opens a new doc built from paragraphs, after a trigger', async () => {
+    const h = makeHarness({}, host);
+    h.register('demo', ['doc.create']);
+    notePluginActivation('demo', 'user');
+    const r = await h.api().doc!.create!({
+      title: 'Imported',
+      paragraphs: [
+        { role: 'tag', text: 'Tag', formatting: [{ from: 0, to: 3, style: 'glitter' as never }] },
+        { role: 'body', text: 'Body text', formatting: [{ from: 0, to: 4, style: 'highlight', color: 'green' }] },
+      ],
+    });
+    expect(r).toEqual({ ok: true, docUid: 'new-1', ignoredStyles: ['glitter'] });
+    expect(opened[0]!.title).toBe('Imported');
+    const s = readDocStructure(opened[0]!.doc, { formatting: true });
+    expect(s.cards[0]).toMatchObject({ heading: 'Tag', body: ['Body text'] });
+    expect(s.cards[0]!.formatting!.body[0]).toEqual([{ from: 0, to: 4, style: 'highlight', color: 'green' }]);
+    // A trailing empty paragraph for the cursor.
+    expect(opened[0]!.doc.lastChild!.type.name).toBe('paragraph');
+  });
+
+  it('a blank doc by default; needs-user-action, unavailable and bad-request', async () => {
+    const h = makeHarness({}, host);
+    h.register('demo', ['doc.create']);
+    expect(await h.api().doc!.create!()).toEqual({ ok: false, error: 'needs-user-action' });
+    expect(opened).toHaveLength(0);
+    notePluginActivation('demo', 'user');
+    expect(await h.api().doc!.create!()).toEqual({ ok: true, docUid: 'new-1' });
+    expect(opened[0]!.title).toBe('Untitled');
+    expect(opened[0]!.doc.childCount).toBe(1);
+    expect(await h.api().doc!.create!({ paragraphs: [] })).toEqual({ ok: false, error: 'bad-request' });
+    expect(await h.api().doc!.create!({ title: 5 as never })).toEqual({ ok: false, error: 'bad-request' });
+    expect(await h.api().doc!.create!('x' as never)).toEqual({ ok: false, error: 'bad-request' });
+
+    const noHost = makeHarness({}, { createDoc: async () => null });
+    noHost.register('demo', ['doc.create']);
+    notePluginActivation('demo', 'user');
+    expect(await noHost.api().doc!.create!()).toEqual({ ok: false, error: 'unavailable' });
+    const legacy = makeHarness();
+    legacy.register('demo', ['doc.create']);
+    expect(await legacy.api().doc!.create!()).toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('cleans titles', () => {
+    expect(cleanTitle('  a/b\\c:d\u0007  ')).toBe('a b c d');
+    expect(cleanTitle('')).toBe('Untitled');
+    expect(cleanTitle(undefined)).toBe('Untitled');
+    expect(cleanTitle('x'.repeat(200))).toHaveLength(120);
   });
 });

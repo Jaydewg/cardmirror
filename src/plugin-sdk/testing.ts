@@ -52,6 +52,8 @@ export interface FakeHookMap {
   'events.onDocChange': Parameters<PluginEventsApi['onDocChange']>[0];
   'events.onSelectionChange': Parameters<PluginEventsApi['onSelectionChange']>[0];
   'events.onFocusChange': Parameters<PluginEventsApi['onFocusChange']>[0];
+  'events.onDocOpen': Parameters<PluginEventsApi['onDocOpen']>[0];
+  'events.onDocClose': Parameters<PluginEventsApi['onDocClose']>[0];
   'menu.add': Parameters<PluginMenuApi['add']>[0];
 }
 
@@ -182,11 +184,14 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       read: () => null,
       insert: async () => ({ ok: false, error: 'no-doc' }),
       jumpTo: async () => ({ ok: false, error: 'doc-not-open' }),
+      create: async () => ({ ok: false, error: 'unavailable' }),
     },
     events: {
       onDocChange: record('events.onDocChange'),
       onSelectionChange: record('events.onSelectionChange'),
       onFocusChange: record('events.onFocusChange'),
+      onDocOpen: record('events.onDocOpen'),
+      onDocClose: record('events.onDocClose'),
     },
     panel: {
       get: () => {
