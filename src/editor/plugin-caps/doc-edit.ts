@@ -21,7 +21,7 @@ import { insertAtCursorPos } from '../insert-position.js';
 import { newHeadingId } from '../../schema/ids.js';
 import type { PluginTextSpan } from './doc-read.js';
 import { cleanSpans, spansToText } from './text-spans.js';
-import { inMirroredContent } from '../plugin-jump.js';
+import { inMirroredContent } from '../plugin-source-range.js';
 import { REPEAT_IGNORE_META } from '../repeat-last-action.js';
 
 /** Transaction meta naming the plugin that made an edit. */
@@ -255,11 +255,11 @@ export function buildPluginInsert(
   const base = target.eq(state.selection) ? state : state.apply(state.tr.setSelection(target));
   const built = paras
     ? buildParagraphsTransaction(base, paras)
-    : buildExternalInsertTransaction(base, {
+    : (buildExternalInsertTransaction(base, {
         text: req.text as string,
         role,
         newParagraph: req.newParagraph !== false,
-      });
+      })?.tr ?? null);
   if (!built) return { error: 'bad-request' };
   let tr = state.tr;
   if (base !== state) tr.setSelection(target);

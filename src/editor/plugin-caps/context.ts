@@ -15,8 +15,10 @@ export interface PluginApiDeps {
   getView(): EditorView | null;
   /** Live view of any pane in this window holding `docId` (focused or
    *  not), or null. Lets a jump land locally without the IPC hop even
-   *  when the target doc is in an unfocused pane. */
-  findViewForDocId(docId: string): EditorView | null;
+   *  when the target doc is in an unfocused pane. `raise` surfaces a
+   *  background pane, which a jump wants and the silent bridge routes
+   *  (`/replace`, `/insert-after`) must never ask for. */
+  findViewForDocId(docId: string, opts?: { raise?: boolean }): EditorView | null;
   /** Identity of the focused doc; docId null until minted. */
   getDocIdentity(): { docId: string | null; docTitle: string } | null;
   /** Mint + stamp a docId for the focused doc; null when no doc. */

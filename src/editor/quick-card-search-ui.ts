@@ -37,6 +37,11 @@
  * dropdown — which edits the same global active-tags filter.
  */
 
+import { isLiteBuild } from './lite.js';
+import { currentQuickCardContent } from './quick-card-link-io.js';
+import { linkProblemMessage } from './quick-card-link.js';
+import type { QuickCard } from './quick-cards-store.js';
+import { pushOverlay, popOverlay, overlayDepth } from './overlay-stack.js';
 import type { EditorView } from 'prosemirror-view';
 import { flattenSelfRefsInSlice } from './self-transclusion.js';
 import { Slice, type Node as PMNode } from 'prosemirror-model';
@@ -437,6 +442,11 @@ export interface QuickCardSearchOptions {
   rePickTarget?: { pos: number; identity: string };
   /** Text to open with already typed — e.g. `w ` for Switch Window. */
   initialQuery?: string;
+  /** PICK mode ("Add Quick Card from File"): choosing a header inside a
+   *  file hands it to this callback instead of inserting it, and Enter
+   *  on a file dives into it instead of opening it. Nothing is inserted
+   *  anywhere, so no editable document is needed. */
+  pickHeader?: (pick: { path: string; fileName: string; doc: PMNode; from: number; name: string }) => void;
 }
 
 /** A unified palette row — a quick card, dropzone item, command,
@@ -461,6 +471,9 @@ interface PaletteResult {
   snippet: string | null;
   /** Insert payload (quickcard / dropzone / fileobject). */
   sliceJson?: unknown;
+  /** The quick card itself (quickcard source): one made from a file is
+   *  read from its file at insert time, not from `sliceJson`. */
+  quickCard?: QuickCard;
   /** Command to run (command source). */
   commandId?: AnyCommandId;
   /** Boolean setting to flip in place (settingtoggle source). */
@@ -535,6 +548,7 @@ function searchQuickCardSource(query: string): PaletteResult[] {
     matchedName: r.matchedName,
     snippet: r.snippet,
     sliceJson: r.card.contentJson,
+    quickCard: r.card,
   }));
 }
 
@@ -780,7 +794,7 @@ export function searchWindowSource(windows: WindowListEntry[], query: string): P
  *  label. Selecting a tab opens it; selecting a setting opens its tab
  *  and scrolls to the row. Electron-only settings are hidden off
  *  Electron so the palette never offers a row that won't render. */
-function searchSettingsSource(query: string): PaletteResult[] {
+export function searchSettingsSource(query: string): PaletteResult[] {
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
   const match = (label: string): boolean =>
     tokens.length === 0 || tokens.every((t) => label.toLowerCase().includes(t));
@@ -811,6 +825,37 @@ function searchSettingsSource(query: string): PaletteResult[] {
       matchedName: true,
       snippet: null,
       settingsTarget: { category: 'general', anchor: 'about-this-install' },
+    });
+  }
+
+  // "Update" — shows the running version (as "version" does) and jumps to
+  // the Check for updates button. Where there is no such button (web,
+  // Lite) it lands on the About section instead.
+  const updateKeys = ['update', 'updates', 'check for updates', 'upgrade'];
+  if (q.length > 0 && updateKeys.some((k) => k.startsWith(q) || q.startsWith(k))) {
+    // The same condition the settings window builds the button under.
+    const canCheck = !!getElectronHost() && !isLiteBuild();
+    results.unshift({
+      source: 'settings',
+      name: `CardMirror ${appVersion}`,
+      meta: canCheck ? 'Check for updates' : 'About this install',
+      matchedName: true,
+      snippet: null,
+      settingsTarget: { category: 'general', anchor: canCheck ? 'check-for-updates' : 'about-this-install' },
+    });
+  }
+
+  // "Benchmark" — the performance benchmark is a section of General, not
+  // a setting, so it has no auto-generated entry.
+  const benchmarkKeys = ['benchmark', 'performance benchmark', 'performance'];
+  if (q.length > 0 && benchmarkKeys.some((k) => k.startsWith(q) || q.startsWith(k))) {
+    results.unshift({
+      source: 'settings',
+      name: 'Performance benchmark',
+      meta: categoryLabel('general'),
+      matchedName: true,
+      snippet: null,
+      settingsTarget: { category: 'general', anchor: 'performance-benchmark' },
     });
   }
 
@@ -1060,6 +1105,7 @@ class QuickCardSearchUI {
   private runCommand: (id: AnyCommandId) => void = () => {};
   private openFilePath: (path: string, name: string) => void = () => {};
   private transcludeMode = false;
+  private pickHeader: QuickCardSearchOptions['pickHeader'] | null = null;
   private docPath: string | null = null;
   /** When set, choosing a header RE-TARGETS this existing zone (Re-pick source)
    *  instead of inserting a new one. Located by identity at replace time. */
@@ -1171,6 +1217,7 @@ class QuickCardSearchUI {
     this.openFilePath = opts.openFilePath;
     this.rePickTarget = opts.rePickTarget ?? null;
     this.transcludeMode = (opts.transcludeMode ?? false) || this.rePickTarget != null;
+    this.pickHeader = opts.pickHeader ?? null;
     this.docPath = opts.docPath ?? null;
     this.fileQueryKey = null;
     this.fileQueryPending = null;
@@ -1215,6 +1262,14 @@ class QuickCardSearchUI {
 
     document.body.appendChild(root);
     this.reposition();
+    // The palette is the top layer while it is open. A window underneath
+    // it (the Inbox, Manage Quick Cards, any dialog on the overlay stack)
+    // stands down: without this the Inbox swallowed every key typed into
+    // the palette, and Esc closed the window under it instead of the
+    // palette.
+    // Where the keyboard was, so it can go back there (see `close`).
+    this.focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.overlayToken = pushOverlay();
     this.input.focus();
 
     root.classList.add('pmd-qcs-pulse');
@@ -1255,6 +1310,9 @@ class QuickCardSearchUI {
     this.root.style.width = `${Math.round(Math.max(240, Math.min(540, available - 24)))}px`;
   }
 
+  private overlayToken: symbol | null = null;
+  private focusBefore: HTMLElement | null = null;
+
   private onResize = (): void => this.reposition();
 
   close(): void {
@@ -1276,7 +1334,18 @@ class QuickCardSearchUI {
     this.resetBrowseState();
     this.root.remove();
     this.root = null;
-    this.view?.focus();
+    // Hand the top layer back AFTER this key event has finished: the Esc
+    // that closed the palette must not also reach the window under it
+    // (which would see itself on top again mid-event and close too).
+    const token = this.overlayToken;
+    this.overlayToken = null;
+    if (token) setTimeout(() => popOverlay(token), 0);
+    // Opened over a window (the Inbox, Manage Quick Cards): the keyboard
+    // goes back to that window, not to the document underneath it.
+    const before = this.focusBefore;
+    this.focusBefore = null;
+    if (token && overlayDepth() > 1 && before?.isConnected) before.focus();
+    else this.view?.focus();
   }
 
   /** Whether the bar is open on the `w ` (Switch Window) source. */
@@ -2621,6 +2690,22 @@ class QuickCardSearchUI {
         });
       return;
     }
+    // Pick mode: a file is somewhere to look for a header, not something
+    // to open; a header is what was asked for.
+    if (this.pickHeader && result.source === 'file') {
+      void this.enterInFile();
+      return;
+    }
+    if (this.pickHeader && result.source === 'fileobject' && result.fileRange && this.inFile) {
+      const pick = this.pickHeader;
+      const { path, name: fileName, doc } = this.inFile;
+      const from = result.fileRange.from;
+      const name = result.name;
+      this.close();
+      pick({ path, fileName, doc, from, name });
+      return;
+    }
+    if (this.pickHeader) return; // nothing else can be picked
     // File: close the palette, then open the document. atEnd irrelevant.
     if (result.source === 'file') {
       const path = result.filePath;
@@ -2647,6 +2732,24 @@ class QuickCardSearchUI {
       this.inFile
     ) {
       void this.insertLiveZoneFromFileObject(result);
+      return;
+    }
+    // A quick card from a file: its content is whatever its header holds
+    // in the file NOW. Check the file (and re-read it if it changed)
+    // before inserting anything.
+    if (result.source === 'quickcard' && result.quickCard?.link) {
+      const card = result.quickCard;
+      this.close();
+      void currentQuickCardContent(card).then((out) => {
+        if (!out.slice) {
+          showToast(out.problem ? linkProblemMessage(out.problem, card.link!) : 'That item is corrupted and can’t be inserted.');
+          return;
+        }
+        if (out.problem) {
+          showToast(`${linkProblemMessage(out.problem, card.link!)} Inserted the last copy of “${card.name}”, which may be out of date.`);
+        }
+        insertSpeechSlice(view, out.slice, atEnd);
+      });
       return;
     }
     let slice: Slice;

@@ -421,7 +421,7 @@ export function createPluginApi(
     async jumpToSource(token) {
       const payload = parseSourceToken(token);
       if (!payload) return { ok: false, error: 'bad-request' };
-      const view = deps.findViewForDocId(payload.docId);
+      const view = deps.findViewForDocId(payload.docId, { raise: true });
       // A matched view always carries payload.docId, so the local jump is
       // authoritative — jumpToTokenInView can't answer 'not-mine' here.
       if (view) {
