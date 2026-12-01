@@ -1737,6 +1737,7 @@ setCollabSessionJoinPrompt(() => {
 setCommentIdSessionResolver(() => collabPluginSourceFor(activeDocIdentity().sessionUid) != null);
 const collabDeps = {
   getView: () => view,
+  goHome: () => ribbonContext.goHome(),
   // Co-editing a document that is open in several views is not supported
   // yet: the session would bind to one view's editor. Enforced where
   // every start route arrives (see CollabUiDeps.startBlocked).
@@ -1838,6 +1839,7 @@ function makeMultiPaneSessionDeps(existingUid?: string, opts?: { replaceUid?: st
   const viewFor = (u: string | null): EditorView | null =>
     u ? getSpeechDocResolver().viewForUid(u) : null;
   return {
+    goHome: () => ribbonContext.goHome(),
     // Before the session doc exists this is only consulted by guards; the
     // focused pane's view is fine (and null is allowed — the flows create
     // their doc via newSessionDoc).
@@ -1904,6 +1906,12 @@ const ribbonContext: RibbonContext = {
   },
   collabCopyInviteLink: () => {
     void loadCollabUi().then((m) => m.copyInviteLinkFlow());
+  },
+  collabCopyCrossServerCode: () => {
+    void loadCollabUi().then((m) => m.copyCrossServerShareCodeFlow());
+  },
+  collabReviewJoinRequests: () => {
+    void loadCollabUi().then((m) => m.reviewJoinRequestsFlow());
   },
   collabCopyViewCode: () => {
     void loadCollabUi().then((m) => m.copyViewCodeFlow());
@@ -2833,12 +2841,15 @@ const pluginCollabBridge: PluginCollabBridge = {
   join: async (codeOrAddress, requestedIntoDoc) => {
     const m = await loadCollabUi();
     // Addresses name their server: one this build can't reach ends here,
-    // before any join UI. A plain code with no server configured goes on
-    // to the normal join path, which explains the missing relay.
+    // before any join UI. A session on another server this build reaches
+    // joins with its cross-server code (the admission flow asks someone
+    // in the session to let this user in). A plain code with no server
+    // configured goes on to the normal join path, which explains the
+    // missing relay.
     const route = await m.routeSessionAddress(codeOrAddress);
     if (route.kind === 'unreachable') return 'unreachable';
     if (route.kind === 'invalid') return 'invalid';
-    const code = route.kind === 'here' ? route.code : codeOrAddress;
+    const code = route.kind === 'here' || route.kind === 'remote' ? route.code : codeOrAddress;
     // A plugin may ask long after the file opened (a status-bar notice's
     // Join): if that doc is gone, join as a fresh session doc rather
     // than letting the fallback replace whatever doc is current.
@@ -5004,6 +5015,8 @@ const VIEWLESS_RIBBON_COMMANDS = new Set<AnyCommandId>([
   'collabJoinSession',
   'collabCopyShareCode',
   'collabCopyInviteLink',
+  'collabCopyCrossServerCode',
+  'collabReviewJoinRequests',
   'collabInviteStarred',
   'collabEndSession',
   'openDevConsole',
@@ -5037,6 +5050,8 @@ function runViewlessRibbon(id: AnyCommandId): void {
     case 'collabJoinSession': ribbonContext.collabJoinSession(); return;
     case 'collabCopyShareCode': ribbonContext.collabCopyShareCode(); return;
     case 'collabCopyInviteLink': ribbonContext.collabCopyInviteLink(); return;
+    case 'collabCopyCrossServerCode': ribbonContext.collabCopyCrossServerCode(); return;
+    case 'collabReviewJoinRequests': ribbonContext.collabReviewJoinRequests(); return;
     case 'collabInviteStarred': ribbonContext.collabInviteStarred(); return;
     case 'openDevConsole': ribbonContext.openDevConsole(); return;
     case 'collabEndSession': ribbonContext.collabEndSession(); return;

@@ -15,9 +15,13 @@
  *  pastes into this build's join box — show it to people. An address
  *  (`shareAddress` / `viewAddress`) is the portable machine form — store
  *  it and hand it back to the api. They can differ: on a federated build
- *  a session open to other servers has a code that already names its
- *  server (`cmshare2f.…@url`), while its address is always plain code +
- *  server.
+ *  a code can already name its server (`cmshare2f.…@url`: a session
+ *  joined from another server, or the user chose cross-server codes;
+ *  `shareCode` gives exactly what "Copy code" does), while an address is
+ *  always plain code + server. A federated build joins and probes an
+ *  address on another server through its relay; joining from another
+ *  server waits for someone in the session to let the user in, and may
+ *  end `declined`.
  *
  *  GROWING UNIONS. Result types here (`PluginJoinOutcome`,
  *  `PluginProbeResult`, `PluginServerReach`, `PluginCrossServer`) may
@@ -76,7 +80,8 @@ export interface PluginParsedAddress {
 export type PluginServerReach = 'home' | 'federated' | 'unreachable' | 'unknown';
 
 /** Whether a live session is open to people on other servers:
- *  `federated` — yes; its codes name its server (`…f.…@url`);
+ *  `federated` — yes: people on servers linked to its server can ask to
+ *               join (someone in the session lets them in);
  *  `off` — this build supports it, but this session stays on your server;
  *  `unsupported` — this build has no cross-server sessions.
  *  May grow: treat a value you don't know as `off` (don't assume people

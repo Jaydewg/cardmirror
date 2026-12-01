@@ -52,6 +52,7 @@ import { bundlePathFromExe, launchSwapHelper, macBundleSelfUpdatable } from './m
 import { registerVoiceIpc } from './voice/ipc';
 import { registerFlowIpc } from './flow-bridge.js';
 import { registerPairingIpc, relayUrl } from './pairing-ipc.js';
+import { UPDATE_CHANNEL, flaggedVersion } from './federation-main.js';
 import { LITE_BUILD } from './lite-build.js';
 import {
   readAccessibilityTreeEnabled,
@@ -2137,6 +2138,11 @@ async function pruneHistoryFiles(): Promise<void> {
 }
 
 void app.whenReady().then(() => {
+  // The native About panel (Help/app menu → About) shows the version
+  // people see everywhere else: with this build's feature flags
+  // (`1.15.0-f`). The manifest — and so the updater — stays numeric.
+  app.setAboutPanelOptions({ applicationVersion: flaggedVersion(app.getVersion()) });
+
   // No camera, ever: the app has no video feature, so refuse any media
   // request or check that involves video (microphone requests for voice
   // control still go through). Defense in depth for the Store (MSIX)
@@ -3578,7 +3584,7 @@ function runUpdateCheck(opts: UpdateCheckOpts): void {
       type: 'info',
       title: 'No updates',
       message: "You're on the latest version.",
-      detail: `${BRAND.productName} ${app.getVersion()}`,
+      detail: `${BRAND.productName} ${flaggedVersion(app.getVersion())}`,
     });
   };
 
@@ -4015,6 +4021,15 @@ ipcMain.handle('host:update-chip-action', () => {
 
 function startAutoUpdate(): void {
   if (!app.isPackaged || STORE_BUILD) return;
+  if (UPDATE_CHANNEL) {
+    // Federation: GitHubProvider then takes only the newest feed tag
+    // whose prerelease id is this channel (`v1.16.40-f`), never a
+    // stable tag. Setting `channel` also turns allowDowngrade on, so
+    // turn it back off: a newer `-f` only.
+    autoUpdater.channel = UPDATE_CHANNEL;
+    autoUpdater.allowPrerelease = true;
+    autoUpdater.allowDowngrade = false;
+  }
   // macOS: Squirrel.Mac can't INSTALL into unsigned/self-signed builds,
   // but electron-updater's download path (zip + sha512 verification
   // against the release metadata) works fine — so we stage manually via

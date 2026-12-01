@@ -98,7 +98,8 @@ describe('join outcomes', () => {
     expect(info.role).toBe('participant');
     const self = canonRelayUrl(mock.url)!;
     expect(info.server).toBe(self);
-    expect(info.crossServer).toBe('unsupported');
+    // A federation build on a relay that doesn't federate: supported, off.
+    expect(info.crossServer).toBe('off');
     expect(collabUi.editShareCodeForUid(uid)).toBe(shareCode);
     // Addresses: the code plus this machine's server, edit and view.
     expect(collabUi.editAddressForUid(uid)).toBe(`${shareCode}@${self}`);

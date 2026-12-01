@@ -242,6 +242,9 @@ export interface ChoicePromptOptions<T extends string> {
   choices: { value: T; label: string; primary?: boolean }[];
   /** Label on the trailing cancel button. Defaults to 'Cancel'. */
   cancelLabel?: string;
+  /** Close the dialog from outside (resolves null) — e.g. the question
+   *  was answered elsewhere (another participant decided a join). */
+  signal?: AbortSignal;
   /** Render `detail` as ordinary inline prose under the message — no
    *  box, no height cap, never scrolls — for a short explanation of
    *  the question itself. The default boxed style suits quoted content
@@ -340,6 +343,18 @@ export function promptForChoice<T extends string>(
       }
       return false;
     });
+
+    if (opts.signal) {
+      const onAbort = (): void => {
+        cleanup();
+        resolve(null);
+      };
+      if (opts.signal.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     document.body.appendChild(overlay);
     armDialogFocus(dialog, 'dialog', opts.message);

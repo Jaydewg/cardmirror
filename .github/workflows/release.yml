@@ -253,50 +253,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm --prefix apps/desktop run release
 
-      - name: Build and upload Lite installer
-        # The no-AI / no-internet build variant (src/editor/lite.ts),
-        # built from the same checkout AFTER the main publish. The
-        # deliberate differences:
-        #   - the relay token is BLANKED first — a no-internet build
-        #     must not carry the credential string in its binary;
-        #   - electron-builder runs --publish never: its GitHub
-        #     provider would upload Lite's latest*.yml OVER the main
-        #     app's auto-update manifests. Installers are uploaded by
-        #     name instead (no blockmaps/ymls — Lite has no updater);
-        #   - its own appId/productName, so Lite installs side by
-        #     side with its own settings profile instead of replacing
-        #     a standard install.
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          node apps/desktop/scripts/inject-lite-build.cjs 1
-          PAIRING_TOKEN= node apps/desktop/scripts/inject-relay-token.cjs
-          VITE_LITE=1 npm --prefix apps/desktop run build:renderer
-          npm --prefix apps/desktop run build:main
-          npm --prefix apps/desktop run build:service
-          # Names come from the brand profile (brand/<id>/brand.json):
-          # with VITE_LITE=1, electron-builder.config.cjs gives Lite its
-          # own appId, the profile's liteName as product/executable name,
-          # and per-target artifact names (per-target, because the
-          # linux entry outranks a global -c.artifactName, which once
-          # shipped Lite with main-app names on Linux and an empty
-          # upload glob). Never pass names here: they would bypass the
-          # profile.
-          (cd apps/desktop && VITE_LITE=1 npx electron-builder \
-            --config electron-builder.config.cjs --publish never)
-          # The same names, read from the same profile for the upload.
-          BRAND_JSON="brand/${BRAND:-cardreflex}/brand.json"
-          LITE_STEM=$(node -p "require('./$BRAND_JSON').liteName.replace(/\s+/g, '-')")
-          BRAND_ID=$(node -p "require('./$BRAND_JSON').id")
-          shopt -s nullglob
-          files=(apps/desktop/release/"$LITE_STEM"-*.dmg \
-                 apps/desktop/release/"$LITE_STEM"-Setup-*.exe \
-                 apps/desktop/release/"$BRAND_ID"-lite-*.AppImage \
-                 apps/desktop/release/"$BRAND_ID"-lite-*.pacman)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No Lite artifacts found — naming regression?" >&2
-            exit 1
-          fi
-          echo "uploading: ${files[@]}"
-          gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+      # No Lite step on this branch. Lite is the no-internet
+      # build (src/editor/lite.ts strips collaboration, sharing and the
+      # relay), and everything server-federation adds runs through the
+      # relay, so a federation Lite would be the plain Lite with a
+      # federation version number. Lite installers come from main's
+      # stable releases.

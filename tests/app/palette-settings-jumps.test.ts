@@ -7,7 +7,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { bootApp, sampleDoc } from './_harness.js';
 import { searchSettingsSource } from '../../src/editor/quick-card-search-ui.js';
-import { appVersion } from '../../src/editor/install-info.js';
+import { displayVersion } from '../../src/editor/install-info.js';
 import { BRAND } from '../../src/brand-build.js';
 
 beforeAll(async () => {
@@ -31,14 +31,14 @@ describe('palette jumps into settings', () => {
   // section. (On desktop the same result targets the button.)
   it('"update" shows the version, as "version" does', () => {
     for (const q of ['update', 'upd', 'check for updates']) {
-      const hit = searchSettingsSource(q).find((r) => r.name === `${BRAND.productName} ${appVersion}`);
+      const hit = searchSettingsSource(q).find((r) => r.name === `${BRAND.productName} ${displayVersion}`);
       expect(hit, q).toBeDefined();
       expect(hit?.settingsTarget, q).toEqual({ category: 'general', anchor: 'about-this-install' });
     }
   });
 
   it('"version" still shows the version', () => {
-    const hit = searchSettingsSource('version').find((r) => r.name === `${BRAND.productName} ${appVersion}`);
+    const hit = searchSettingsSource('version').find((r) => r.name === `${BRAND.productName} ${displayVersion}`);
     expect(hit?.settingsTarget).toEqual({ category: 'general', anchor: 'about-this-install' });
   });
 

@@ -402,7 +402,9 @@ interface ElectronAPI {
    *  an older preload (without the pairing build) degrades gracefully. */
   pairingConfigure?(cfg: PairingConfigIpc): Promise<{ ownCode: string }>;
   pairingRegenerateKey?(): Promise<{ ownCode: string }>;
-  pairingSend?(payload: PairingSendIpc): Promise<{ ok: number; fail: number; authFail?: number; noRelay?: true }>;
+  pairingSend?(
+    payload: PairingSendIpc,
+  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string; noRelay?: true }>;
   pairingInboxList?(): Promise<PairingInboxItemIpc[]>;
   pairingInboxRemove?(id: string): Promise<void>;
   pairingInboxClear?(): Promise<void>;
@@ -1261,7 +1263,7 @@ export class ElectronHost implements Host {
 
   async pairingSend(
     payload: PairingSendIpc,
-  ): Promise<{ ok: number; fail: number; authFail?: number; noRelay?: true }> {
+  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string; noRelay?: true }> {
     return (
       (await api().pairingSend?.(payload)) ?? { ok: 0, fail: payload.recipientCodes.length }
     );
