@@ -141,22 +141,18 @@ launch CardReflex like any other app.
 
 ### Linux
 
-Two options for installation, depending upon distribution:
+Download `cardreflex-x.x.x.AppImage` (works on every modern distro).
+In a terminal, in the download folder, run:
+```sh
+chmod +x cardreflex-x.x.x.AppImage
+./cardreflex-x.x.x.AppImage
+```
+For most graphical desktop environments with modern file managers, you should
+be able to run the AppImage by double-clicking after the `chmod +x` command.
 
-- **AppImage** (works on every modern distro): download
-  `cardreflex-x.x.x.AppImage`. In a terminal, in the download
-  folder, run:
-  ```sh
-  chmod +x cardreflex-x.x.x.AppImage
-  ./cardreflex-x.x.x.AppImage
-  ```
-  For most graphical desktop environments with modern file managers, you should
-  be able to run the AppImage by double-clicking after the `chmod +x` command.
-
-- **Arch and Arch-based distributions** — Grab `cardreflex-x.x.x.pacman` from the release directly and:
-  ```sh
-  sudo pacman -U cardreflex-x.x.x.pacman
-  ```
+**Installed CardMirror from a `.pacman` before?** Releases no longer
+include one. Remove it with `sudo pacman -R CardMirror` and use the
+AppImage instead: your settings and documents stay where they are.
 
 ### Modern Chromebooks
 
@@ -203,9 +199,6 @@ the releases page instead so you can grab the new `.dmg`.
 Going to a tournament? **Pause update checks for 1 week** (Settings →
 General → "About this install") stops all automatic checks and
 downloads until the shown resume date.
-
-Linux users who installed via the AUR can update with `yay -Syu`
-instead.
 
 *Microsoft Store versions are updated by the Store instead and may lag behind the Releases page because of the review process.*
 

@@ -180,14 +180,6 @@ jobs:
             "@koromix/koffi-darwin-x64@$KOFFI_VER" \
             "@koromix/koffi-darwin-arm64@$KOFFI_VER"
 
-      - name: Install Linux build tools
-        # fpm (the Ruby tool electron-builder shells out to for
-        # .pacman / .deb) needs `bsdtar` to assemble the package's
-        # .MTREE file. Ubuntu runners don't ship libarchive-tools
-        # by default — install it here.
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libarchive-tools
-
       - name: Run tests
         # Same as the CI workflow — runs against ubuntu but we let
         # the other platforms skip to save build minutes; the
@@ -292,8 +284,7 @@ jobs:
           shopt -s nullglob
           files=(apps/desktop/release/"$LITE_STEM"-*.dmg \
                  apps/desktop/release/"$LITE_STEM"-Setup-*.exe \
-                 apps/desktop/release/"$BRAND_ID"-lite-*.AppImage \
-                 apps/desktop/release/"$BRAND_ID"-lite-*.pacman)
+                 apps/desktop/release/"$BRAND_ID"-lite-*.AppImage)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Lite artifacts found — naming regression?" >&2
             exit 1

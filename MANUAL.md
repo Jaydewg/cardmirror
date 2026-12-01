@@ -2931,8 +2931,7 @@ instead.
 at launch and once a day — and only speaks up when a new version is
 actually ready. You can turn this off with the **Check for updates
 automatically** toggle in Settings → General → About this install;
-**Help → Check for Updates…** always works either way. Linux users who
-installed via the AUR update with `yay -Syu`. Installed from the
+**Help → Check for Updates…** always works either way. Installed from the
 **Microsoft Store**? The Store delivers updates instead, so the app
 doesn't check for them itself: About this install says so in place of
 the update controls, and the Help menu has no Check for Updates… item.

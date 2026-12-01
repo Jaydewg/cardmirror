@@ -106,6 +106,28 @@ added no new relay endpoints, so they needed no extra gating.
   `.github/workflows/win-store-build.yml` builds it on Windows CI with
   the Windows Kits 10.0.26100 toolset.
 
+### Removed: the `.pacman` package
+
+Linux releases are AppImage-only from here on. The rebrand renamed the
+pacman package from `CardMirror` (pkgname taken from the sanitized
+productName, because `name` is scoped) to `CardReflex`. It still
+installs the same paths (`/usr/bin/cardmirror`, `cardmirror.desktop`,
+icons, the MIME file), so `pacman -U` over 1.17.47 failed with
+"conflicting files". Rather than maintain `replaces`/`conflicts`
+metadata for a small audience, the target is gone:
+- `build.linux.target` and the `build.pacman` block are dropped from
+  `apps/desktop/package.json`;
+- release.yml loses the libarchive-tools step and the Lite `.pacman`
+  upload glob;
+- the 1.18.30 drafts were published without their `.pacman` files.
+
+`latest-linux.yml` from 1.18.30 still lists the removed `.pacman`.
+That's harmless: the AppImage updater only takes the `.AppImage` entry.
+Existing pacman users run `sudo pacman -R CardMirror` and switch to the
+AppImage, which reads the same `~/.config/@cardmirror/desktop`. The
+README and MANUAL no longer point at the AUR, whose `cardmirror-bin`
+is upstream's package.
+
 ### Added: Convert Bold Cites to Cite Style
 
 `convertBoldCites()` (ribbon-commands.ts), in the Doc menu and the
