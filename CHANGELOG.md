@@ -7,22 +7,26 @@ see `DETAILED_CHANGELOG.md`.
 
 ## 1.18.30 — 2026-11-30
 
-> (the release of) A New Name
+> Permissions and Branding
 
 This release includes upstream CardMirror v1.18.0, v1.18.1 and v1.18.2:
 see their sections of CHANGELOG.md for what they bring. Below is what's
 new in CardReflex itself since 1.17.47.
 
-### Changed
+### Rebranding
 
 - **CardMirror is now CardReflex.** The app has a new name and icon.
   Only the name has changed: your documents, settings, quick cards and
   shortcuts are where you left them, and nothing needs to be moved or
-  set up again. The first launch after updating says so once. The home
-  screen describes CardReflex as "A CardMirror fork". On Windows, an
+  set up again. The first launch after updating says so once (in a dialog,
+  so users are certain to get it). After that, the home screen reminds you.
+  It describes CardReflex as "A CardMirror fork". On Windows, an
   update keeps your install folder and renames your shortcuts, and
   typing `cardmirror` in the Run box (Win+R) still opens the app.
-  CardMirror Lite is now CardReflex Lite.
+  CardMirror Lite has also been accordingly rebranded CardReflex Lite.
+  
+### Changed
+
 - **Card sharing and co-editing need a relay you set up.** CardReflex
   no longer comes with a built-in relay, and the Debate Decoded account
   link is gone from Settings. Until you set up a relay, sends fail with
@@ -31,6 +35,8 @@ new in CardReflex itself since 1.17.47.
   Collaboration, for a relay you run yourself (the relay server is in
   the repo's `relay/` folder) or one your team or school runs. Everyone
   sharing with each other must use the same relay.
+  > *Why?* This is to achieve a more uniform "no in-app purchases" rating
+  > for the forthcoming Microsoft Store release.
 - **Microsoft Store installs update through the Store.** In a Store
   install, About this install says that the Store delivers updates in
   place of the update controls, and the app never checks for updates
@@ -69,6 +75,10 @@ new in CardReflex itself since 1.17.47.
 
   Jumping and creating a document only work right after you use the
   plugin, never on their own.
+
+  Eventually (though not in this release), the ability to *edit* a
+  document in place will come.
+  
 - **Plugins update themselves.** Each plugin installed from a GitHub
   repository has an **Auto-update** switch in Settings → Plugins, on by
   default. An update that asks for nothing new installs
