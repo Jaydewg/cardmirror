@@ -22,7 +22,7 @@ brand/<id>/generated/      committed icon outputs (CI never renders images)
 - **Never rebranded:** `.cmir`, the `cardmirror-doc` format marker, the
   bridge directory and app id, `X-CardMirror-*` relay headers, IPC channels,
   `pmd-*` storage keys, plugin IDs/SDK names, `appId`, the `userData` folder
-  (pinned to `CardMirror`), and the PolyForm Required Notice / credits.
+  (pinned to `@cardmirror/desktop`), and the PolyForm Required Notice / credits.
 
 **Microsoft Store:** the package is an **MSIX** (`npm run desktop:dist:store`;
 electron-builder names its MSIX target `appx`, hence `build.appx` in

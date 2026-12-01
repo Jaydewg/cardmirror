@@ -5,6 +5,75 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
+## 1.18.30 — 2026-11-30
+
+> (the release of) A New Name
+
+This release includes upstream CardMirror v1.18.0, v1.18.1 and v1.18.2:
+see their sections of CHANGELOG.md for what they bring. Below is what's
+new in CardReflex itself since 1.17.47.
+
+### Changed
+
+- **CardMirror is now CardReflex.** The app has a new name and icon.
+  Only the name has changed: your documents, settings, quick cards and
+  shortcuts are where you left them, and nothing needs to be moved or
+  set up again. The first launch after updating says so once. The home
+  screen describes CardReflex as "A CardMirror fork", and the
+  `cardmirror` command keeps working. CardMirror Lite is now CardReflex
+  Lite.
+- **Card sharing and co-editing need a relay you set up.** CardReflex
+  no longer comes with a built-in relay, and the Debate Decoded account
+  link is gone from Settings. Until you set up a relay, sends fail with
+  "No relay set up" and nothing arrives. To keep sharing, fill in
+  **Custom relay URL** and **Custom relay token** in Settings →
+  Collaboration, for a relay you run yourself (the relay server is in
+  the repo's `relay/` folder) or one your team or school runs. Everyone
+  sharing with each other must use the same relay.
+- **Microsoft Store installs update through the Store.** In a Store
+  install, About this install says that the Store delivers updates in
+  place of the update controls, and the app never checks for updates
+  itself.
+
+### Added
+
+- **Convert Bold Cites to Cite Style** *(Doc menu)*. Turns "fake
+  cites" (short cites like **Petian 21** bolded by hand instead of
+  given the Cite style, common in imported files) into real cites, so
+  read markers, cite checks and read-time estimates stop treating them
+  as card text. It uses the same test as read mode's bold-cite setting,
+  works on the selection or the whole document, and is one undo step.
+
+### Fixed
+
+- **Opening Settings no longer touches the camera.** Settings asked the
+  system for its list of media devices as soon as it opened, which on
+  Windows can show up as camera access. The microphone list for voice
+  commands is now loaded only when you scroll to it or click it, and
+  lists microphones only.
+- **Checkboxes, radio buttons and sliders follow the app's accent
+  color** instead of the system's.
+
+### Experimental
+
+- **More for plugins (plugin API beta 1).** Plugins can now ask for
+  more, each behind a permission you approve:
+  - fetching from websites you approve (the consent screen lists them);
+  - marking text with spellcheck-style annotations that have their own
+    right-click menu;
+  - jumping to a place in a document;
+  - creating a new document;
+  - inserting formatted paragraphs;
+  - reading which words are highlighted.
+
+  Jumping and creating a document only work right after you use the
+  plugin, never on their own.
+- **Plugins update themselves.** Each plugin installed from a GitHub
+  repository has an **Auto-update** switch in Settings → Plugins, on by
+  default. An update that asks for nothing new installs
+  quietly and tells you once. One that asks for new permissions or
+  websites waits for you to review it, accept it or decline it.
+
 ## 1.18.2 — 2026-11-30
 
 ### Added

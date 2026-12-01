@@ -1,9 +1,9 @@
-> **⚠ TODO: this document is temporarily out of date (microsoft_store-release, 2026-11-26).**
-> This build no longer ships a default relay or any paid-relay / Debate Decoded account
-> integration. Anything below about the official relay, Debate Decoded, memberships, or
-> paid collaboration is stale until this document is rewritten for the fork.
-
 # CardMirror User Manual
+
+> **CardMirror is now CardReflex.** CardReflex is a fork of CardMirror
+> under its own name. Only the name has changed: this manual still says
+> "CardMirror" in many places, and everything it describes applies to
+> CardReflex.
 
 CardMirror is an editor for competitive debate evidence. It reads and
 writes the same Microsoft Word `.docx` files as
@@ -775,9 +775,21 @@ text.
 The **Doc** and **Card** ribbon menus hold document- and card-level
 operations. From the **Doc** menu: **Convert Analytics to Tags**,
 **Convert Cited Analytics to Tags** (the same, but only for analytics
-that actually carry a cite — bare analytics stay analytics), **Fix
-Formatting Gaps**, **Link URLs**, and **Remove Hyperlinks**. **Select Similar
-Formatting** selects everything that matches the cursor's styles.
+that actually carry a cite — bare analytics stay analytics), **Convert
+Bold Cites to Cite Style**, **Fix Formatting Gaps**, **Link URLs**, and
+**Remove Hyperlinks**. **Select Similar Formatting** selects everything
+that matches the cursor's styles.
+
+**Convert Bold Cites to Cite Style** fixes "fake cites": short cites
+like **Petian 21** that were bolded by hand instead of given the Cite
+style, which is common in imported files. Until they're converted, the
+cite's paragraph counts as card text, so read markers, cite checks and
+read-time estimates treat it as evidence. The command restyles the bold
+text as a real cite, using the same test as read mode's bold-cite
+setting (the paragraph right after a tag or undertag, nothing underlined
+or emphasized, some text bold; in a body paragraph the bold must include
+a number, like a date). It works on the selection, or on the whole
+document when nothing is selected, and is one undo step.
 
 When you apply formatting to a word right next to an already-formatted word,
 CardMirror automatically bridges the small gap between them so the styling reads
@@ -1753,6 +1765,8 @@ relay server that passes traffic along sees only scrambled data. The desktop app
 1. In **Settings → Collaboration**, turn on **Enable collaboration**. Two
    pills — **Send** and **Receive** — appear next to the dropzone, and your
    machine gets a **pairing code**, shown in the same settings section.
+   Then set up a relay in the same section (see **Setting up a relay**
+   below): nothing is sent or received until you do.
 2. Swap codes. Give your code to anyone who should be able to send to you.
    To send to *them*, paste the code they gave you under **Recipients** and
    give it a name.
@@ -1778,14 +1792,13 @@ relay server that passes traffic along sees only scrambled data. The desktop app
    - **Blocked senders** — cards and invites from these codes are dropped
      silently.
 
-**Debate Decoded account.** A linked paid membership is required for card sharing and co-editing on the official relay. To link: click **Open the connect page** in the settings row (or visit
-[debate-decoded.ghost.io/cardmirror-connect](https://debate-decoded.ghost.io/cardmirror-connect/)),
-sign in, and paste the code the page shows into the settings row. Codes are
-single-use and expire after ten minutes. A membership covers **two
-machines**; linking a third shows your linked machines and asks which one to
-unlink (older relays unlink the oldest automatically).
-**Disconnect** unlinks this machine; regenerating your pairing code also
-unlinks it.
+**Setting up a relay.** Card sharing and co-editing go through a relay
+server, and none is built in: until you set one up, sends fail with "No
+relay set up" and nothing arrives. Fill in **Custom relay URL** (e.g.
+`https://relay.example.com/relay`) and **Custom relay token** in
+Settings → Collaboration, for a relay you run yourself or one your team
+or school runs (see [Privacy and self-hosting](#privacy-and-self-hosting)).
+Everyone who shares cards or co-edits together must use the same relay.
 
 ### Sending and receiving cards
 
@@ -2058,13 +2071,12 @@ differences:
   encryption key, and anyone holding it can join. A guest who closes
   the tab can rejoin later from **Sessions** on the home screen — same
   browser, same profile.
-- **Your account lives in the browser profile.** Card sharing (both
-  sending and receiving) and *hosting* sessions on the web need your
-  Debate Decoded account linked from Settings → Collaboration — the
-  same connect-code flow as desktop, and a linked browser counts as one
-  of your membership's machines. The link is stored in that browser
-  profile, so a private/incognito window or clearing site data leaves
-  it behind (relink to recover; the seat is reclaimed, not lost).
+- **Your relay settings live in the browser profile.** Card sharing
+  (both sending and receiving) and *hosting* sessions on the web need a
+  relay set up in Settings → Collaboration, the same as on desktop. The
+  settings are stored in that browser profile, so a private/incognito
+  window or clearing site data leaves them behind (set them up again to
+  recover).
 - **Tabs coordinate.** With several CardMirror tabs open, incoming
   cards arrive exactly once — whichever tab is leading receives for all
   of them, the same way the timer and send-to-speech already cooperate
@@ -2085,8 +2097,8 @@ To run your own relay: the `relay/` folder of the repo deploys standalone
 (one `docker compose up`; see its README). Set **Custom relay URL** (e.g.
 `https://relay.example.com/relay`) and **Custom relay token** (the
 `RELAY_TOKEN` you configured on it) in Settings → Collaboration. Everyone
-collaborating must point at the same relay; leave both fields empty to use
-the official relay.
+collaborating must point at the same relay. There is no official relay:
+with both fields empty, card sharing and co-editing stay off.
 
 ---
 
@@ -2920,7 +2932,10 @@ at launch and once a day — and only speaks up when a new version is
 actually ready. You can turn this off with the **Check for updates
 automatically** toggle in Settings → General → About this install;
 **Help → Check for Updates…** always works either way. Linux users who
-installed via the AUR update with `yay -Syu`.
+installed via the AUR update with `yay -Syu`. Installed from the
+**Microsoft Store**? The Store delivers updates instead, so the app
+doesn't check for them itself: About this install says so in place of
+the update controls, and the Help menu has no Check for Updates… item.
 
 **Going to a tournament?** The **Pause update checks for 1 week**
 button (next to the auto-check toggle in Settings → General → About

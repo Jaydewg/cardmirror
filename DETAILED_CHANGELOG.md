@@ -5,6 +5,186 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
+## 1.18.30 — 2026-11-30
+
+Fork release. It includes upstream v1.18.0, v1.18.1 and v1.18.2,
+whose sections follow verbatim. The fork-only changes since 1.17.47
+are below.
+
+### Changed: CardMirror → CardReflex (brand profiles)
+
+**What.** The fork doesn't own the CardMirror name, so the product name
+and logo now come from a brand profile: `brand/<id>/brand.json` plus
+its art, picked at build time with the `BRAND` env var (default
+`cardreflex`). `brand/cardmirror/` keeps upstream's identity so a build
+can switch back and upstream merges stay easy. See `brand/README.md`.
+
+**How.**
+- `scripts/apply-brand.mjs` writes `src/brand-build.ts` and
+  `apps/desktop/src/brand-build.ts` (the `BRAND` constants) and copies
+  the profile's icons. It runs first in every desktop build script. The
+  committed brand-build files always equal the default profile.
+- `scripts/gen-brand-assets.py` renders the icons into
+  `brand/<id>/generated/`, which is committed (CI never renders images).
+- `apps/desktop/electron-builder.config.cjs` overlays the profile on
+  `build`: `productName`, the shortcut name, artifact names and the Lite
+  names. `index.html` and `timer.html` use `__BRAND_NAME__`, replaced by
+  Vite. UI strings read `BRAND.productName`.
+- `release.yml` builds Lite through the same config (`VITE_LITE=1`,
+  `--config electron-builder.config.cjs`) instead of hard-coded
+  `-c.productName` / artifact-name flags, and reads the upload globs
+  from the profile. Lite's names follow the profile's `liteName`
+  (`CardReflex Lite`; Linux `cardreflex-lite`), so unlike the main app,
+  Lite's executable name changes.
+
+**Kept on purpose** (identifiers, not branding): `appId`, the
+`cardmirror` executable name (so pinned taskbar shortcuts survive),
+`.cmir` and the `cardmirror-doc` marker, the `generator` field in saved
+files, `X-CardMirror-*` relay headers, IPC channels, `pmd-*` storage
+keys, plugin IDs and SDK names (`CardMirrorPluginApi`), the
+`CardMirror-Plugin/1` User-Agent, and the PolyForm notice and credits.
+The NSIS installer adds App Paths aliases so both `cardreflex` and
+`cardmirror` work in the Run box.
+
+**userData pin.** `apps/desktop/src/user-data-pin.ts` (imported first by
+`main.ts`) pins userData to `<appData>/@cardmirror/desktop`. That is the
+folder every earlier release used: electron-builder keeps `productName`
+inside the `build` block, so the packaged package.json has none and
+Electron named the folder after `name`. The pin means no product-name
+change can move users to an empty folder. An earlier version of the pin
+pointed at `<appData>/CardMirror`; it was fixed before any release.
+
+**One-time rename dialog.** `migrateBrandRename` (settings.ts) shows
+"CardMirror is now CardReflex" once per install (marker
+`brandRenameMarker(from, to)` in localStorage), and only on installs
+that already had stored settings. `showBrandRenameNotice()` in index.ts
+awaits an `alertDialog` from both boot paths before startup recovery:
+- Single-pane: upstream's first-window block runs after
+  `await runStartupRecovery()`, which waits for the recovery sidebar to
+  close.
+- Three-pane: the boot path has no first-window block at all.
+
+So placed there, the notice never showed for an install with recovery
+journals, or in three-pane. The app-test harness pre-sets the marker
+unless a test passes `renameNotice: true`.
+
+### Changed: no built-in relay
+
+The paid-relay integration is gone from everything users see.
+`pairing-ipc.ts` has no default relay URL (`PAIRING_RELAY_URL` env only)
+and never sends the CI-injected `BUILT_IN_RELAY_TOKEN`. With no relay,
+polling and push stay idle, and sends return `noRelay`; the Send pill
+and Send Custom toasts then say "No relay set up" and point to
+Settings → Collaboration (`RELAY_FIX_PATH`). The Debate Decoded account
+row is removed, and the Custom relay URL and token descriptions are
+reworded. The entitlement plumbing stays in the code, dormant, for
+upstream merges. Upstream 1.18's Inbox, Send Custom and Block sender
+added no new relay endpoints, so they needed no extra gating.
+
+### Changed: Microsoft Store build
+
+- **Updates.** `process.windowsStore` → `STORE_BUILD` in main.ts: no
+  electron-updater, no Help → Check for Updates…, and the update IPC
+  answers `{ status: 'store' }`. The preload exposes `isStoreBuild`.
+  About this install shows "Updates are delivered by the Microsoft
+  Store" instead of the toggle, button and tournament pause. The
+  search bar's "update" result goes to About this install there too.
+  The auto-update opt-out migration and its notice are skipped.
+- **Package.** MSIX: electron-builder still calls the target `appx` and
+  reads tiles from `build/appx/`. The manifest and extensions are in
+  `apps/desktop/build/msix-config/`. Identity is
+  `JaydenWang.CardReflex`, Store ID 9PNNWSF2BC1T. The manifest turns
+  file-system write virtualization off (`desktop6` +
+  `rescap:unvirtualizedResources`), so the app reaches the real
+  `%APPDATA%\@cardmirror\desktop`. `npm run dist:store` builds it, and
+  `.github/workflows/win-store-build.yml` builds it on Windows CI with
+  the Windows Kits 10.0.26100 toolset.
+
+### Added: Convert Bold Cites to Cite Style
+
+`convertBoldCites()` (ribbon-commands.ts), in the Doc menu and the
+search bar ("fake cite", "bold cite", "fix cites", …). It uses read
+mode's `looksLikeBoldCite` shape test, regardless of the read-mode
+setting:
+- Only `card_body` paragraphs in a card or analytic unit qualify.
+- In each qualifying paragraph, the bold runs lose `bold` and gain
+  `cite_mark`, and the cite classifier retypes the paragraph to
+  `cite_paragraph` in the same dispatch: one undo step.
+- Scope is the selection, or the whole document when the selection is
+  empty. It returns false when nothing qualifies.
+
+### Fixed: camera access and native control colors
+
+- **Mic picker.** The voice microphone picker in Settings enumerates
+  devices lazily, on focus or when scrolled into view (an
+  IntersectionObserver), instead of when Settings opens. Chromium's
+  `enumerateDevices()` also enumerates cameras, which the MSIX privacy
+  layer reports as camera access.
+- **No video.** The main process denies every media permission request
+  and check for video.
+- **Native controls.** `accent-color: var(--pmd-c-accent)` on `html`,
+  so checkboxes, radios and sliders follow the app accent instead of
+  the Windows accent.
+
+### Kept: `.docx` autosave on DocumentHost
+
+Upstream 1.18.0 moved document identity, autosave and dirty tracking
+into `DocumentHost`, and doesn't save `.docx` on a timer. The fork's
+`.docx` autosave (since 1.16.1) was ported onto it:
+- `PendingWrite` timing per format (`.docx` waits for its idle window);
+- an `autosaveEffect` gate;
+- dirty-only writes for `.docx`.
+
+Plugin `files.data` goes through `DocumentHostDeps.pluginData` and the
+`plugins` argument of `serializeWorkingCopy`. Fork tests are in
+`tests/editor/document-host-cardreflex.test.ts`.
+
+### Experimental: plugin API beta 1
+
+Details are in PLUGINS.md.
+- **New capabilities:**
+  - `net.fetch`, scoped by the manifest's `networkHosts` (exact hosts,
+    or `*` for any https site); consent lists the hosts.
+  - `api.annotations.set` / `clear` (spellcheck-style marks with a
+    right-click menu).
+  - `doc.jumpTo`, which raises a background tab first, using upstream
+    1.18.0's `findViewForDocId(docId, { raise })`.
+  - `doc.create` with its own permission: a new unsaved doc, as a tab
+    in the focused slot (three-pane) or a new window (single-pane
+    desktop); `unavailable` in single-pane on the web.
+  - `doc.insert({ paragraphs })` with the same `PluginTextSpan`
+    semantics as `doc.read`: one undo step, and unknown styles are
+    reported in `ignoredStyles`.
+  - `PluginCard.bodyRead`: the read-aloud character ranges of each body
+    paragraph.
+  - Formatting marks in reads and writes, for the PDF transfer plugin.
+  - `events.onDocOpen` / `onDocClose` (open replays the docs already
+    open).
+  - Stable `--plugin-*` CSS theme tokens.
+  - An async `activate`'s resolved cleanup is honored.
+- **Triggers.** `doc.jumpTo` and `doc.create` need a user action within
+  the same 10 s window that permission prompts use; otherwise they
+  return `needs-user-action`.
+- **Feature detection.** `api.supports(id)` lets a plugin check for a
+  feature (`doc.insert.paragraphs`, `plugin.activate.asyncCleanup`, …).
+  Old call shapes keep working unless they conflict with a newer
+  convention.
+- **Auto-update.** Each plugin installed from a repository has an
+  Auto-update switch, on by default. An update that asks for no new
+  permissions or network hosts installs silently with one "Plugins
+  updated" notice. Otherwise the user reviews it, then accepts or
+  declines. `scripts/release-plugin.mjs` (`npm run release:plugin`)
+  publishes plugin releases.
+- **SDK and docs fixes.** The plugin SDK now exports the missing hook and
+  structure types (`PluginOpenHook`, `PluginSaveHook`,
+  `PluginDocStructure`), with an exports test, and PLUGINS.md documents
+  the permission system in full (regenerated permission table).
+
+### Dependencies
+
+fast-xml-parser 4.5.6 → 5.12.0, and the tinypool and vitest bumps
+(dependabot), with one typecheck fix for the new types.
+
 ## 1.18.2 — 2026-11-30
 
 (The following section has been kept verbatim from upstream.)
