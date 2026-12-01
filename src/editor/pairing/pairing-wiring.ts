@@ -26,6 +26,7 @@ import { wireOwnRelayFederation } from '../federation/self.js';
 import { initSessionChip } from '../collab/session-chip.js';
 import { SendPillController } from './send-pill-ui.js';
 import { ReceivePillController } from './receive-pill-ui.js';
+import { BRAND } from '../../brand-build.js';
 
 /** Build + mount the Send and Receive pills into the tray (after the
  *  dropzone, so they sit to its right). */
@@ -122,7 +123,7 @@ export function initPairingWiring(): void {
         ? ` (${info.requiredVersion} or newer)`
         : '';
       showToast(
-        `A shared card needs a newer CardMirror version${need} — ` +
+        `A shared card needs a newer ${BRAND.productName} version${need} — ` +
           `update to receive it.`,
       );
     });
@@ -140,9 +141,7 @@ export function initPairingWiring(): void {
       }
       if (st.evicted) {
         showToast(
-          'This machine was unlinked from your Debate Decoded account ' +
-            '(another machine took the seat). Re-link from the connect page ' +
-            'to keep using collaboration features here.',
+          'This machine was unlinked from its relay account. ' + RELAY_FIX_PATH,
         );
       }
     });
@@ -173,7 +172,7 @@ export function initPairingWiring(): void {
         lastMismatchToast = now;
         const need = info.requiredVersion ? ` (${info.requiredVersion} or newer)` : '';
         showToast(
-          `A shared card needs a newer CardMirror version${need} — update to receive it.`,
+          `A shared card needs a newer ${BRAND.productName} version${need} — update to receive it.`,
         );
       });
       m.onWebPairingAccountRequired(() => {
@@ -181,10 +180,9 @@ export function initPairingWiring(): void {
           severity: 'warning',
           title: 'Receiving cards in-browser needs your account',
           body:
-            'Card sharing is turned on, but this browser is not connected ' +
-            'to a Debate Decoded account or private relay — cards sent to ' +
-            'you will not be delivered and will expire after 3 hours. ' +
-            'Connect in Settings → Collaboration to receive them.',
+            'Card sharing is turned on, but this browser has no relay set ' +
+            'up — cards sent to you will not be delivered and will expire ' +
+            'after 3 hours. ' + RELAY_FIX_PATH,
           key: 'pairing-account-required',
         });
       });

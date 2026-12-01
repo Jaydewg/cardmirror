@@ -7,11 +7,18 @@
  * multi-pane / mobile shells install to take over per-pane state.
  */
 
+import { ensureDocxHeaderBookmark } from './quick-card-link-io.js';
+import { linkToHeadingAt, sliceOfHeading } from './quick-card-link.js';
+import { addPiecesToDropzone } from './dropzone-send.js';
 import { EditorState, Plugin, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { serializeRangesForClipboard, serializeNodesForClipboard } from './clipboard-slice.js';
 import { EditorView } from 'prosemirror-view';
 import { keymap } from 'prosemirror-keymap';
-import { history, redo, undo, redoDepth } from 'prosemirror-history';
+import { redo, undo } from 'prosemirror-history';
+import { docRedoDepth } from './doc-views.js';
+import { RemoteWindow } from './remote-window.js';
+import { docHostAvailable } from './doc-host-client.js';
+import { editorHistory } from './history-plugin.js';
 import { repeatLastActionPlugin, repeatLastAction, noteCommandRun, type RepeatKey } from './repeat-last-action.js';
 import { applyNumberingExport, exportFreezesNumbering, type NumberingExportMode } from './numbering-bake.js';
 import { collectCardsWithMatchingCite } from './copy-matching-cite.js';
@@ -60,22 +67,24 @@ import { maybeDecryptForOpen, OpenCancelledError, UnsupportedEncryptionError } f
 import { CLIPBOARD_BUSY_MESSAGE, writeClipboardHtml } from './clipboard-write.js';
 import { buildCutInPlacePlugin, installCutInPlaceContext } from './cut-in-place.js';
 import { suppressGuiSelectAll } from './editable-target.js';
-import { openSelectSpeechDocModal } from './select-speech-doc-ui.js';
+import { openSelectSpeechDocModal, setSpeechDocViewsResolver } from './select-speech-doc-ui.js';
 import { dropzoneStore, deriveDropzoneLabel } from './dropzone-store.js';
 import { DropzoneController } from './dropzone-ui.js';
 import { mountPairingPills, initPairingWiring } from './pairing/pairing-wiring.js';
 import {
   setReceivedInsertNavHook, insertMostRecentReceived, RECEIVE_NEEDS_DOC_MESSAGE } from './pairing/inbox-insert.js';
-import { previewMostRecentReceived } from './pairing/receive-pill-ui.js';
+import { openReceivedInbox, previewMostRecentReceived } from './pairing/receive-pill-ui.js';
 import { sendViewToStarred } from './pairing/send-to-starred.js';
 import { sendViewToRecipient } from './pairing/send-to-recipient.js';
 import { installExternalConsent } from './external-consent-ui.js';
-import { maybeSnapshotVersion } from './version-history.js';
-import { awaitWithSaveWatchdog, warnIfSlow } from './save-watchdog.js';
+import { warnIfSlow } from './save-watchdog.js';
 import { installExternalInsertHost } from './external-insert-host.js';
+import { installExternalReplaceHost } from './external-replace-host.js';
+import { installExternalInsertAfterHost } from './external-insert-after-host.js';
 import {
   installPluginRegistry,
   pluginHasPermission,
+  pluginDeclaredNetworkHosts,
   pluginPermissionReasons,
   regrantPlugin,
   requestPluginPermission,
@@ -99,9 +108,11 @@ import {
   notifyPluginDocChanged,
   notifyPluginFocusChanged,
   notifyPluginSelectionChanged,
+  syncPluginOpenDocs,
 } from './plugin-caps/events.js';
 import { installPluginJumpHost } from './plugin-jump-host.js';
 import { isPluginEnabled, reconcilePluginState } from './plugins-store.js';
+import { schedulePluginAutoUpdates } from './plugin-update.js';
 import { appVersion } from './install-info.js';
 import {
   decodeModeSwitchMarker,
@@ -182,9 +193,7 @@ import {
 const MODE_SWITCH_MARKER_KEY = 'cardmirror:mode-switch-recovery';
 import { isAutosaveOnForPath, setAutosaveForPath } from './autosave-prefs-store.js';
 import {
-  autosaveDelayFor,
   autosaveEffect,
-  autosaveMaxWaitFor,
   explainAutosaveBlockedOnCreate,
   explainAutosaveBlockedOnToggle,
   hasLiveLinks,
@@ -208,12 +217,13 @@ import {
   ZOOM_MAX_PCT,
   CHROME_SCALE_MIN_PCT,
   CHROME_SCALE_MAX_PCT,
-  migrateAutoUpdateOptOut, migrateDistinguishShadingDefault, effectiveDocTypeFormat } from './settings.js';
+  migrateAutoUpdateOptOut, migrateBrandRename, migrateDistinguishShadingDefault, effectiveDocTypeFormat } from './settings.js';
 import { applyAppearance } from './theme-apply.js';
 import { initChromeTexture } from './chrome-texture-store.js';
 import { openSaveAs } from './save-as-ui.js';
 import { highlightColorLabel, shadingColorLabel } from './color-palette.js';
 import { viewportSpellcheckPlugin } from './viewport-spellcheck.js';
+import { pluginAnnotationsPlugin } from './plugin-annotations.js';
 import { commentsPlugin, commentsKey, loadThreads, getCommentsState, gcOrphanThreads, newCommentId, setCommentIdSessionResolver } from './comments-plugin.js';
 import { commentClipboardPlugin } from './comment-clipboard.js';
 import { commentGuardPlugin } from './comment-guard.js';
@@ -271,6 +281,8 @@ import { editCoordinatorPlugin, coordinatorBlocks, flashLockedLeases } from './a
 import { cardCutterPreviewPlugin, cardCutterFlagPlugin } from './card-cutter-preview-plugin.js';
 import { italicCaretPlugin } from './italic-caret-plugin.js';
 import { absorbPlugin } from './absorb-plugin.js';
+import { DocumentHost } from './document-host.js';
+import { documentIo } from './document-io.js';
 import { containerIntegrityPlugin } from './container-integrity-plugin.js';
 import { citeClassifierPlugin } from './cite-classifier-plugin.js';
 import { namedStyleNormalizerPlugin } from './named-style-normalizer-plugin.js';
@@ -353,10 +365,13 @@ import {
   refreshDiskBadge,
   noteDocRegistered,
   noteDiskChanged,
-  noteSavedInPlace,
   noteKeptCopy,
   noteReloaded,
   noteDocReleased,
+  setDiskInfo,
+  setDiskInfoListener,
+  diskInfoFor,
+  type DocDiskInfo,
   conflictedCopyUserName,
 } from './disk-conflict.js';
 import type { DiskBase } from './host/types.js';
@@ -369,6 +384,7 @@ import {
   reapplyAllRibbonTooltips,
 } from './ribbon-tooltips.js';
 import { availableRibbonCommandIds } from './ribbon-availability.js';
+import { WINDOW_PLACE_COMMANDS, isWindowPlaceCommandId } from './window-placement-commands.js';
 import { setIcon } from './icons.js';
 import { runSettingCommand, settingCommandLabel } from './setting-commands.js';
 import {
@@ -410,11 +426,11 @@ import {
   isFileChangedOnDiskError,
   isWriteBlockedError,
 } from './error-surface.js';
-import { captureCleanToken } from './save-clean-token.js';
 import { wireWebEditionHeaderButtons } from './web-download.js';
 import { computeSelectionChrome, type SelectionChrome } from './selection-chrome.js';
 import { formatSpeechFilename } from './speech-filename.js';
 import { isBackdropClick } from './backdrop-click.js';
+import { BRAND } from '../brand-build.js';
 
 // Install the last-resort error hooks before ANY app wiring — an exception
 // during boot or in a fire-and-forget flow must never be invisible again.
@@ -444,8 +460,8 @@ setSaveHealListener(({ error, healed }) => {
     severity: healed ? 'warning' : 'error',
     title: healed ? 'Document repaired while saving' : 'Document damaged — repair failed',
     body: healed
-      ? 'CardMirror repaired invalid document structure while saving. Please report this — it means a bug corrupted the document in memory. Reopening the document clears the condition.'
-      : 'CardMirror found invalid document structure it could not repair while saving. Please report this.',
+      ? `${BRAND.productName} repaired invalid document structure while saving. Please report this — it means a bug corrupted the document in memory. Reopening the document clears the condition.`
+      : `${BRAND.productName} found invalid document structure it could not repair while saving. Please report this.`,
     key: `save-heal:${healed}`,
   });
 });
@@ -533,7 +549,21 @@ if (!getElectronHost() && !isLiteBuild() && window.location.hash.includes('join=
 // chrome itself, so first boots that land on the home screen tour on
 // the first opened document instead.
 if (!isMobileLayout()) {
-  void import('./ui-tour.js').then((m) => m.maybeAutoStartUiTour());
+  void import('./ui-tour.js').then((m) => {
+    // Dev aid, dev server only: `VITE_CM_FORCE_UI_TOUR=1` runs the tour
+    // on every launch regardless of the profile — pair it with
+    // `VITE_CM_FORCE_WINDOW_KEYS_OFFER=1` to see the first-run sequence
+    // (tour, then the ⌘ + arrows question) on an established profile.
+    // Compiled out of production builds.
+    const env = (import.meta as { env?: Record<string, unknown> }).env;
+    const forceUiTourForDev = env?.DEV === true && Boolean(env.VITE_CM_FORCE_UI_TOUR);
+    const tourComing = m.maybeAutoStartUiTour(forceUiTourForDev);
+    // macOS desktop, once: offer ⌘ + arrows for Move Window. A profile
+    // getting the tour is asked when the tour ends, not on top of it.
+    void import('./window-keys-offer.js').then((w) =>
+      w.scheduleWindowKeysOffer(tourComing ? m.onNextUiTourEnd : null),
+    );
+  });
 }
 
 // Tag the body with the host kind so CSS can gate platform-specific chrome
@@ -637,7 +667,7 @@ installSpeechDocResolver(getHost());
 function refreshSpeechMarkBtn(): void {
   const resolver = getSpeechDocResolver();
   const isSpeechDoc =
-    !!view && resolver.getSpeechUid() === currentDocUid;
+    !!view && resolver.getSpeechUid() === singleDocHost.uid;
   if (speechMarkBtn) {
     speechMarkBtn.setAttribute('aria-pressed', isSpeechDoc ? 'true' : 'false');
   }
@@ -654,10 +684,10 @@ function refreshSpeechMarkBtn(): void {
  *  to every window. */
 function toggleMarkSingleDocAsSpeech(): void {
   const resolver = getSpeechDocResolver();
-  if (resolver.isSpeechByUid(currentDocUid)) {
+  if (resolver.isSpeechByUid(singleDocHost.uid)) {
     resolver.setSpeechByUid(null);
   } else {
-    resolver.setSpeechByUid(currentDocUid);
+    resolver.setSpeechByUid(singleDocHost.uid);
   }
 }
 
@@ -680,17 +710,96 @@ export async function sendViewToDropzone(sourceView: EditorView): Promise<void> 
   // card), matching what dragging the same headings onto the shelf does.
   const pieces = takeSendPieces(sourceView);
   if (!pieces) return;
-  for (const slice of pieces) {
-    const first = slice.content.firstChild;
-    const type = first ? first.type.name : 'text';
-    await dropzoneStore.add({
-      id: `dz-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      label: deriveDropzoneLabel(slice, type),
-      type,
-      sliceJson: slice.toJSON(),
-      createdAt: Date.now(),
-    });
+  await addPiecesToDropzone(pieces);
+}
+
+/** Add Quick Card from File: pick a header in a file (the search
+ *  palette, in pick mode), name and tag it, and save a quick card that
+ *  POINTS at that header. Using the card inserts whatever is under the
+ *  header at that moment (quick-card-link.ts), so the block is kept and
+ *  edited in its file and the card never needs updating. */
+export function runAddQuickCardFromFile(): void {
+  if (!getElectronHost()) {
+    showToast('Adding a quick card from a file needs the desktop app.');
+    return;
   }
+  const paneEl = (view?.dom.closest('.pmd-pane') as HTMLElement | null) ?? editorEl ?? null;
+  quickCardSearchUI.open({
+    view,
+    paneEl,
+    runCommand: runRibbonCommandById,
+    openFilePath: openFileByPath,
+    docPath: view ? getViewDocPath(view) : null,
+    // Start in file search: the first thing to pick is the file.
+    pickHeader: (pick) => void finishAddQuickCardFromFile(pick),
+  });
+  showToast('Pick a file (Tab or Enter opens it), then the header to make a quick card from.');
+}
+
+async function finishAddQuickCardFromFile(pick: {
+  path: string;
+  fileName: string;
+  doc: PMNode;
+  from: number;
+}): Promise<void> {
+  const made = linkToHeadingAt(pick.doc, pick.from, pick.path, pick.fileName);
+  if (!made) {
+    showToast('Pick a header. A quick card from a file points at a header and what is under it.');
+    return;
+  }
+  const result = await openQuickCardAdd({
+    initialName: made.found.text,
+    existingTags: distinctTags(quickCardsStore.list()),
+    findConflict: (name, tags) => findDuplicate(quickCardsStore.list(), name, tags) ?? null,
+    onOpenConflict: (card) => {
+      void quickCardsManageUI.open({ selectId: card.id });
+    },
+  });
+  if (!result) return;
+  // A Word file has no permanent header ids: give this header one (a
+  // bookmark in the file, as a linked copy from a Word file gets), so the
+  // card follows the header itself instead of matching its text.
+  let link = made.link;
+  let bookmarkNote = '';
+  if (pick.path.toLowerCase().endsWith('.docx')) {
+    const anchor = await ensureDocxHeaderBookmark({
+      path: pick.path,
+      fileName: pick.fileName,
+      from: pick.from,
+      headingId: made.found.id,
+      headingText: made.found.text,
+    });
+    if (anchor.anchored) link = { ...link, headingId: anchor.headingId };
+    else {
+      // No permanent id: an id from this one read would never match again.
+      link = { ...link, headingId: '' };
+      bookmarkNote =
+        anchor.reason === 'declined'
+          ? ' It will find the header by its text.'
+          : ' The Word file could not be bookmarked, so it will find the header by its text.';
+    }
+  }
+  const slice = sliceOfHeading(pick.doc, made.found);
+  // The copy stored now is NOT stamped with the file's time: the palette
+  // may have parsed the file a while ago, so the first use reads the
+  // file itself and stamps what it finds.
+  const card = buildQuickCard({
+    name: result.name,
+    tags: result.tags,
+    contentJson: slice.toJSON(),
+    plainText: slice.content.textBetween(0, slice.content.size, '\n', '\n'),
+    sourceName: '',
+    link,
+  });
+  await quickCardsStore.upsert(card);
+  showToast(`Saved quick card “${card.name}”, linked to “${made.found.text}” in ${pick.fileName}.${bookmarkNote}`);
+  // Made from the manager: show it there.
+  if (quickCardsManageUI.isOpen()) void quickCardsManageUI.open({ selectId: card.id });
+}
+
+/** Open a document by path (for callers outside this module). */
+export function openDocumentAtPath(path: string, name: string): void {
+  void openFileByPath(path, name);
 }
 
 /** Text of the smallest heading enclosing the selection — the nearest
@@ -952,6 +1061,26 @@ function makeSpeechBlankDoc(title: string): PMNode {
   ]);
 }
 
+/** Plugin `doc.create`: in the workspace, a new tab in the focused slot;
+ *  in single-document mode, a new window (desktop only — the web build
+ *  can't spawn one, so null). The doc opens unsaved, as `.cmir`. */
+async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: string } | null> {
+  if (multiDocActive) {
+    const uid = multiDocCreatePluginDoc?.(title, doc) ?? null;
+    return uid ? { docUid: uid } : null;
+  }
+  const host = getHost();
+  if (!host.canSpawnWindow) return null;
+  const uid = newSessionDocUid();
+  try {
+    await host.spawnWindow({ filename: `${title}.cmir`, bytes: serializeNative(doc), handle: null, format: 'cmir', uid });
+  } catch (err) {
+    console.error('Plugin doc.create: spawning a window failed:', err);
+    return null;
+  }
+  return { docUid: uid };
+}
+
 /** Concatenate a folder path with a filename, handling trailing
  *  separators on the folder. Forward slash works on every platform
  *  Electron supports (Windows accepts both `/` and `\` in fs paths). */
@@ -1043,13 +1172,32 @@ const syncFileDragMark = installFileDragMark(
 );
 /** Provenance stamped into every .docx this app writes (app.xml
  *  Application / AppVersion + the cmirGenerator custom property). */
-const DOCX_GENERATOR = { application: 'CardMirror', version: appVersion } as const;
+const DOCX_GENERATOR = { application: `${BRAND.productName}`, version: appVersion } as const;
 const zoomPct = document.getElementById('zoom-pct')!;
 
 // Module-level state. Declared before the settings subscriber registers
 // so that `applyReadMode` can read `view` without a temporal-dead-zone
 // ReferenceError on initial call.
 let view: EditorView | null = null;
+/** Set while this single-pane window shows a document that lives in the
+ *  background document host, i.e. one opened in more than one window
+ *  with New Window (remote-window.ts). Null otherwise — and then every
+ *  code path is exactly what it was before views existed. */
+let remoteWindow: RemoteWindow | null = null;
+/** This window asked the window doing the file work to save, and has
+ *  not yet heard that it did (the save pulse then shows here). */
+let delegatedSavePending = false;
+/** Set while this window saves on ANOTHER window's request. */
+let quietSaveFlash = false;
+/** Whether this window is one of SEVERAL showing its document. */
+function hasSiblingWindows(): boolean {
+  return !multiDocActive && remoteWindow !== null && remoteWindow.count > 1;
+}
+/** Whether this window leaves the document's file work (journal,
+ *  autosave, saving) to another window of the same document. */
+function fileWorkIsElsewhere(): boolean {
+  return !multiDocActive && remoteWindow !== null && !remoteWindow.primary;
+}
 let currentDoc: PMNode = makeNewDocBody();
 
 /** Multi-doc workspace gate. When true, the multi-pane shell has
@@ -1069,6 +1217,8 @@ let multiDocShowInContext: ((req: ShowInContextRequest) => Promise<void> | void)
 /** When the multi-pane shell is active, this delegates the
  *  "New doc" ribbon button to the shell's slot-routing flow. */
 let multiDocOnNewDoc: (() => Promise<void> | void) | null = null;
+/** Plugin `doc.create` in the workspace: open `doc` as a new tab. */
+let multiDocCreatePluginDoc: ((title: string, doc: PMNode) => string | null) | null = null;
 /** When the multi-pane shell is active, this delegates the
  *  read-mode ribbon button to the shell's per-pane toggle. */
 let multiDocToggleReadMode: (() => void) | null = null;
@@ -1122,11 +1272,14 @@ let multiDocSendToDropzone: (() => void) | null = null;
 let multiDocSendToStarred: (() => void) | null = null;
 let multiDocSendToRecipient: (() => void) | null = null;
 /** Filename plumbing for Save-As. In single-doc mode the module's
- *  `currentDocFilename` is the source of truth; in multi-doc each
+ *  `singleDocHost.filename` is the source of truth; in multi-doc each
  *  pane owns its own filename, so the shell installs these hooks
  *  to let Save-As read the focused pane's name and propagate the
  *  user's rename back into the chip. */
 let multiDocGetFocusedFilename: (() => string | null) | null = null;
+let multiDocGetFocusedHost: (() => DocumentHost | null) | null = null;
+let multiDocNewView: (() => Promise<void>) | null = null;
+let multiDocFocusedHasLinkedViews: (() => boolean) | null = null;
 let multiDocSetFocusedFilename: ((name: string) => void) | null = null;
 /** All-slots filename accessor. Used by `updateWindowTitle` so the
  *  OS window title in multi-pane mode shows EVERY open slot's
@@ -1178,11 +1331,10 @@ let multiDocSetDocIdForUid: ((uid: string, docId: string) => void) | null = null
  *  DocRecord carries `docId`, else null. Backs the inbound-jump host and
  *  the plugin API's local-first jump, so a doc open in an unfocused pane
  *  jumps without the main-process broadcast hop. */
-let multiDocFindViewForDocId: ((docId: string) => EditorView | null) | null = null;
-/** Crash-recovery hook: clear the focused pane's journal after a
- *  successful save in multi-doc mode. The shell knows the
- *  DocRecord's uid; the editor only knows it has a focused doc. */
-let multiDocCaptureFocusedCleanToken: (() => (() => boolean) | null) | null = null;
+let multiDocFindViewForDocId:
+  | ((docId: string, opts?: { raise?: boolean }) => EditorView | null)
+  | null = null;
+let multiDocRaiseDocByUid: ((uid: string) => void) | null = null;
 /** Web unload hooks: any unsaved pane, and flush pending journals now. */
 let multiDocAnyDirty: (() => boolean) | null = null;
 let multiDocFlushJournals: (() => void) | null = null;
@@ -1208,7 +1360,7 @@ let multiDocGetOpenHandles: (() => unknown[]) | null = null;
  *  query responder. */
 function getThisWindowOpenHandles(): unknown[] {
   if (multiDocActive && multiDocGetOpenHandles) return multiDocGetOpenHandles();
-  return currentDocHandle != null ? [currentDocHandle] : [];
+  return singleDocHost.handle != null ? [singleDocHost.handle] : [];
 }
 /** Crash-recovery hook: load a recovered journal entry into the
  *  multi-pane workspace. The shell picks a slot (first empty, or
@@ -1239,6 +1391,11 @@ export function enableMultiDocMode(opts: {
   toggleReadMode?: () => void;
   toggleReaderView?: () => void;
   toggleAutosave?: () => void;
+  /** New Window: open another view of the focused pane's document. */
+  newView?: () => Promise<void>;
+  focusedHasLinkedViews?: () => boolean;
+  /** Views of the document with `uid`, when it has more than one. */
+  speechViewsFor?: (uid: string) => Array<{ label: string; isSpeechView: boolean; select: () => void }> | null;
   /** Zoom the focused pane's body by a percentage delta (per-pane zoom). */
   zoomFocusedBy?: (deltaPct: number) => void;
   /** Reset the focused pane's body zoom to 100%. */
@@ -1251,6 +1408,8 @@ export function enableMultiDocMode(opts: {
   sendToStarred?: () => void;
   sendToRecipient?: () => void;
   getFocusedFilename?: () => string | null;
+  /** The focused pane's document host, or null when no pane holds a doc. */
+  getFocusedHost?: () => DocumentHost | null;
   setFocusedFilename?: (name: string) => void;
   getFocusedFile?: () => {
     filename: string;
@@ -1267,8 +1426,12 @@ export function enableMultiDocMode(opts: {
   setDocIdForUid?: (uid: string, docId: string) => void;
   anyDirty?: () => boolean;
   flushJournals?: () => void;
-  /** Live view of any pane holding `docId` (focused or background), or null. */
-  findViewForDocId?: (docId: string) => EditorView | null;
+  /** Live view of any pane holding `docId` (focused or background), or null.
+   *  `raise` surfaces a background pane so the user can see the landing
+   *  spot; only `/jump` asks for it (see `findViewForDocId` below). */
+  findViewForDocId?: (docId: string, opts?: { raise?: boolean }) => EditorView | null;
+  /** Bring the doc with `uid` to the front of its slot (plugin `doc.jumpTo`). */
+  raiseDocByUid?: (uid: string) => void;
   getAllFilenames?: () => (string | null)[];
   /** Filename of the open doc with `uid` (across all panes + stacks), or null.
    *  Lets collab publish/label a session with its OWNER doc's name rather than
@@ -1286,12 +1449,6 @@ export function enableMultiDocMode(opts: {
   /** App-quit path: prompt to save every unsaved doc across all panes (without
    *  closing them). Returns false if the user cancels — the quit aborts. */
   promptSaveAllForQuit?: () => Promise<boolean>;
-  /** Called from single-doc save flows RIGHT BEFORE serializing so a
-   *  successful save can mark the focused DocRecord clean + drop its
-   *  journal — but only if no edits landed while the write was in
-   *  flight (see save-clean-token.ts). Returns null when no pane is
-   *  focused. */
-  captureFocusedCleanToken?: () => (() => boolean) | null;
   onRecoveredDoc?: (entry: {
     uid: string;
     filename: string;
@@ -1309,15 +1466,22 @@ export function enableMultiDocMode(opts: {
   toggleAllNav?: () => void;
   showAllNav?: () => void;
   arrangeForSpeech?: (side: 'left' | 'right', speechPct: number) => boolean;
+  /** Plugin `doc.create`: open `doc` as a new unsaved doc named `title`
+   *  in the focused slot; its uid, or null when it couldn't. */
+  createPluginDoc?: (title: string, doc: PMNode) => string | null;
 }): void {
   multiDocActive = true;
   multiDocOnFileOpen = opts.onFileOpen;
   multiDocOnFilesOpen = opts.onFilesOpen ?? null;
   multiDocShowInContext = opts.showInContext ?? null;
   multiDocOnNewDoc = opts.onNewDoc ?? null;
+  multiDocCreatePluginDoc = opts.createPluginDoc ?? null;
   multiDocToggleReadMode = opts.toggleReadMode ?? null;
   multiDocToggleReaderView = opts.toggleReaderView ?? null;
   multiDocToggleAutosave = opts.toggleAutosave ?? null;
+  multiDocNewView = opts.newView ?? null;
+  multiDocFocusedHasLinkedViews = opts.focusedHasLinkedViews ?? null;
+  setSpeechDocViewsResolver(opts.speechViewsFor ?? null);
   multiDocZoomBy = opts.zoomFocusedBy ?? null;
   multiDocZoomResetHook = opts.zoomFocusedReset ?? null;
   multiDocNewSpeechDocument = opts.newSpeechDocument ?? null;
@@ -1331,11 +1495,13 @@ export function enableMultiDocMode(opts: {
   multiDocGetFocusedFilename = opts.getFocusedFilename ?? null;
   multiDocSetFocusedFilename = opts.setFocusedFilename ?? null;
   multiDocGetFocusedFile = opts.getFocusedFile ?? null;
+  multiDocGetFocusedHost = opts.getFocusedHost ?? null;
   multiDocSetFocusedFile = opts.setFocusedFile ?? null;
   multiDocSetFileForUid = opts.setFileForUid ?? null;
   multiDocSetFocusedDocId = opts.setFocusedDocId ?? null;
   multiDocSetDocIdForUid = opts.setDocIdForUid ?? null;
   multiDocFindViewForDocId = opts.findViewForDocId ?? null;
+  multiDocRaiseDocByUid = opts.raiseDocByUid ?? null;
   multiDocGetAllFilenames = opts.getAllFilenames ?? null;
   multiDocGetFilenameForUid = opts.getFilenameForUid ?? null;
   multiDocGetDocIdForUid = opts.getDocIdForUid ?? null;
@@ -1343,7 +1509,6 @@ export function enableMultiDocMode(opts: {
   multiDocCreateSessionDocReplacing = opts.createSessionDocReplacing ?? null;
   multiDocSetFilenameForUid = opts.setFilenameForUid ?? null;
   multiDocPromptSaveAllForQuit = opts.promptSaveAllForQuit ?? null;
-  multiDocCaptureFocusedCleanToken = opts.captureFocusedCleanToken ?? null;
   multiDocAnyDirty = opts.anyDirty ?? null;
   multiDocFlushJournals = opts.flushJournals ?? null;
   multiDocOnRecoveredDoc = opts.onRecoveredDoc ?? null;
@@ -1446,6 +1611,10 @@ export function setActiveView(v: EditorView | null): void {
   scheduleSelectionChromeRefresh();
   refreshWordCount();
   refreshReadModeBtn();
+  // Same for the reading view button: it speaks for the focused pane.
+  // It used to be repainted only when toggled, so it stayed lit for a
+  // pane that was no longer focused.
+  refreshReaderViewBtn();
   refreshSpeechMarkBtn();
   refreshAutosaveBtn();
   // Status-bar zoom % reflects the focused pane's per-pane zoom in multi-doc.
@@ -1501,7 +1670,7 @@ let collabUiLoaded: typeof import('./collab/collab-ui.js') | null = null;
  *  here (e.g. its pane lives in another window). */
 function resolveDocFilename(uid: string): string | null {
   if (multiDocActive && multiDocGetFilenameForUid) return multiDocGetFilenameForUid(uid);
-  return uid === currentDocUid ? currentDocFilename : null;
+  return uid === singleDocHost.uid ? singleDocHost.filename : null;
 }
 
 /** Persistent docId for a doc uid (null before first save) — stamped
@@ -1509,7 +1678,7 @@ function resolveDocFilename(uid: string): string | null {
  *  session (see checkSessionRejoinForOpenedDoc). */
 function resolveDocPersistentId(uid: string): string | null {
   if (multiDocActive && multiDocGetDocIdForUid) return multiDocGetDocIdForUid(uid);
-  return uid === currentDocUid ? currentDocId : null;
+  return uid === singleDocHost.uid ? singleDocHost.docId : null;
 }
 
 function loadCollabUi(): Promise<typeof import('./collab/collab-ui.js')> {
@@ -1569,6 +1738,13 @@ setCommentIdSessionResolver(() => collabPluginSourceFor(activeDocIdentity().sess
 const collabDeps = {
   getView: () => view,
   goHome: () => ribbonContext.goHome(),
+  // Co-editing a document that is open in several views is not supported
+  // yet: the session would bind to one view's editor. Enforced where
+  // every start route arrives (see CollabUiDeps.startBlocked).
+  startBlocked: () =>
+    (multiDocActive && multiDocFocusedHasLinkedViews?.()) || hasSiblingWindows()
+      ? 'This document is open in more than one view. Close the extra views to start a co-editing session.'
+      : null,
   // The uid of the doc a session is being started/joined for = the focused
   // doc's uid. Captured at install so the binding attaches only to that view.
   getOwnerUid: () => activeDocIdentity().sessionUid,
@@ -1595,13 +1771,13 @@ const collabDeps = {
     if (v) v.updateState(v.state.reconfigure({ plugins: buildEditorPlugins(uid) }));
   },
   // Name the (unsaved) session doc: window title, filename chip, and
-  // the save-as default all follow currentDocFilename. No handle — the
+  // the save-as default all follow singleDocHost.filename. No handle — the
   // first save still prompts for a location, pre-filled with this name.
   setDocTitle: (title: string) => {
     // Never clobber a doc the user has SAVED — their on-disk name wins
     // over a host's mid-session rename arriving through the meta map.
-    if (currentDocHandle) return;
-    currentDocFilename = title;
+    if (singleDocHost.handle) return;
+    singleDocHost.filename = title;
     updateWindowTitle();
   },
   // Joining a session opens a new unsaved doc IN THIS WINDOW — never
@@ -1855,6 +2031,16 @@ const ribbonContext: RibbonContext = {
       if (!result.speechFound) {
         showToast('No speech doc yet — every window went to the docs side. Mark a speech doc first.');
       }
+    })();
+  },
+  placeWindow: (req) => {
+    // Always the OS window, three-pane included — slots have Mod-1/2/3.
+    // A Move that has nowhere to go (Left from the left half) resolves
+    // `done: false` and stays silent on purpose: that is the designed
+    // no-op, not a failure worth a toast.
+    void (async () => {
+      const result = await getElectronHost()?.placeWindow(req);
+      if (!result) showToast('Moving the window requires the desktop edition.');
     })();
   },
   reopenWorkspace: () => {
@@ -2196,23 +2382,13 @@ const ribbonContext: RibbonContext = {
   saveMarkedCards: () => {
     void runSaveMarkedCardsFlow();
   },
-  toggleAutosave: () => {
-    if (multiDocActive && multiDocToggleAutosave) {
-      multiDocToggleAutosave();
+  toggleAutosave: () => toggleAutosaveForActive(),
+  newWindow: () => {
+    if (multiDocActive && multiDocNewView) {
+      void multiDocNewView();
       return;
     }
-    const next = !settings.get('autosaveEnabled');
-    if (next && activeFile().format === 'docx' && view && hasLiveLinks(view.state.doc)) {
-      // Turning autosave on where it can't work: say why (a modal, not just
-      // the button state), and offer the way out.
-      void explainAutosaveBlockedOnToggle(liveLinkCounts(view.state.doc)).then(async (choice) => {
-        if (choice === 'saveAsCmir' && (await runSaveAsFlow({ defaultFormat: 'cmir' })) && activeFile().format === 'cmir') {
-          setSingleDocAutosave(true);
-        }
-      });
-      return;
-    }
-    setSingleDocAutosave(next);
+    void runNewWindowSingleDoc();
   },
   newSpeechDocument: () => {
     if (multiDocNewSpeechDocument) {
@@ -2285,6 +2461,10 @@ const ribbonContext: RibbonContext = {
   previewReceived: () => {
     previewMostRecentReceived();
   },
+  // The Inbox window, on its Inbox or its Archive tab. No document is
+  // involved, so these work with the home screen up too.
+  openInbox: () => openReceivedInbox('inbox'),
+  openArchive: () => openReceivedInbox('archive'),
   // Source-only operations on the focused view — no cross-doc
   // destination, so unlike send-to-* they need no multi-doc routing
   // (`view` is the focused pane's view in both modes).
@@ -2310,6 +2490,7 @@ const ribbonContext: RibbonContext = {
   addQuickCard: () => {
     if (view) void runAddQuickCard(view);
   },
+  addQuickCardFromFile: () => runAddQuickCardFromFile(),
   manageQuickCards: () => {
     void quickCardsManageUI.open();
   },
@@ -2558,11 +2739,11 @@ async function onNewDocClicked(): Promise<void> {
   // against the new session.
   void clearCurrentJournal();
   mountView(makeNewDocBody());
-  currentDocFilename = null;
+  singleDocHost.filename = null;
   setCurrentDocHandle(null);
-  currentDocFormat = null;
-  currentDocUid = newSessionDocUid();
-  currentDocId = null; // new doc → minted on first save
+  singleDocHost.format = null;
+  singleDocHost.uid = newSessionDocUid();
+  singleDocHost.docId = null; // new doc → minted on first save
   markCurrentDocClean();
   syncSingleDocSpeechRegistration();
   // The fresh doc is conceptually still pristine, but the user
@@ -2592,11 +2773,11 @@ async function replaceWithSessionDoc(): Promise<boolean> {
   }
   void clearCurrentJournal();
   mountView(makeNewDocBody());
-  currentDocFilename = null;
+  singleDocHost.filename = null;
   setCurrentDocHandle(null);
-  currentDocFormat = null;
-  currentDocUid = newSessionDocUid();
-  currentDocId = null; // unsaved session copy → docId minted on first save
+  singleDocHost.format = null;
+  singleDocHost.uid = newSessionDocUid();
+  singleDocHost.docId = null; // unsaved session copy → docId minted on first save
   markCurrentDocClean();
   syncSingleDocSpeechRegistration();
   markNonPristineStarter();
@@ -2703,7 +2884,7 @@ const pluginCollabBridge: PluginCollabBridge = {
 /** Whether doc `uid` is open in this window (any pane). */
 function isDocUidOpen(uid: string): boolean {
   if (multiDocActive) return (multiDocGetFilenameForUid?.(uid) ?? null) !== null;
-  return uid === currentDocUid;
+  return uid === singleDocHost.uid;
 }
 
 /** Join-from-file (plugin API `collab.join` with `intoDoc`): like
@@ -2713,20 +2894,20 @@ function isDocUidOpen(uid: string): boolean {
  *  (doc switched, edits made) takes the normal path with its prompt. */
 async function replaceWithSessionDocKeepingFile(expectedUid: string): Promise<boolean> {
   if (multiDocActive) return false;
-  if (currentDocUid !== expectedUid || currentDocDirty) return replaceWithSessionDoc();
+  if (singleDocHost.uid !== expectedUid || singleDocHost.dirty) return replaceWithSessionDoc();
   const keep = {
-    filename: currentDocFilename,
-    handle: currentDocHandle,
-    format: currentDocFormat,
-    docId: currentDocId,
+    filename: singleDocHost.filename,
+    handle: singleDocHost.handle,
+    format: singleDocHost.format,
+    docId: singleDocHost.docId,
   };
   void clearCurrentJournal();
   mountView(makeNewDocBody());
-  currentDocFilename = keep.filename;
+  singleDocHost.filename = keep.filename;
   setCurrentDocHandle(keep.handle);
-  currentDocFormat = keep.format;
-  currentDocUid = newSessionDocUid();
-  currentDocId = keep.docId;
+  singleDocHost.format = keep.format;
+  singleDocHost.uid = newSessionDocUid();
+  singleDocHost.docId = keep.docId;
   markCurrentDocClean();
   syncSingleDocSpeechRegistration();
   markNonPristineStarter();
@@ -2918,6 +3099,11 @@ if (docMenuBtn) {
             label: 'Convert Cited Analytics to Tags',
             commandId: 'convertCitedAnalyticsToTags',
             run: () => runRibbon('convertCitedAnalyticsToTags'),
+          },
+          {
+            label: 'Convert Bold Cites to Cite Style',
+            commandId: 'convertBoldCites',
+            run: () => runRibbon('convertBoldCites'),
           },
           {
             label: 'Fix Formatting Gaps',
@@ -3136,6 +3322,13 @@ function applyFormatNavPaneByType(on: boolean): void {
 }
 applyFormatNavPaneByType(settings.get('formatNavPaneByType'));
 
+/** Apply the `navFontScalePct` setting: the nav-entry font sizes in
+ *  `style.css` multiply by `--pmd-nav-font-scale`. */
+function applyNavFontScale(pct: number): void {
+  document.documentElement.style.setProperty('--pmd-nav-font-scale', String(pct / 100));
+}
+applyNavFontScale(settings.get('navFontScalePct'));
+
 // Speech-doc buttons — shown in multi-doc / multi-window modes
 // (CSS-gated; hidden otherwise). All four route through the ctx
 // commands. The new-speech button uses ribbonContext directly
@@ -3273,19 +3466,13 @@ learnStore.subscribe(refreshFlashcardDueDot);
 // of waiting out the debounce.
 if (!getElectronHost()) {
   const anyDirty = (): boolean =>
-    multiDocActive ? (multiDocAnyDirty?.() ?? false) : currentDocDirty;
+    multiDocActive ? (multiDocAnyDirty?.() ?? false) : singleDocHost.dirty;
   const flushJournals = (): void => {
     if (multiDocActive) {
       multiDocFlushJournals?.();
       return;
     }
-    if (journalTimer === null) return;
-    window.clearTimeout(journalTimer);
-    journalTimer = null;
-    journalWriteChain = journalWriteChain
-      .then(() => runJournalWrite())
-      .then(() => undefined)
-      .catch((err) => console.warn('Journal write crashed:', err));
+    singleDocHost.journal.flush();
   };
   window.addEventListener('beforeunload', (e) => {
     if (!anyDirty()) return;
@@ -3961,7 +4148,7 @@ systemDarkMedia.addEventListener('change', () => {
  *  override it back on. Off by default.
  *
  *  Deliberately does NOT call `updateWindowTitle`: at boot this
- *  runs before `currentDocFilename`'s module-level declaration
+ *  runs before `singleDocHost`'s module-level declaration
  *  executes (the apply functions live near the top of the module;
  *  the per-doc state near the bottom), so reading it through
  *  `activeFile()` would throw a TDZ ReferenceError. The chip's
@@ -4309,6 +4496,7 @@ settings.subscribe((s) => {
   }
   applyNavPaneVisible(s.navPaneVisible);
   applyFormatNavPaneByType(s.formatNavPaneByType);
+  applyNavFontScale(s.navFontScalePct);
   // Body zoom is NOT re-applied on settings change — it's per-editor and
   // transient, and `defaultZoomPct` only governs what NEW editors open at,
   // never re-zooms an already-open one. Chrome scale stays a synced global.
@@ -4734,6 +4922,14 @@ window.addEventListener('keydown', (e) => {
     targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
   if (inNativeField && !VIEWLESS_RIBBON_COMMANDS.has(cmdId)) return;
   e.preventDefault();
+  // Window placement acts on the OS window, so it needs no document —
+  // a bound key works from the home screen and an empty three-pane
+  // workspace too. (Native fields were excluded just above, so ⌘←/→
+  // in the find bar still move that field's own cursor.)
+  if (isWindowPlaceCommandId(cmdId)) {
+    ribbonContext.placeWindow(WINDOW_PLACE_COMMANDS[cmdId].request);
+    return;
+  }
   // File-level commands (newDocument / openFile / saveAs) and the
   // shortcuts-dialog opener don't need a live view — invoke the
   // ctx side effect directly so the shortcut works even when no
@@ -4833,6 +5029,7 @@ function runViewlessRibbon(id: AnyCommandId): void {
     case 'save': ribbonContext.save(); return;
     case 'saveAs': ribbonContext.saveAs(); return;
     case 'toggleAutosave': ribbonContext.toggleAutosave(); return;
+    case 'newWindow': ribbonContext.newWindow(); return;
     case 'openShortcutsReference': ribbonContext.openShortcutsReference(); return;
     case 'newSpeechDocument': ribbonContext.newSpeechDocument(); return;
     case 'zoomIn': ribbonContext.zoomIn(); return;
@@ -5613,9 +5810,9 @@ function makeStarterDoc(): PMNode {
   const blank = () => n['paragraph']!.create(null);
 
   return n['doc']!.createChecked(null, [
-    n['pocket']!.create({ id: newHeadingId() }, schema.text('Welcome to CardMirror')),
+    n['pocket']!.create({ id: newHeadingId() }, schema.text(`Welcome to ${BRAND.productName}`)),
     paraText(
-      'CardMirror is an editor for debate evidence that reads and writes the same Word .docx files as Verbatim. The boxed heading above is a Pocket — Verbatim\'s name for a top-level section. Everything below is live: type in it, edit it, and try the shortcuts as you go.',
+      `${BRAND.productName} is an editor for debate evidence that reads and writes the same Word .docx files as Verbatim. The boxed heading above is a Pocket — Verbatim's name for a top-level section. Everything below is live: type in it, edit it, and try the shortcuts as you go.`,
     ),
     blank(),
     paraText(
@@ -5626,18 +5823,18 @@ function makeStarterDoc(): PMNode {
     // Section 1: Try it
     n['hat']!.create({ id: newHeadingId() }, schema.text('1. Open your own files')),
     paraText(
-      'Click 📂 in the ribbon to open a real Verbatim file. CardMirror renders its styles and structure faithfully; Save As (💾, or Mod-Shift-S) writes back a Verbatim-native .docx.',
+      `Click 📂 in the ribbon to open a real Verbatim file. ${BRAND.productName} renders its styles and structure faithfully; Save As (💾, or Mod-Shift-S) writes back a Verbatim-native .docx.`,
     ),
     blank(),
     paraText(
-      'CardMirror keeps crash-recovery journals of unsaved work, but save early anyway — a real .docx on disk is what Verbatim and your teammates can open.',
+      `${BRAND.productName} keeps crash-recovery journals of unsaved work, but save early anyway — a real .docx on disk is what Verbatim and your teammates can open.`,
     ),
     blank(),
 
     // Section 2: Structural styles
     n['hat']!.create({ id: newHeadingId() }, schema.text('2. Structural styles')),
     paraText(
-      'CardMirror uses Verbatim\'s four heading levels — Pocket, Hat, Block, Tag — plus Analytics and Undertags. Each has a function key (rebindable in Settings → Keyboard shortcuts):',
+      `${BRAND.productName} uses Verbatim's four heading levels — Pocket, Hat, Block, Tag — plus Analytics and Undertags. Each has a function key (rebindable in Settings → Keyboard shortcuts):`,
     ),
     blank(),
     paraIndented('F4 = Pocket'),
@@ -5735,18 +5932,18 @@ function makeStarterDoc(): PMNode {
     // Section 6: Learn
     n['hat']!.create({ id: newHeadingId() }, schema.text('6. Study your evidence')),
     paraText(
-      'CardMirror can turn evidence into spaced-repetition flashcards. They live only on your machine — they never travel with a .docx you share. Select some text and use Create Flashcard to anchor a question-and-answer or cloze card to it; anchored cards show up in the comments column beside the text they came from.',
+      `${BRAND.productName} can turn evidence into spaced-repetition flashcards. They live only on your machine — they never travel with a .docx you share. Select some text and use Create Flashcard to anchor a question-and-answer or cloze card to it; anchored cards show up in the comments column beside the text they came from.`,
     ),
     blank(),
     paraText(
-      'The Home screen\'s Learn section runs your due reviews. With AI features on, CardMirror can draft cards for you too.',
+      `The Home screen's Learn section runs your due reviews. With AI features on, ${BRAND.productName} can draft cards for you too.`,
     ),
     blank(),
 
     // Section 7: Collaboration
     n['hat']!.create({ id: newHeadingId() }, schema.text('7. Share and co-edit')),
     paraText(
-      'In the desktop app, CardMirror machines can send cards to each other and co-edit documents live — both end-to-end encrypted. Turn on Enable collaboration in ⚙ → Collaboration to get your pairing code and the Send / Receive pills, then swap codes with teammates to send cards straight to their machines.',
+      `In the desktop app, ${BRAND.productName} machines can send cards to each other and co-edit documents live — both end-to-end encrypted. Turn on Enable collaboration in ⚙ → Collaboration to get your pairing code and the Send / Receive pills, then swap codes with teammates to send cards straight to their machines.`,
     ),
     blank(),
     paraText(
@@ -5754,7 +5951,7 @@ function makeStarterDoc(): PMNode {
     ),
     blank(),
     paraText(
-      'On the official relay these features require a linked paid Debate Decoded membership (⚙ → Collaboration).',
+      'Both need a relay server — set Custom relay URL and token in ⚙ → Collaboration to your own relay or one your team runs.',
     ),
     blank(),
 
@@ -5797,15 +5994,15 @@ function makeMobileStarterDoc(): PMNode {
   const blank = () => n['paragraph']!.create(null);
 
   return n['doc']!.createChecked(null, [
-    n['pocket']!.create({ id: newHeadingId() }, schema.text('Welcome to CardMirror')),
+    n['pocket']!.create({ id: newHeadingId() }, schema.text(`Welcome to ${BRAND.productName}`)),
     paraText(
-      'This is the mobile view — a quick way to read, navigate, and lightly edit your debate files. It opens and saves the same Word .docx files as Verbatim and the CardMirror desktop app.',
+      `This is the mobile view — a quick way to read, navigate, and lightly edit your debate files. It opens and saves the same Word .docx files as Verbatim and the ${BRAND.productName} desktop app.`,
     ),
     blank(),
 
     n['hat']!.create({ id: newHeadingId() }, schema.text('1. Open a file')),
     paraText(
-      'Tap ⋮ (top-right) to open a Verbatim or CardMirror file, or start a new one. The mobile view is built for reading and light edits, not building a document from scratch — to write a new doc, switch to the desktop layout from the same ⋮ menu ("Use desktop layout"). Saving writes back the same Word format either way.',
+      `Tap ⋮ (top-right) to open a Verbatim or ${BRAND.productName} file, or start a new one. The mobile view is built for reading and light edits, not building a document from scratch — to write a new doc, switch to the desktop layout from the same ⋮ menu ("Use desktop layout"). Saving writes back the same Word format either way.`,
     ),
     blank(),
 
@@ -5824,7 +6021,7 @@ function makeMobileStarterDoc(): PMNode {
 
     n['hat']!.create({ id: newHeadingId() }, schema.text('4. Cutting and full editing live on the desktop')),
     paraText(
-      'The mobile view is built for reading, navigating, and quick fixes. For cutting cards, structural edits, and the full keyboard workflow, open the same file in the CardMirror desktop app — it is the same document.',
+      `The mobile view is built for reading, navigating, and quick fixes. For cutting cards, structural edits, and the full keyboard workflow, open the same file in the ${BRAND.productName} desktop app — it is the same document.`,
     ),
   ]);
 }
@@ -5879,7 +6076,12 @@ installCutInPlaceContext({
   clipboardBusyMessage: CLIPBOARD_BUSY_MESSAGE,
 });
 
-export function buildEditorPlugins(targetUid?: string | null): Plugin[] {
+export function buildEditorPlugins(
+  targetUid?: string | null,
+  /** `history: false` builds a VIEW's list for a document with several
+   *  views: its undo history lives with the document (doc-views.ts). */
+  opts?: { history?: boolean },
+): Plugin[] {
   const plugins: Plugin[] = [
     // First so its `editable` / read-mode tap-marker props win on the
     // mobile shell; a no-op everywhere else (the active flag is set
@@ -5909,7 +6111,7 @@ export function buildEditorPlugins(targetUid?: string | null): Plugin[] {
     // (the CRDT undo manager reverts only this peer's edits, which
     // prosemirror-history cannot guarantee once remote transactions
     // interleave); outside a session, the plain history stack as always.
-    ...(collabPluginSourceFor(targetUid)?.ownsUndo() ? [] : [history()]),
+    ...(opts?.history === false || collabPluginSourceFor(targetUid)?.ownsUndo() ? [] : [editorHistory()]),
     // Tag/analytic boundary editing rules (ARCHITECTURE.md §14.3).
     // These run before baseKeymap so they get first crack at
     // Backspace / Delete / Enter when the cursor is in a tag.
@@ -5924,7 +6126,7 @@ export function buildEditorPlugins(targetUid?: string | null): Plugin[] {
         deleteWholeParagraphSelection(state, dispatch, view) ||
         backspaceAtTagStart(state, dispatch, view) ||
         backspaceAtFirstBodyStart(state, dispatch, view) ||
-        keepCursorInLeadingBlockOnBlockedMerge(state, dispatch, view) ||
+        neverThrow(keepCursorInLeadingBlockOnBlockedMerge)(state, dispatch, view) ||
         // Last: never let baseKeymap's selectNodeBackward node-select a
         // whole card / body at a card-adjacent boundary. neverThrow: PM
         // join shapes that cannot fit must no-op, not crash the key.
@@ -5934,7 +6136,7 @@ export function buildEditorPlugins(targetUid?: string | null): Plugin[] {
         deleteWholeParagraphSelection(state, dispatch, view) ||
         deleteAtTagEnd(state, dispatch, view) ||
         deleteAtContainerEnd(state, dispatch, view) ||
-        keepCursorInLeadingBlockOnBlockedMerge(state, dispatch, view) ||
+        neverThrow(keepCursorInLeadingBlockOnBlockedMerge)(state, dispatch, view) ||
         // Mirror of the Backspace guard: never forward-node-select a card/body.
         neverThrow(blockDeleteNodeSelect)(state, dispatch, view),
       Enter: (state, dispatch, view) =>
@@ -6144,8 +6346,12 @@ export function buildEditorPlugins(targetUid?: string | null): Plugin[] {
   // Editor spellcheck — viewport-scoped custom checker, gated internally
   // on the `editorSpellcheck` setting (does nothing when off).
   plugins.push(viewportSpellcheckPlugin());
+  // Plugin annotations (`api.annotations`): display-only marks from
+  // extensions with `doc.annotate`. After spellcheck, so a misspelling
+  // inside a mark keeps the spelling menu.
+  plugins.push(pluginAnnotationsPlugin());
   // Fallback Cut/Copy/Paste context menu. MUST register after the
-  // image, link, and spellcheck menus — it claims every right-click
+  // image, link, spellcheck and plugin-mark menus — it claims every right-click
   // that reaches it, and handleDOMEvents run in registration order.
   plugins.push(textContextMenuPlugin);
   // Voice control (SPEC-voice.md §12 item 3): plugin state (mode, pen,
@@ -6189,7 +6395,7 @@ function replayKeyDown(v: EditorView, key: RepeatKey): boolean {
 const runRepeat = (v: EditorView | undefined): boolean =>
   !!v && repeatLastAction(v, (id) => runRibbonCommandById(id as AnyCommandId), replayKeyDown);
 const redoOrRepeat: Command = (state, dispatch, viewArg) => {
-  if (!settings.get('repeatWithModY') || redoDepth(state) > 0) return readModeAwareRedo(state, dispatch, viewArg);
+  if (!settings.get('repeatWithModY') || docRedoDepth(state) > 0) return readModeAwareRedo(state, dispatch, viewArg);
   if (readModePlugin.getState(state)?.on) return true;
   return runRepeat(viewArg);
 };
@@ -6229,17 +6435,20 @@ installHoldToDictate({
   end: () => getVoiceController().endDictation(),
 });
 
-function mountView(doc: PMNode, threads: Thread[] = []): void {
+function mountView(doc: PMNode, threads: Thread[] = [], prebuilt?: EditorState): void {
+  // Whatever this window showed before, it no longer follows it.
+  remoteWindow?.leave();
+  remoteWindow = null;
   if (view) {
     editorDragSurface.detach();
     view.destroy();
   }
-  const state = EditorState.create({
+  const state = prebuilt ?? EditorState.create({
     doc,
     schema,
     // Single-doc/mobile main view: its uid is the session-owner identity when a
-    // session is active on this window (matches getOwnerUid = currentDocUid).
-    plugins: buildEditorPlugins(currentDocUid),
+    // session is active on this window (matches getOwnerUid = singleDocHost.uid).
+    plugins: buildEditorPlugins(singleDocHost.uid),
   });
   view = new EditorView(editorEl, {
     state,
@@ -6280,6 +6489,13 @@ function mountView(doc: PMNode, threads: Thread[] = []): void {
       // locked region flashes. AI writes carry a bypass tag, so they pass.
       if (coordinatorBlocks(view.state, tx)) {
         flashLockedLeases(view, tx);
+        return;
+      }
+      // A document shown in several windows: its changes go to the
+      // document (which shows them here at once and reconciles); what
+      // comes back arrives through this same function, already stamped.
+      if (remoteWindow?.concerns(tx)) {
+        remoteWindow.dispatch(tx);
         return;
       }
       const prevState = view.state;
@@ -6326,8 +6542,8 @@ function mountView(doc: PMNode, threads: Thread[] = []): void {
         scheduleSelectionChromeRefresh();
       }
       // Plugins with `doc.events` (debounced there; no-ops with no listener).
-      if (tx.docChanged) notifyPluginDocChanged(currentDocUid, isSyncOrigin(tx));
-      else if (!prevState.selection.eq(next.selection)) notifyPluginSelectionChanged(currentDocUid);
+      if (tx.docChanged) notifyPluginDocChanged(singleDocHost.uid, isSyncOrigin(tx));
+      else if (!prevState.selection.eq(next.selection)) notifyPluginSelectionChanged(singleDocHost.uid);
       // Doc-walking work (nav rebuild, word count, comments column
       // refresh, comments-plugin orphan GC) is all O(doc) and the
       // dominant per-keystroke cost on big docs. Debounce it, and run
@@ -6599,11 +6815,14 @@ function takeJournaledBase(handle: string): DiskBase | null {
  *  (plus the cloud provider) in the badge. Shared by both layouts;
  *  always re-claims, so a Reload from disk re-registers to adopt the
  *  fresh read. */
-export async function registerDocPath(handle: string): Promise<void> {
+export async function registerDocPath(handle: string, opts: { inherit?: boolean } = {}): Promise<void> {
   const electron = getElectronHost();
   if (!electron) return;
   try {
-    const res = await electron.openPathRegister(handle, { journaledBase: takeJournaledBase(handle) });
+    const res = await electron.openPathRegister(handle, {
+      journaledBase: takeJournaledBase(handle),
+      ...(opts.inherit ? { inherit: true } : {}),
+    });
     if (res) noteDocRegistered(handle, res.claim, res.provider);
   } catch (err) {
     console.warn('Path registration failed:', err);
@@ -6616,23 +6835,66 @@ export function releaseDocPath(handle: string): void {
   noteDocReleased(handle);
 }
 
-/** Remembers the file the user imported, so Save As can default to
- *  its name. Set on import, updated on Save / Save-As. */
-let currentDocFilename: string | null = null;
-/** Opaque host handle for the current single-doc file. Set on
- *  open (when the host hands one out) and on Save-As (when the user
- *  commits to a location). The "Save" command writes to this handle
- *  silently; absent → Save falls through to Save-As.
+/** The single-doc session's document host (document-host.ts): ONE
+ *  long-lived object, re-pointed at whichever document is open. It holds
+ *  what used to be the module-level `currentDoc*` values —
  *
- *  Mutated through `setCurrentDocHandle` so the cross-window
- *  duplicate-open guard stays in sync (Electron only): the helper
- *  releases the old path-claim and registers the new one with
- *  main, so opening the same file in a different window can
- *  detect + focus this window instead. */
-let currentDocHandle: unknown | null = null;
+ *    - `filename`: the file's name, so Save As can default to it; set
+ *      on import, updated on Save / Save As;
+ *    - `handle`: where Save writes silently (absent → Save falls through
+ *      to Save As); change it through `setCurrentDocHandle`;
+ *    - `format`: whether Save goes through `toDocx` or the native
+ *      serializer; null for a doc never saved;
+ *    - `uid`: the session id keying the crash-recovery journal,
+ *      regenerated whenever a fresh doc replaces the current one (New,
+ *      Open, recovery from a different journal);
+ *    - `docId`: the Learn layer's stable id — read from the file on
+ *      open, minted on first save or forked on Save As; null for a
+ *      never-saved doc (its annotations key to `uid` until
+ *      `ensureActiveDocId` rekeys them);
+ *
+ *  — plus the unsaved-changes flag and the journal + autosave debounces,
+ *  shared with the three-pane shell's per-record hosts. */
+const singleDocHost: DocumentHost = new DocumentHost(
+  { uid: newSessionDocUid(), filename: null, handle: null, format: null, docId: null },
+  {
+    io: documentIo,
+    view: () => view ?? null,
+    autosaveEnabled: () => settings.get('autosaveEnabled'),
+    keepBoth: (originalHandle, bytes, uid) =>
+      keepBothForActiveFile(
+        // CardReflex: `.docx` autosaves too, so the copy keeps the doc's format.
+        { handle: originalHandle, filename: singleDocHost.filename, format: singleDocHost.format ?? 'cmir' },
+        bytes,
+        uid,
+      ),
+    adoptFile: (uid, filename, handle, format) => commitSaveResultFor(uid, filename, handle, format),
+    onAutosaved: () => {
+      announceSavedToSiblingWindows();
+      flashSaveSuccess();
+      reportAutosaveSuccess();
+    },
+    onAutosaveFailure: (err) => reportAutosaveFailure(singleDocHost.displayName, err),
+    // An attempt handles its own write errors, but a throw from its
+    // guard lines used to reject the chain — after which every later
+    // run silently skipped and autosave was dead for the session while
+    // its button stayed lit. Those go here instead.
+    onAutosaveCrash: (err) =>
+      reportAutosaveFailure(singleDocHost.displayName, err, {
+        promptConflict: () => void runSaveFlow(),
+      }),
+    pluginData: ({ uid, docId, title }) => collectPluginFileData({ docUid: uid, docId, title }) ?? null,
+  },
+);
+/** Set the single-doc file handle (on open, when the host hands one
+ *  out, and on Save As). Goes through here so the cross-window
+ *  duplicate-open guard stays in sync (Electron only): the old
+ *  path-claim is released and the new one registered with main, so
+ *  opening the same file in a different window can detect + focus this
+ *  window instead. */
 function setCurrentDocHandle(next: unknown | null): void {
-  const prev = currentDocHandle;
-  currentDocHandle = next;
+  const prev = singleDocHost.handle;
+  singleDocHost.handle = next;
   // Keep the transclusion refresh resolver's view→docPath map current.
   if (view) setViewDocPath(view, typeof next === 'string' ? next : null);
   if (prev === next) return;
@@ -6640,41 +6902,30 @@ function setCurrentDocHandle(next: unknown | null): void {
   if (typeof next === 'string' && next) void registerDocPath(next);
   reportSingleDocWorkspace();
 }
-/** On-disk format of the current single-doc file. Drives whether
- *  "Save" routes through `toDocx` or `serializeNative`. `null` for
- *  brand-new docs that have never been saved. */
-let currentDocFormat: 'cmir' | 'docx' | null = null;
-/** Stable identifier for the active single-doc session. Keys the
- *  crash-recovery journal entry so a doc that's been edited but
- *  not saved is still recoverable after a hard kill. Regenerated
- *  whenever a fresh doc replaces the current one (New, Open,
- *  recovery from a different journal). */
-let currentDocUid: string = newSessionDocUid();
-
-/** Stable per-document UUID for the Learn annotation layer (SPEC §3.1).
- *  Read from the file on open; minted on first save (in-place) or forked
- *  on Save As; null for a never-saved doc (its annotations key to
- *  `currentDocUid` until first save, then `ensureActiveDocId` rekeys them).
- *  Single-doc only — multi-pane keeps the equivalent on each DocRecord. */
-let currentDocId: string | null = null;
 
 /** The active doc's persistent docId + session uid — mode-aware. In
  *  multi-pane this is the focused pane's record; in single-doc the
- *  module-level `currentDoc*` values. */
+ *  single-doc host's. */
 function activeDocIdentity(): { docId: string | null; sessionUid: string } {
   if (multiDocActive && multiDocGetFocusedFile) {
     const f = multiDocGetFocusedFile();
     if (f) return { docId: f.docId, sessionUid: f.uid };
   }
-  return { docId: currentDocId, sessionUid: currentDocUid };
+  return { docId: singleDocHost.docId, sessionUid: singleDocHost.uid };
 }
 
 /** Find the live view for a doc open anywhere in THIS window — any pane
  *  in multi-pane, the single view in single-doc — regardless of focus.
- *  Returns null when no open doc has that id. */
-function findViewForDocId(docId: string): EditorView | null {
-  if (multiDocActive && multiDocFindViewForDocId) return multiDocFindViewForDocId(docId);
-  return currentDocId === docId ? getActiveView() : null;
+ *  Returns null when no open doc has that id.
+ *
+ *  `raise` is what separates `/jump` from every other route that resolves
+ *  a pane: raising surfaces a background record so the user can see where
+ *  the jump landed, which is the user's own request, whereas `/replace`
+ *  and `/insert-after` both promise not to disturb what is on screen. It defaults off so a new caller is quiet unless it says
+ *  otherwise. Single-doc has nothing to raise and ignores it. */
+function findViewForDocId(docId: string, opts?: { raise?: boolean }): EditorView | null {
+  if (multiDocActive && multiDocFindViewForDocId) return multiDocFindViewForDocId(docId, opts);
+  return singleDocHost.docId === docId ? getActiveView() : null;
 }
 
 /** Write the active doc's persistent docId back into its record
@@ -6684,7 +6935,7 @@ function setActiveDocId(docId: string): void {
     multiDocSetFocusedDocId(docId);
     return;
   }
-  currentDocId = docId;
+  singleDocHost.docId = docId;
 }
 
 /** Like setActiveDocId, but for the doc identified by `uid` (captured
@@ -6694,7 +6945,7 @@ function setDocIdFor(uid: string, docId: string): void {
     if (multiDocSetDocIdForUid) multiDocSetDocIdForUid(uid, docId);
     return;
   }
-  if (uid === currentDocUid) currentDocId = docId;
+  if (uid === singleDocHost.uid) singleDocHost.docId = docId;
 }
 
 /** The docId to ground new annotations against right now — the persistent
@@ -6757,14 +7008,14 @@ function adoptDocId(
   format: 'cmir' | 'docx' | null,
   plugins?: PluginFileBag | null,
 ): void {
-  currentDocId = docId;
+  singleDocHost.docId = docId;
   if (docId) {
     learnStore.registerDoc({ docId, path: typeof handle === 'string' ? handle : null, name, format });
   }
   // Plugin data travels with the file (files.data); keyed by the session
   // uid the caller just set. A .docx (or a .cmir without the field)
   // clears it — the doc in this uid carries none.
-  adoptPluginFileData({ docUid: currentDocUid, docId, title: name }, plugins ?? null);
+  adoptPluginFileData({ docUid: singleDocHost.uid, docId, title: name }, plugins ?? null);
   void checkSessionRejoinForOpenedDoc(docId);
 }
 
@@ -6856,33 +7107,256 @@ function markNonPristineStarter(): void {
   isPristineStarter = false;
 }
 
-/** Whether the single-doc view has unsaved changes — true on any
- *  doc-changing edit, cleared on a successful save (manual or
- *  autosave) and on every doc swap (Open, New, mount-from-spawn,
- *  recovery). Drives the close-confirm prompt: a clean window
- *  closes without prompting. */
-let currentDocDirty = false;
-/** Edit generation for the single-doc view — bumped on every doc-
- *  changing edit AND on every explicit clean (doc swaps: Open / New /
- *  recovery). Saves capture it right before serializing so a save that
- *  completes after further edits (or after the doc was replaced) can't
- *  wrongly mark the CURRENT content clean (see save-clean-token.ts). */
-let currentDocEditGen = 0;
 function markCurrentDocDirty(): void {
-  currentDocDirty = true;
-  currentDocEditGen++;
+  singleDocHost.noteEdit();
+}
+
+// ── Several windows of one document (single-pane New Window) ─────────
+// See remote-window.ts. The document moves to the background document
+// host when its second window opens and stays there until the last one
+// closes. The windows are numbered in the order they opened; the first
+// does the file work and the others ask it to.
+
+/** `Name:2` while the document is open in several windows (Word's
+ *  convention); the bare name otherwise. */
+function withViewNumber(name: string): string {
+  return hasSiblingWindows() && remoteWindow!.number > 0 ? `${name}:${remoteWindow!.number}` : name;
+}
+
+type SiblingNote =
+  | { t: 'please-save' }
+  /** The window closing held the speech-document pin: the lowest-
+   *  numbered window left takes it. */
+  | { t: 'take-speech' }
+  /** The cloud badge's state, from the window doing the file work. */
+  | { t: 'disk'; handle: string; info: DocDiskInfo | null }
+  /** A "changed on disk" decision made in a window that does not do
+   *  the file work. */
+  | { t: 'disk-choice'; choice: 'theirs' | 'mine' | 'both' }
+  | { t: 'saved'; version: number; filename: string | null; handle: unknown | null; format: 'cmir' | 'docx' | null; docId: string | null };
+
+function remoteWindowDeps(): Parameters<typeof RemoteWindow.handOff>[1] {
+  let wasPrimary = true;
+  return {
+    schema,
+    state: () => view!.state,
+    apply: (tr) => view!.dispatch(tr),
+    setState: (state) => view!.updateState(state),
+    viewPlugins: () => buildEditorPlugins(singleDocHost.uid, { history: false }),
+    onViews: () => {
+      const rw = remoteWindow;
+      if (rw && rw.primary && !wasPrimary) {
+        // The window that did the file work closed: this one takes over
+        // the path claim, the journal and autosave.
+        const handle = singleDocHost.handle;
+        if (typeof handle === 'string' && handle) void registerDocPath(handle, { inherit: true });
+        lastReportedWorkspaceKey = '';
+        reportSingleDocWorkspace();
+        if (singleDocHost.dirty) notifyEditForAutosave();
+      }
+      if (rw) wasPrimary = rw.primary;
+      // A window that just joined needs the badge's current state.
+      lastDiskInfoSent = null;
+      sendDiskInfoToSiblingWindows();
+      updateWindowTitle();
+    },
+    onHistory: () => scheduleSelectionChromeRefresh(),
+    onNote: (raw, from) => {
+      const note = raw as SiblingNote;
+      if (note.t === 'please-save') {
+        if (!remoteWindow?.primary) return;
+        // The pulse belongs to the window where Save was pressed.
+        quietSaveFlash = true;
+        void runSaveFlow().finally(() => {
+          quietSaveFlash = false;
+        });
+      } else if (note.t === 'disk') {
+        if (!remoteWindow?.primary) setDiskInfo(note.handle, note.info);
+      } else if (note.t === 'disk-choice') {
+        const handle = singleDocHost.handle;
+        if (!remoteWindow?.primary || typeof handle !== 'string' || !handle) return;
+        void (async () => {
+          if (note.choice === 'theirs') await reloadActiveFromDisk(handle);
+          else if (note.choice === 'mine') await saveActiveForcingDisk();
+          else await saveActiveAsConflictedCopy();
+          announceSavedToSiblingWindows();
+        })();
+      } else if (note.t === 'take-speech') {
+        if (remoteWindow?.lowestAfter(from)) getSpeechDocResolver().setSpeechByUid(singleDocHost.uid);
+      } else if (note.t === 'saved') {
+        // A save landed through another window: follow its result.
+        singleDocHost.filename = note.filename;
+        if (remoteWindow?.primary) {
+          // Save As done in another window gave the document a new
+          // file: this window does the file work, so it takes the path.
+          setCurrentDocHandle(note.handle);
+        } else {
+          singleDocHost.handle = note.handle;
+          if (view) setViewDocPath(view, typeof note.handle === 'string' ? note.handle : null);
+        }
+        if (delegatedSavePending) {
+          delegatedSavePending = false;
+          flashSaveSuccess();
+        }
+        singleDocHost.format = note.format;
+        singleDocHost.docId = note.docId;
+        const rw = remoteWindow;
+        // Clean only if this window shows exactly what was written.
+        if (rw && rw.settled && rw.version === note.version) {
+          singleDocHost.setDirty(false);
+          // This window keeps the crash journal; what it guarded is on disk.
+          if (rw.primary) void clearCurrentJournal().catch(() => {});
+        }
+        updateWindowTitle();
+      }
+    },
+    onLost: (reason) => {
+      // Stand alone again with what this window shows. The shared undo
+      // history lived in the host and is gone with the link.
+      remoteWindow = null;
+      if (view) view.updateState(view.state.reconfigure({ plugins: buildEditorPlugins(singleDocHost.uid) }));
+      updateWindowTitle();
+      showToast(`${reason} This window keeps its copy; undo history starts over.`);
+    },
+  };
+}
+
+/** `hasSiblingWindows`, checked with the host first: the answer decides
+ *  whether closing asks about unsaved changes, and during a quit the
+ *  other window may have closed a moment ago. */
+async function hasSiblingWindowsNow(): Promise<boolean> {
+  if (multiDocActive || !remoteWindow) return false;
+  return (await remoteWindow.freshCount()) > 1;
+}
+
+/** The window doing the file work holds the cloud badge's state; the
+ *  document's other windows show the same badge from what it sends. */
+let lastDiskInfoSent: string | null = null;
+function sendDiskInfoToSiblingWindows(): void {
+  const rw = remoteWindow;
+  if (!rw || multiDocActive || !rw.primary || rw.count < 2) return;
+  const handle = singleDocHost.handle;
+  if (typeof handle !== 'string' || !handle) return;
+  const note = { t: 'disk', handle, info: diskInfoFor(handle) } satisfies SiblingNote;
+  const key = JSON.stringify(note);
+  if (key === lastDiskInfoSent) return;
+  lastDiskInfoSent = key;
+  rw.note(note);
+}
+
+/** Tell the document's other windows a save landed (they keep the name,
+ *  location and clean state in step). */
+function announceSavedToSiblingWindows(): void {
+  const rw = remoteWindow;
+  if (!rw || multiDocActive || singleDocHost.dirty) return;
+  rw.note({
+    t: 'saved',
+    version: rw.version,
+    filename: singleDocHost.filename,
+    handle: typeof singleDocHost.handle === 'string' ? singleDocHost.handle : null,
+    format: singleDocHost.format,
+    docId: singleDocHost.docId,
+  } satisfies SiblingNote);
+}
+
+/** This window stops being a view (it is closing or showing something
+ *  else). If it did the file work, the next window takes that over: the
+ *  path claim is released here so the other can take it. */
+async function leaveSiblingWindows(): Promise<void> {
+  const rw = remoteWindow;
+  if (!rw) return;
+  await rw.whenSettled();
+  const wasPrimary = rw.primary;
+  if (getSpeechDocResolver().isSpeechByUid(singleDocHost.uid)) rw.note({ t: 'take-speech' } satisfies SiblingNote);
+  await rw.leaveConfirmed();
+  remoteWindow = null;
+  if (wasPrimary) {
+    singleDocHost.journal.cancel();
+    singleDocHost.autosave.cancel();
+    // The journal belongs to this window's session id; the window that
+    // takes over writes its own.
+    await clearCurrentJournal().catch(() => {});
+    // The path is NOT released here: the window taking over inherits
+    // the claim together with its on-disk baseline, and needs this
+    // window to still hold it at that moment. Main drops whatever is
+    // left when the window closes; the delayed release covers a window
+    // that stays open (Close Document), and is a no-op once the other
+    // window owns the path.
+    const handle = singleDocHost.handle;
+    singleDocHost.handle = null;
+    if (typeof handle === 'string' && handle) window.setTimeout(() => releaseDocPath(handle), 3000);
+  }
+}
+
+/** New Window in single-pane: a second OS window showing this document. */
+async function runNewWindowSingleDoc(): Promise<void> {
+  const host = getElectronHost();
+  if (!host || !docHostAvailable()) {
+    showToast('New Window needs the desktop app, or the three-pane workspace (Settings → Workspace).');
+    return;
+  }
+  if (!view) return;
+  if (collabPluginSourceFor(singleDocHost.uid) != null) {
+    showToast('New Window is not available for a document in a co-editing session yet.');
+    return;
+  }
+  if (!remoteWindow) {
+    const rw = await RemoteWindow.handOff(singleDocHost.uid, remoteWindowDeps());
+    if (!rw) {
+      showToast('Could not open another window for this document.');
+      return;
+    }
+    remoteWindow = rw;
+  }
+  await host.spawnWindow({
+    filename: singleDocHost.filename ?? '',
+    bytes: new Uint8Array(0),
+    handle: typeof singleDocHost.handle === 'string' ? singleDocHost.handle : null,
+    format: singleDocHost.format,
+    uid: null,
+    linkDoc: remoteWindow.doc,
+    linkDocId: singleDocHost.docId,
+    markDirty: singleDocHost.dirty,
+  });
+}
+
+/** Boot of a window opened by New Window: show the document the host
+ *  holds. */
+async function mountLinkedWindow(payload: NonNullable<Awaited<ReturnType<ReturnType<typeof getHost>['getInitialDoc']>>>): Promise<void> {
+  // The session id of THIS window (speech-doc routing, its own journal
+  // if it ever does the file work); the document is named by `linkDoc`.
+  const uid = newSessionDocUid();
+  const deps = remoteWindowDeps();
+  const rw = await RemoteWindow.join(payload.linkDoc!, deps, (state) => {
+    singleDocHost.uid = uid;
+    mountView(state.doc, [], state);
+  });
+  if (!rw) {
+    mountView(makeBlankNewDoc());
+    void alertDialog('That document is no longer open in another window.');
+    return;
+  }
+  remoteWindow = rw;
+  singleDocHost.filename = payload.filename || null;
+  // Not `setCurrentDocHandle`: the path is claimed by the window doing
+  // the file work.
+  singleDocHost.handle = payload.handle;
+  if (view) setViewDocPath(view, typeof payload.handle === 'string' ? payload.handle : null);
+  singleDocHost.format = payload.format;
+  singleDocHost.docId = payload.linkDocId ?? null;
+  singleDocHost.setDirty(payload.markDirty === true);
+  syncSingleDocSpeechRegistration();
+  view?.focus();
+  markNonPristineStarter();
+  updateWindowTitle();
 }
 function markCurrentDocClean(): void {
-  currentDocDirty = false;
-  // Invalidate any in-flight save's clean token: this path runs on doc
-  // swaps, and a save of the PREVIOUS doc must not mark the new one
-  // clean (save completions commit via their token, not this fn).
-  currentDocEditGen++;
+  singleDocHost.resetClean();
 }
 /** Unsaved changes in the active doc: the focused pane's record in
  *  multi-doc, the single-doc flag otherwise. */
 function activeDocDirty(): boolean {
-  return multiDocActive ? (multiDocGetFocusedFile?.()?.dirty ?? false) : currentDocDirty;
+  return multiDocActive ? (multiDocGetFocusedFile?.()?.dirty ?? false) : singleDocHost.dirty;
 }
 
 /** Generate a fresh session-scoped doc UID. Used by the single-doc
@@ -6900,8 +7374,8 @@ function newSessionDocUid(): string {
 let registeredSingleDocUid: string | null = null;
 
 /** Reconcile the speech-doc resolver with the current `view` +
- *  `currentDocUid`. Call after any `mountView(...)` followed by a
- *  `currentDocUid = ...` reassignment. Idempotent: registering the
+ *  `singleDocHost.uid`. Call after any `mountView(...)` followed by a
+ *  `singleDocHost.uid = ...` reassignment. Idempotent: registering the
  *  same uid/view pair is a no-op; switching uids unregisters the
  *  old before registering the new. In Electron mode this also
  *  drives the main-process registry via IPC. The `onSliceLanded`
@@ -6913,14 +7387,14 @@ function syncSingleDocSpeechRegistration(): void {
   const resolver = getSpeechDocResolver();
   if (
     registeredSingleDocUid !== null &&
-    registeredSingleDocUid !== currentDocUid
+    registeredSingleDocUid !== singleDocHost.uid
   ) {
     resolver.unregisterView(registeredSingleDocUid);
   }
-  resolver.registerView(currentDocUid, view, {
+  resolver.registerView(singleDocHost.uid, view, {
     onSliceLanded: () => navPanel.applyMaxLevelToNewHeadings(),
   });
-  registeredSingleDocUid = currentDocUid;
+  registeredSingleDocUid = singleDocHost.uid;
 }
 
 /** Filename-to-format inference. Used when opening files and when
@@ -6951,9 +7425,9 @@ function bytesLookLikeDocx(bytes: Uint8Array): boolean {
  *  recognized" or the first filter; users can swap to "Word only"
  *  if they want to narrow). */
 const OPEN_FILE_FILTERS = [
-  { name: 'CardMirror, Word, or recovery journal', extensions: ['cmir', 'cmir-journal', 'docx'] },
-  { name: 'CardMirror native (.cmir)', extensions: ['cmir'] },
-  { name: 'CardMirror recovery journal (.cmir-journal)', extensions: ['cmir-journal'] },
+  { name: `${BRAND.productName}, Word, or recovery journal`, extensions: ['cmir', 'cmir-journal', 'docx'] },
+  { name: `${BRAND.productName} native (.cmir)`, extensions: ['cmir'] },
+  { name: `${BRAND.productName} recovery journal (.cmir-journal)`, extensions: ['cmir-journal'] },
   { name: 'Microsoft Word (.docx)', extensions: ['docx'] },
 ];
 
@@ -7030,7 +7504,7 @@ async function resolveOpenedFile(
  *  format radio the user picked. */
 function saveFiltersForFormat(format: 'cmir' | 'docx'): { name: string; extensions: string[] }[] {
   if (format === 'cmir') {
-    return [{ name: 'CardMirror native (.cmir)', extensions: ['cmir'] }];
+    return [{ name: `${BRAND.productName} native (.cmir)`, extensions: ['cmir'] }];
   }
   return [{ name: 'Microsoft Word (.docx)', extensions: ['docx'] }];
 }
@@ -7139,7 +7613,7 @@ async function routeOpenedFile(opened: OpenedFile): Promise<void> {
   }
   // Single-doc within-window duplicate-open guard: if the file is
   // already the current doc, refuse and toast.
-  if (src.handle != null && (await isSameOpenHandle(currentDocHandle, src.handle))) {
+  if (src.handle != null && (await isSameOpenHandle(singleDocHost.handle, src.handle))) {
     showToast(`"${src.name}" is already open.`);
     return;
   }
@@ -7233,12 +7707,12 @@ function mountOpenedSingleDoc(args: {
   // mint a fresh uid for the new session.
   void clearCurrentJournal();
   mountView(args.docNode, args.docThreads);
-  currentDocFilename = args.name;
+  singleDocHost.filename = args.name;
   setCurrentDocHandle(args.handle ?? null);
-  currentDocFormat = args.format;
+  singleDocHost.format = args.format;
   // Restore this file's remembered autosave toggle (off if unknown).
   settings.set('autosaveEnabled', isAutosaveOnForPath(args.handle));
-  currentDocUid = newSessionDocUid();
+  singleDocHost.uid = newSessionDocUid();
   adoptDocId(args.docId, args.name, args.handle ?? null, args.format, args.plugins);
   // A recovered journal / salvaged copy mounts dirty (no on-disk file
   // to be in sync with), so closing prompts to save; a normal open is
@@ -7395,12 +7869,12 @@ async function loadFileInPlace(file: {
   }
   void clearCurrentJournal();
   mountView(docNode, docThreads);
-  currentDocFilename = file.filename;
+  singleDocHost.filename = file.filename;
   setCurrentDocHandle(file.handle);
-  currentDocFormat = file.format;
+  singleDocHost.format = file.format;
   // Restore this file's remembered autosave toggle (off if unknown).
   settings.set('autosaveEnabled', isAutosaveOnForPath(file.handle));
-  currentDocUid = newSessionDocUid();
+  singleDocHost.uid = newSessionDocUid();
   adoptDocId(docId, file.filename, file.handle, file.format, plugins);
   if (file.recovered) markCurrentDocDirty();
   else markCurrentDocClean();
@@ -7445,7 +7919,7 @@ async function resumeSessionFromHome(roomId: string): Promise<void> {
     /* openPath API absent (old preload / web) — skip the cross-window guard */
   }
   if (liveElsewhere) {
-    showToast('That session is already open in another CardMirror window.');
+    showToast(`That session is already open in another ${BRAND.productName} window.`);
     return;
   }
   homeScreen.hide();
@@ -7573,11 +8047,11 @@ const homeCallbacks: HomeScreenCallbacks = {
 function mountFreshBlankDoc(): void {
   void clearCurrentJournal();
   mountView(makeNewDocBody());
-  currentDocFilename = null;
+  singleDocHost.filename = null;
   setCurrentDocHandle(null);
-  currentDocFormat = null;
-  currentDocUid = newSessionDocUid();
-  currentDocId = null; // new doc → minted on first save
+  singleDocHost.format = null;
+  singleDocHost.uid = newSessionDocUid();
+  singleDocHost.docId = null; // new doc → minted on first save
   markCurrentDocClean();
   syncSingleDocSpeechRegistration();
   updateWindowTitle();
@@ -7609,7 +8083,7 @@ async function handleCloseDocToHomeInner(): Promise<void> {
   };
   // A co-edited doc gets the session-aware close first (keep resumable vs
   // end/leave), naming the doc.
-  const co = await resolveCoEditedClose(currentDocUid, currentDocFilename ?? '');
+  const co = await resolveCoEditedClose(singleDocHost.uid, singleDocHost.filename ?? '');
   if (co === 'cancel') return;
   if (co === 'keep') {
     // Session kept resumable — its record holds the content, so drop the
@@ -7619,7 +8093,12 @@ async function handleCloseDocToHomeInner(): Promise<void> {
     return;
   }
   // co === 'run-normal': not co-edited, or the session was ended/left.
-  if (!currentDocDirty) {
+  if (await hasSiblingWindowsNow()) {
+    await leaveSiblingWindows();
+    finish();
+    return;
+  }
+  if (!singleDocHost.dirty) {
     finish();
     return;
   }
@@ -7792,14 +8271,14 @@ async function showFlashcardSource(
   if (!electron || !host.canSpawnWindow) {
     // Web: no separate windows — replace the doc here (unless it's
     // already current) and focus.
-    const isCurrent = typeof currentDocHandle === 'string' && currentDocHandle === req.path;
+    const isCurrent = typeof singleDocHost.handle === 'string' && singleDocHost.handle === req.path;
     await openInThisWindow(!isCurrent);
     return;
   }
 
   // 1 — the source IS this window's current doc: don't spawn a duplicate;
   // close the review and focus the already-open doc in place.
-  if (typeof currentDocHandle === 'string' && currentDocHandle === req.path) {
+  if (typeof singleDocHost.handle === 'string' && singleDocHost.handle === req.path) {
     await openInThisWindow(false);
     return;
   }
@@ -7836,7 +8315,7 @@ setShowInContextHandler((req, closeSession) => void showFlashcardSource(req, clo
 // every window (single-doc or multi-pane), unlike the OS-open listener.
 getElectronHost()?.onFocusAnchor(({ descriptor }) => {
   requestAnimationFrame(() =>
-    focusDescriptorInActiveView(descriptor, currentDocFilename || 'document'),
+    focusDescriptorInActiveView(descriptor, singleDocHost.filename || 'document'),
   );
 });
 
@@ -7961,12 +8440,15 @@ let lastWorkspaceEnabledSeen = settings.get('lastWorkspaceEnabled');
  *  funnels through it) and from `setCurrentDocHandle`. */
 function reportSingleDocWorkspace(): void {
   if (multiDocActive) return;
-  const path = typeof currentDocHandle === 'string' ? currentDocHandle : null;
-  const key = `${path ?? ''}|${currentDocFilename ?? ''}|${currentDocFormat ?? ''}`;
+  // An extra window of a document is not part of the workspace to
+  // remember: the window doing the file work reports it, once.
+  if (fileWorkIsElsewhere()) return;
+  const path = typeof singleDocHost.handle === 'string' ? singleDocHost.handle : null;
+  const key = `${path ?? ''}|${singleDocHost.filename ?? ''}|${singleDocHost.format ?? ''}`;
   if (key === lastReportedWorkspaceKey) return;
   lastReportedWorkspaceKey = key;
   reportWindowWorkspace('windows', [
-    { path, filename: currentDocFilename, format: currentDocFormat },
+    { path, filename: singleDocHost.filename, format: singleDocHost.format },
   ]);
 }
 
@@ -8032,7 +8514,7 @@ async function restoreWorkspace(snapshot: WorkspaceSnapshot): Promise<number> {
   let missing = 0;
   let inPlaceAvailable = isPristineStarter;
   for (const doc of wanted) {
-    if (currentDocHandle != null && (await isSameOpenHandle(currentDocHandle, doc.path))) {
+    if (singleDocHost.handle != null && (await isSameOpenHandle(singleDocHost.handle, doc.path))) {
       continue;
     }
     let takenByOther = false;
@@ -8136,7 +8618,7 @@ async function openRecentInPlace(recent: RecentFile): Promise<void> {
     // as free, so without this a recent pointing at the doc behind the
     // home screen would mint a duplicate window.) Hiding home lands the
     // user on the doc they asked for.
-    if (currentDocHandle != null && (await isSameOpenHandle(currentDocHandle, file.handle))) {
+    if (singleDocHost.handle != null && (await isSameOpenHandle(singleDocHost.handle, file.handle))) {
       homeScreen.hide();
       return;
     }
@@ -8193,17 +8675,17 @@ async function createSpeechDocInPlace(): Promise<boolean> {
     : makeNewDocBody();
   void clearCurrentJournal();
   mountView(docNode);
-  currentDocFilename = null;
+  singleDocHost.filename = null;
   setCurrentDocHandle(null);
-  currentDocFormat = null;
-  currentDocUid = newSessionDocUid();
-  currentDocId = null; // new doc → minted on first save
+  singleDocHost.format = null;
+  singleDocHost.uid = newSessionDocUid();
+  singleDocHost.docId = null; // new doc → minted on first save
   markCurrentDocClean();
   syncSingleDocSpeechRegistration();
   markNonPristineStarter();
   updateWindowTitle();
   // Mark this new doc as the speech doc for the session.
-  getSpeechDocResolver().setSpeechByUid(currentDocUid);
+  getSpeechDocResolver().setSpeechByUid(singleDocHost.uid);
   return true;
 }
 
@@ -8231,7 +8713,15 @@ function activeFile(): { filename: string | null; handle: unknown | null; format
     // looking at.
     return { filename: null, handle: null, format: null };
   }
-  return { filename: currentDocFilename, handle: currentDocHandle, format: currentDocFormat };
+  return { filename: singleDocHost.filename, handle: singleDocHost.handle, format: singleDocHost.format };
+}
+
+/** The active document's host — the focused pane's in three-pane, the
+ *  single-doc host otherwise. Null in three-pane with no document
+ *  focused. */
+function activeDocumentHost(): DocumentHost | null {
+  if (multiDocActive) return multiDocGetFocusedHost?.() ?? null;
+  return singleDocHost;
 }
 
 /** Apply a save result back into the active file's record — chip
@@ -8247,14 +8737,21 @@ function commitSaveResult(filename: string, handle: unknown | null, format: 'cmi
  *  pane B pane A's new file, and B's next save overwrote it. In single-doc
  *  mode a uid that no longer matches means the doc was swapped out; the
  *  write already happened, so only the identity update is skipped. */
-function commitSaveResultFor(uid: string, filename: string, handle: unknown | null, format: 'cmir' | 'docx'): void {
+export function commitSaveResultFor(uid: string, filename: string, handle: unknown | null, format: 'cmir' | 'docx'): void {
   if (multiDocActive) {
     if (multiDocSetFileForUid) multiDocSetFileForUid(uid, { filename, handle, format });
     else multiDocSetFocusedFile?.({ filename, handle, format });
-  } else if (uid === currentDocUid) {
-    currentDocFilename = filename;
-    setCurrentDocHandle(handle);
-    currentDocFormat = format;
+  } else if (uid === singleDocHost.uid) {
+    singleDocHost.filename = filename;
+    if (fileWorkIsElsewhere()) {
+      // The path claim belongs to the window doing the file work; it
+      // takes this one when the "saved" note reaches it.
+      singleDocHost.handle = handle;
+      if (view) setViewDocPath(view, typeof handle === 'string' ? handle : null);
+    } else {
+      setCurrentDocHandle(handle);
+    }
+    singleDocHost.format = format;
   } else {
     console.warn('[save] result for a doc no longer mounted; identity not updated');
   }
@@ -8296,7 +8793,12 @@ function pushSingleDocInfo(): void {
   // Only push for the single-doc layout's main view. Multi-pane
   // pushes per-record from its own filename-change hooks.
   if (registeredSingleDocUid === null) return;
-  void electronHost.docInfoUpdate(registeredSingleDocUid, currentDocFilename);
+  // The numbered name while the document has several windows, so Select
+  // Speech Document can tell them apart.
+  void electronHost.docInfoUpdate(
+    registeredSingleDocUid,
+    singleDocHost.filename ? withViewNumber(singleDocHost.filename) : singleDocHost.filename,
+  );
 }
 
 /** Last path pushed to main for the macOS title-bar proxy icon.
@@ -8333,12 +8835,12 @@ function updateWindowTitle(): void {
   if (multiDocActive && multiDocGetAllFilenames) {
     const names = multiDocGetAllFilenames().filter((n): n is string => !!n);
     document.title = names.length > 0
-      ? `${names.join(' · ')} — CardMirror`
-      : 'CardMirror';
+      ? `${names.join(' · ')} — ${BRAND.productName}`
+      : `${BRAND.productName}`;
   } else {
     document.title = focused.filename
-      ? `${focused.filename} — CardMirror`
-      : 'CardMirror';
+      ? `${withViewNumber(focused.filename)} — ${BRAND.productName}`
+      : hasSiblingWindows() ? `${withViewNumber('Untitled')} — ${BRAND.productName}` : BRAND.productName;
   }
   // In-app filename chip. The chip itself is CSS-hidden in
   // multi-pane mode (each per-pane chip shows the pane's own
@@ -8351,7 +8853,7 @@ function updateWindowTitle(): void {
   const chip = document.getElementById('doc-name-chip');
   const chipText = document.getElementById('doc-name-chip-text');
   if (chip && chipText) {
-    chipText.textContent = focused.filename ?? '';
+    chipText.textContent = focused.filename ? withViewNumber(focused.filename) : '';
     chip.setAttribute('title', focused.filename ?? '');
     chip.toggleAttribute('hidden', !focused.filename);
   }
@@ -8433,9 +8935,9 @@ async function serializeForSave(
      *  remove. Omitted → freeze when the export drops numbered content
      *  (analytics / read mode / marked cards), else keep. */
     numbering?: NumberingExportMode;
-    /** The write is the user's own working file (Save in place, a
-     *  conflicted copy of it), not an export made for someone else. */
-    workingCopy?: boolean;
+    /** The save is a Send Doc, Read Doc or Marked Doc: a copy made for
+     *  someone else. Only these carry the unread red (to Word). */
+    presetCopy?: boolean;
   },
   /** Stable doc identity to embed (`.cmir` field / `.docx` docProps).
    *  Omitted for derived/lossy exports, which stay clean (no identity). */
@@ -8458,12 +8960,11 @@ async function serializeForSave(
     includeUndertags: opts.includeUndertags,
     readMode: opts.readMode,
     markedCardsOnly: opts.markedCardsOnly ?? false,
-    // Exports to Word only — never the user's working file, in either
-    // format (see bakesUnreadRedOnSave: baked red is read back as marker
-    // text and deleted with the marker).
+    // Only a Send Doc / Read Doc / Marked Doc saved to Word (see
+    // bakesUnreadRedOnSave).
     markUnreadAfterMarker: bakesUnreadRedOnSave(
       format,
-      opts.workingCopy === true,
+      opts.presetCopy === true,
       settings.get('markUnreadAfterMarker'),
     ),
   });
@@ -8559,7 +9060,7 @@ async function confirmDocxDropsLiveLinks(): Promise<boolean> {
       `This document contains ${what}. Word (.docx) files can't hold live links, ` +
       `so saving to .docx flattens ${them} to plain cards — the content stays, but the ` +
       `link to the source is dropped and won't come back when you reopen the .docx. ` +
-      `Save as CardMirror (.cmir) instead to keep ${them} live.`,
+      `Save as ${BRAND.productName} (.cmir) instead to keep ${them} live.`,
     confirmLabel: 'Save to Word anyway',
     cancelLabel: 'Cancel',
   });
@@ -8571,8 +9072,13 @@ async function confirmDocxDropsLiveLinks(): Promise<boolean> {
  *  2026-07-12: "click Save As → nothing happens"). A crash anywhere in the
  *  flow now surfaces as an explicit dialog and reads as a failed save. */
 export async function runSaveAsFlow(opts?: { defaultFormat?: 'cmir' | 'docx' }): Promise<boolean> {
+  // Save As runs in whichever window asked (its dialog shows there);
+  // the window doing the file work then takes the new path over.
   try {
-    return await runSaveAsFlowInner(opts);
+    await remoteWindow?.whenSettled();
+    const ok = await runSaveAsFlowInner(opts);
+    if (ok) announceSavedToSiblingWindows();
+    return ok;
   } catch (err) {
     console.error('Save As flow crashed:', err);
     void alertDialog(
@@ -8621,79 +9127,102 @@ async function runSaveAsFlowInner(opts?: { defaultFormat?: 'cmir' | 'docx' }): P
     !choice.includeAiThreads &&
     !choice.markedCardsOnly &&
     choice.numbering === 'keep';
-  try {
-    // A full Save As is a distinct logical doc → fork a new docId (the
-    // original file keeps its own). Derived/lossy exports get no docId
-    // (clean copies). Works in both layouts via the focused-doc identity.
-    const forkDocId = isFullSave ? crypto.randomUUID() : undefined;
-    // Before serializing, same as runSaveFlowInner — mid-write edits
-    // must keep the doc dirty. Only consumed on the full-save path.
-    const commitClean = captureActiveDocCleanToken();
-    // Same pre-write watchdog as the in-place save: a hung serialize
-    // here suppressed even the OS file picker (field case 2026-08-29).
-    const bytes = await warnIfSlow(
-      serializeForSave(
-        choice.format,
-        {
-          includeComments: choice.includeComments,
-          includeAnalytics: choice.includeAnalytics,
-          includeUndertags: choice.includeUndertags,
-          readMode: choice.readMode,
-          includeNotes: choice.includeNotes,
-          includeAiThreads: choice.includeAiThreads,
-          markedCardsOnly: choice.markedCardsOnly,
-          numbering: choice.numbering,
-        },
-        forkDocId,
-      ),
-      choice.filename,
+  // A full Save As is a distinct logical doc → fork a new docId (the
+  // original file keeps its own). Derived/lossy exports get no docId
+  // (clean copies). Works in both layouts via the focused-doc identity.
+  const forkDocId = isFullSave ? crypto.randomUUID() : undefined;
+  const serialize = (): Promise<Uint8Array> =>
+    serializeForSave(
+      choice.format,
+      {
+        includeComments: choice.includeComments,
+        includeAnalytics: choice.includeAnalytics,
+        includeUndertags: choice.includeUndertags,
+        readMode: choice.readMode,
+        includeNotes: choice.includeNotes,
+        includeAiThreads: choice.includeAiThreads,
+        markedCardsOnly: choice.markedCardsOnly,
+        numbering: choice.numbering,
+        presetCopy: choice.presetCopy !== null,
+      },
+      forkDocId,
     );
-    const result = await getHost().saveAs(choice.filename, bytes, {
-      filters: saveFiltersForFormat(choice.format),
-      // Open the dialog next to the doc's current path (or, after a
-      // rename/move broke it, the nearest surviving parent folder).
-      ...(typeof file.handle === 'string' && file.handle ? { nearPath: file.handle } : {}),
-    });
-    if (!result) return false;
-    if (isFullSave) {
-      // Did this doc have a real on-disk original? (file.handle is the
-      // PRE-save handle.) A never-saved doc has no original to preserve,
-      // so its annotations MOVE to the new file rather than copy —
-      // otherwise an in-doc flashcard's minted docId would linger as a
-      // phantom "Untitled" group.
-      const hadOnDiskOriginal = file.handle != null;
-      commitSaveResultFor(sessionUid, result.name, result.handle ?? null, choice.format);
-      if (forkDocId) {
-        if (srcDocId && hadOnDiskOriginal) {
-          // Real file → fork: the original keeps its cards; the copy
-          // follows the new file.
-          learnStore.copyDocAnnotations(srcDocId, forkDocId);
-        } else if (srcDocId) {
-          // Never-saved doc whose docId was minted by an in-doc
-          // flashcard: move it, don't copy.
-          learnStore.rekeyDoc(srcDocId, forkDocId);
-        } else {
-          // Never-saved + never-minted: annotations are still under the
-          // session uid.
-          learnStore.rekeyDoc(sessionUid, forkDocId);
-        }
-        setDocIdFor(sessionUid, forkDocId);
-        learnStore.registerDoc({
-          docId: forkDocId,
-          path: typeof result.handle === 'string' ? result.handle : null,
-          name: result.name,
-          format: choice.format,
-        });
-      }
-      // Successful save — mark clean + drop the now-redundant journal,
-      // unless edits landed while the write was in flight.
-      commitClean();
-    } else {
-      // Derived export: still surface the new file in recents so it's
-      // reachable, but don't touch the working doc's identity / state.
+  const filters = saveFiltersForFormat(choice.format);
+  const failed = (err: unknown): false => {
+    console.error('Save failed:', err);
+    const lockedMsg = fileLockedMessage(err);
+    void alertDialog(`Save failed: ${lockedMsg ?? (err instanceof Error ? err.message : err)}`);
+    return false;
+  };
+
+  if (!isFullSave) {
+    // Derived export: a separate file made FROM the document. The
+    // document's identity, dirty state and journal are untouched, so
+    // this is not the document host's business.
+    try {
+      // Same pre-write watchdog as the in-place save: a hung serialize
+      // here suppressed even the OS file picker (field case 2026-08-29).
+      const bytes = await warnIfSlow(serialize(), choice.filename);
+      const result = await getHost().saveAs(choice.filename, bytes, {
+        filters,
+        // Open the dialog next to the doc's current path (or, after a
+        // rename/move broke it, the nearest surviving parent folder).
+        ...(typeof file.handle === 'string' && file.handle ? { nearPath: file.handle } : {}),
+      });
+      if (!result) return false;
+      // Still surface the new file in recents so it's reachable.
       recordRecent({
         handle: typeof result.handle === 'string' ? result.handle : null,
         filename: result.name,
+        format: choice.format,
+      });
+      flashSaveSuccess();
+      markNonPristineStarter();
+      return true;
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  // Full save: the document moves to the new file. The file work is the
+  // document's (DocumentHost.saveAsNewFile); the bookkeeping that
+  // follows it — the flashcard layer's ids — is done here.
+  const docHost = activeDocumentHost();
+  if (!docHost) return false;
+  // Did this doc have a real on-disk original? (file.handle is the
+  // PRE-save handle.) A never-saved doc has no original to preserve,
+  // so its annotations MOVE to the new file rather than copy —
+  // otherwise an in-doc flashcard's minted docId would linger as a
+  // phantom "Untitled" group.
+  const hadOnDiskOriginal = file.handle != null;
+  const outcome = await docHost.saveAsNewFile({
+    suggestedName: choice.filename,
+    format: choice.format,
+    filters,
+    serialize,
+  });
+  if (outcome.kind === 'cancelled') return false;
+  if (outcome.kind === 'failed') return failed(outcome.error);
+  try {
+    if (forkDocId) {
+      if (srcDocId && hadOnDiskOriginal) {
+        // Real file → fork: the original keeps its cards; the copy
+        // follows the new file.
+        learnStore.copyDocAnnotations(srcDocId, forkDocId);
+      } else if (srcDocId) {
+        // Never-saved doc whose docId was minted by an in-doc
+        // flashcard: move it, don't copy.
+        learnStore.rekeyDoc(srcDocId, forkDocId);
+      } else {
+        // Never-saved + never-minted: annotations are still under the
+        // session uid.
+        learnStore.rekeyDoc(sessionUid, forkDocId);
+      }
+      setDocIdFor(sessionUid, forkDocId);
+      learnStore.registerDoc({
+        docId: forkDocId,
+        path: typeof outcome.handle === 'string' ? outcome.handle : null,
+        name: outcome.name,
         format: choice.format,
       });
     }
@@ -8701,10 +9230,7 @@ async function runSaveAsFlowInner(opts?: { defaultFormat?: 'cmir' | 'docx' }): P
     markNonPristineStarter();
     return true;
   } catch (err) {
-    console.error('Save failed:', err);
-    const lockedMsg = fileLockedMessage(err);
-    void alertDialog(`Save failed: ${lockedMsg ?? (err instanceof Error ? err.message : err)}`);
-    return false;
+    return failed(err);
   }
 }
 
@@ -8761,7 +9287,7 @@ async function runSilentExportFlow(spec: SilentExportSpec): Promise<boolean> {
 
   try {
     // Lossy export → no docId embedded (stays a clean copy).
-    const bytes = await serializeForSave(format, spec.exportOptions);
+    const bytes = await serializeForSave(format, { ...spec.exportOptions, presetCopy: true });
 
     const electron = getElectronHost();
     let result: { name: string; handle?: unknown } | null = null;
@@ -8896,6 +9422,7 @@ export async function runSaveMarkedCardsFlow(): Promise<boolean> {
       readMode: false,
       markedCardsOnly: true,
       numbering: settings.get('markedDocNumbering'),
+      presetCopy: true,
     });
 
     const electron = getElectronHost();
@@ -8978,11 +9505,22 @@ function setSaveInProgress(on: boolean): void {
  *  next (the close-time save falls back to the unsaved prompt), which
  *  would otherwise stack on top of it. */
 export async function runSaveFlow(opts?: { awaitFailureAlert?: boolean }): Promise<boolean> {
+  if (fileWorkIsElsewhere()) {
+    // Never saved: there is no file to write in place, so this is a
+    // Save As, and its dialog belongs in THIS window.
+    if (!singleDocHost.handle || !singleDocHost.format) return runSaveAsFlow();
+    delegatedSavePending = true;
+    remoteWindow!.note({ t: 'please-save' });
+    return true;
+  }
   const alerts: Promise<void>[] = [];
   setSaveInProgress(true);
   let ok: boolean;
   try {
+    // Everything typed here must be in the document before it is written.
+    await remoteWindow?.whenSettled();
     ok = await runSaveFlowInner(alerts);
+    if (ok) announceSavedToSiblingWindows();
   } catch (err) {
     console.error('Save flow crashed:', err);
     alerts.push(alertDialog(`Save failed unexpectedly: ${err instanceof Error ? err.message : err}`));
@@ -9009,7 +9547,7 @@ export async function runSaveFlow(opts?: { awaitFailureAlert?: boolean }): Promi
 /** Write `bytes` as a conflicted copy beside `file.handle`, switch the
  *  active document to the copy, announce it. False when the copy could
  *  not be written (then the caller reports a failed save). */
-async function keepBothForActiveFile(
+export async function keepBothForActiveFile(
   file: { handle: string; filename: string | null; format: 'cmir' | 'docx' },
   bytes: Uint8Array,
   /** Session uid of the doc the bytes came from, captured by the caller
@@ -9036,41 +9574,13 @@ async function keepBothForActiveFile(
   }
 }
 
-/** Serialize the active document the way Save does. */
-async function serializeActiveForSave(format: 'cmir' | 'docx', docId: string | null): Promise<Uint8Array> {
-  return serializeForSave(
-    format,
-    { includeComments: true, includeAnalytics: true, includeUndertags: true, readMode: false, workingCopy: true },
-    docId ?? undefined,
-  );
-}
-
-/** Serialize `source` (a multi-pane record's doc + threads) the way Save
- *  writes a working file — the per-record autosave's `.docx` path. */
-export function serializeWorkingCopy(
-  format: 'cmir' | 'docx',
-  source: { doc: PMNode; threads: Thread[] },
-  docId: string | null,
-): Promise<Uint8Array> {
-  return serializeForSave(
-    format,
-    { includeComments: true, includeAnalytics: true, includeUndertags: true, readMode: false, workingCopy: true },
-    docId ?? undefined,
-    source,
-  );
-}
-
 /** Badge action: "Keep mine as a copy" without a prior refused save. */
 async function saveActiveAsConflictedCopy(): Promise<void> {
   const file = activeFile();
-  // Captured before any await: a keep-both copy commits to THIS doc.
-  const saveUid = activeDocIdentity().sessionUid;
   if (typeof file.handle !== 'string' || !file.handle || !file.format) return;
-  const docId = ensureActiveDocId();
-  const commitClean = captureActiveDocCleanToken();
-  const bytes = await serializeActiveForSave(file.format, docId);
-  if (!(await keepBothForActiveFile({ handle: file.handle, filename: file.filename, format: file.format }, bytes, saveUid))) return;
-  commitClean();
+  const docHost = activeDocumentHost();
+  if (!docHost) return;
+  if (!(await docHost.saveAsConflictedCopy({ docId: ensureActiveDocId() }))) return;
   flashSaveSuccess();
   reportAutosaveSuccess();
 }
@@ -9079,19 +9589,20 @@ async function saveActiveAsConflictedCopy(): Promise<void> {
 async function saveActiveForcingDisk(): Promise<void> {
   const file = activeFile();
   if (typeof file.handle !== 'string' || !file.handle || !file.format) return;
-  const docId = ensureActiveDocId();
-  const commitClean = captureActiveDocCleanToken();
-  const bytes = await serializeActiveForSave(file.format, docId);
-  try {
-    await awaitWithSaveWatchdog(getHost().saveExisting(file.handle, bytes, { force: true }), file.filename, {
-      escalate: true,
-    });
-  } catch (err) {
+  const docHost = activeDocumentHost();
+  if (!docHost) return;
+  const outcome = await docHost.saveInPlace({ docId: ensureActiveDocId(), force: true });
+  if (outcome.kind === 'failed') {
+    const err = outcome.error;
     void alertDialog(`Save failed: ${fileLockedMessage(err) ?? (err instanceof Error ? err.message : String(err))}`);
     return;
   }
-  noteSavedInPlace(file.handle);
-  commitClean();
+  // The write hung and the user took the watchdog's Save As offer.
+  if (outcome.kind === 'wants-save-as') {
+    void runSaveAsFlow();
+    return;
+  }
+  if (outcome.kind !== 'saved') return;
   flashSaveSuccess();
   reportAutosaveSuccess();
 }
@@ -9133,6 +9644,25 @@ async function reloadActiveFromDisk(handle: string): Promise<void> {
       docThreads = result.threads;
       docId = result.docId;
     }
+    if (remoteWindow && view) {
+      // The document is shown in several windows: replace its CONTENT
+      // (every window follows) rather than remount this one window,
+      // which would cut it off from the others. One undoable step.
+      const v = view;
+      v.dispatch(v.state.tr.replaceWith(0, v.state.doc.content.size, docNode.content));
+      if (!v.state.doc.eq(docNode)) {
+        showToast('Couldn\'t reload — part of the document is locked right now. Try again in a moment.');
+        return;
+      }
+      v.dispatch(loadThreads(v.state, docThreads ?? []));
+      await remoteWindow?.whenSettled();
+      singleDocHost.setDirty(false);
+      await clearCurrentJournal().catch(() => {});
+      await registerDocPath(file.handle);
+      noteReloaded(file.handle);
+      announceSavedToSiblingWindows();
+      return;
+    }
     mountOpenedSingleDoc({
       docNode,
       docThreads,
@@ -9169,22 +9699,34 @@ function ensureDiskBadge(): void {
       return { handle: typeof f.handle === 'string' ? f.handle : null, name: f.filename };
     },
     isSuppressed: () => readModeStateForActive() || getTimerStateNow().poppedOut,
-    isDirty: activeDocDirty,
+    isDirty: () => (multiDocActive ? (multiDocGetFocusedFile?.()?.dirty ?? false) : singleDocHost.dirty),
     isSessionHost: () => collabCopresenceFor(activeDocIdentity().sessionUid)?.role === 'host',
     reveal: (handle) => void getElectronHost()?.showItemInFolder?.(handle),
-    reloadFromDisk: reloadActiveFromDisk,
-    keepMineAsCopy: () => saveActiveAsConflictedCopy(),
-    overwrite: () => saveActiveForcingDisk(),
+    // In a window that leaves the file work to another window of the
+    // same document, the choice is made here and carried out there.
+    reloadFromDisk: async (handle) => {
+      if (fileWorkIsElsewhere()) return void remoteWindow!.note({ t: 'disk-choice', choice: 'theirs' } satisfies SiblingNote);
+      await reloadActiveFromDisk(handle);
+    },
+    keepMineAsCopy: async () => {
+      if (fileWorkIsElsewhere()) return void remoteWindow!.note({ t: 'disk-choice', choice: 'both' } satisfies SiblingNote);
+      await saveActiveAsConflictedCopy();
+      announceSavedToSiblingWindows();
+    },
+    overwrite: async () => {
+      if (fileWorkIsElsewhere()) return void remoteWindow!.note({ t: 'disk-choice', choice: 'mine' } satisfies SiblingNote);
+      await saveActiveForcingDisk();
+      announceSavedToSiblingWindows();
+    },
     openOriginal: (original) => openFileByPath(original, original.split(/[\\/]/u).pop() ?? original),
   });
   getElectronHost()?.onDiskChanged(({ path }) => noteDiskChanged(path));
+  setDiskInfoListener(sendDiskInfoToSiblingWindows);
   subscribeTimer(() => refreshDiskBadge());
 }
 
 async function runSaveFlowInner(alerts: Promise<void>[]): Promise<boolean> {
   const file = activeFile();
-  // Captured before any await: a keep-both copy commits to THIS doc.
-  const saveUid = activeDocIdentity().sessionUid;
   if (!file.handle || !file.format || !getHost().supportsInPlaceSave) {
     return runSaveAsFlow();
   }
@@ -9220,63 +9762,18 @@ async function runSaveFlowInner(alerts: Promise<void>[]): Promise<boolean> {
   // Saving in place to a .docx flattens live views / linked copies — confirm
   // first. This also covers the close/quit save prompts, which route here.
   if (file.format === 'docx' && !(await confirmDocxDropsLiveLinks())) return false;
-  try {
-    // Ensure a stable docId (minting + rekeying pre-save annotations on
-    // first save), keyed to the focused doc in either layout.
-    const docId = ensureActiveDocId();
-    // Capture the clean token BEFORE serializing: edits that land from
-    // here on are not in the written bytes and must keep the doc dirty.
-    const commitClean = captureActiveDocCleanToken();
-    // warnIfSlow: a pre-write hang (serialize) is invisible to the
-    // write watchdog below — surface it instead of ambering silently.
-    const bytes = await warnIfSlow(
-      serializeForSave(
-        file.format,
-        {
-          // Silent saves preserve everything by default — the
-          // user-facing toggles only fire from the Save-As dialog.
-          includeComments: true,
-          includeAnalytics: true,
-          includeUndertags: true,
-          readMode: false,
-          workingCopy: true,
-        },
-        docId,
-      ),
-      file.filename,
-    );
-    // Version-history snapshot BEFORE the disk write is awaited: a save
-    // whose destination folder hangs (cloud-sync placeholder) still
-    // leaves a recoverable version in app data. Fire-and-forget.
-    maybeSnapshotVersion(docId, bytes, 'manual');
-    try {
-      // Watchdog: a write that HANGS (cloud-sync placeholder hydration
-      // stalling — the silent-save field case) warns at 10s and offers
-      // Save As at 30s; real errors propagate to the handling below.
-      if (
-        (await awaitWithSaveWatchdog(getHost().saveExisting(file.handle, bytes), file.filename, {
-          escalate: true,
-        })) === 'saveAs'
-      ) {
-        return runSaveAsFlow();
-      }
-      noteSavedInPlace(typeof file.handle === 'string' ? file.handle : '');
-    } catch (err) {
-      // The file changed on disk since this window's baseline — another
-      // program, device, or sync service (Dropbox syncing down another
-      // machine's edit is the field case) wrote the path while this doc
-      // was open — or this window holds no baseline for it. Blindly
-      // writing would destroy that version WITHOUT even producing a
-      // Dropbox conflicted copy, so keep both: the in-memory document
-      // becomes a conflicted copy beside the original and this window
-      // switches to the copy. No dialog; the chip + badge say so.
-      if (!isFileChangedOnDiskError(err) || typeof file.handle !== 'string') throw err;
-      if (!(await keepBothForActiveFile({ handle: file.handle, filename: file.filename, format: file.format }, bytes, saveUid, alerts))) {
-        return false;
-      }
-    }
-    // Written to its file — no longer a stale-recovery-overwrite candidate.
-    clearRecoveredDraftMark(activeUid);
+  // The file work is the document's (DocumentHost.saveInPlace); what to
+  // show and where to go next is decided here.
+  const docHost = activeDocumentHost();
+  if (!docHost) return false;
+  // Ensure a stable docId (minting + rekeying pre-save annotations on
+  // first save), keyed to the focused doc in either layout.
+  const docId = ensureActiveDocId();
+  const outcome = await docHost.saveInPlace({ docId });
+  if (outcome.kind === 'wants-save-as') return runSaveAsFlow();
+  // Changed on disk and the conflicted copy failed too — already announced.
+  if (outcome.kind === 'copy-failed') return false;
+  if (outcome.kind === 'saved') {
     if (docId) {
       // The active file may now be the conflicted copy — register that.
       const saved = activeFile();
@@ -9289,13 +9786,11 @@ async function runSaveFlowInner(alerts: Promise<void>[]): Promise<boolean> {
     }
     flashSaveSuccess();
     markNonPristineStarter();
-    // Marks clean + drops the journal ONLY if no edits landed while
-    // the serialize/write was in flight — later keystrokes are not in
-    // the written bytes, so they must keep the doc dirty.
-    commitClean();
     reportAutosaveSuccess();
     return true;
-  } catch (err) {
+  }
+  {
+    const err = outcome.error;
     console.error('Save failed:', err);
     // The file's LOCATION refused the write (web host, after its own
     // refresh-and-retry): Chromium can deterministically reject swap-file
@@ -9401,7 +9896,8 @@ function flashSavedGlyph(el: HTMLElement): void {
  *  on). Both manual saves and autosaves call this. Reads via
  *  `autosaveStateForActive` so multi-pane's per-DocRecord flag is
  *  consulted in addition to the single-doc transient setting. */
-function flashSaveSuccess(): void {
+export function flashSaveSuccess(): void {
+  if (quietSaveFlash) return;
   flashSavedGlyph(exportBtn);
   if (autosaveBtn && autosaveStateForActive()) {
     flashSavedGlyph(autosaveBtn);
@@ -9422,55 +9918,17 @@ function flashSaveSuccess(): void {
 // on successful save / explicit close. Drives the recovery modal
 // on startup.
 
-/** Debounces are pure trailing: every edit (a co-editing partner's too)
- *  pushed the write back, so a busy stretch could go minutes with no
- *  autosave or crash journal. Past this much pending time the next edit
- *  fires the write immediately instead of re-arming the delay. */
-const PENDING_WRITE_MAX_WAIT_MS = 30_000;
-let autosavePendingSince: number | null = null;
-let journalPendingSince: number | null = null;
-const JOURNAL_DELAY_MS = 3000;
-let autosaveTimer: number | null = null;
-let journalTimer: number | null = null;
-// Write chains: with the gzip step async, two debounce rounds could
-// otherwise overlap in flight and land out of order (older bytes
-// clobbering newer). Each round snapshots + writes strictly after the
-// previous one settles; the run functions never reject.
-let journalWriteChain: Promise<void> = Promise.resolve();
-let autosaveChain: Promise<void> = Promise.resolve();
-
 /** Called from every view's `dispatchTransaction` when `tx.docChanged`
  *  is true. Re-arms both the autosave debounce (when the setting is
  *  on) and the journal debounce (always, when supported). Cheap to
  *  fire unconditionally — each branch no-ops when its trigger
  *  condition isn't met. */
 export function notifyEditForAutosave(): void {
+  // Another window of this document does its file work.
+  if (fileWorkIsElsewhere()) return;
   scheduleJournalWrite();
   if (!settings.get('autosaveEnabled')) return;
-  if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
-  const now = Date.now();
-  if (autosavePendingSince === null) autosavePendingSince = now;
-  const maxWait = autosaveMaxWaitFor(activeFile().format);
-  const overdue = maxWait !== null && now - autosavePendingSince >= maxWait;
-  autosaveTimer = window.setTimeout(() => {
-    autosaveTimer = null;
-    queueAutosaveAttempt();
-  }, overdue ? 0 : autosaveDelayFor(activeFile().format));
-}
-
-function queueAutosaveAttempt(): void {
-  autosavePendingSince = null;
-  // .catch keeps the chain FULFILLED: runAutosaveAttempt handles its own
-  // write errors, but a throw from its guard lines (before its try) used
-  // to reject the chain — after which every later .then silently skipped
-  // and autosave was dead for the session while its button stayed lit.
-  autosaveChain = autosaveChain
-    .then(() => runAutosaveAttempt())
-    .catch((err) =>
-      reportAutosaveFailure(currentDocFilename ?? 'Untitled', err, {
-        promptConflict: () => void runSaveFlow(),
-      }),
-    );
+  singleDocHost.autosave.schedule();
 }
 
 /** Set the single-doc autosave toggle and remember it for the file. */
@@ -9488,7 +9946,7 @@ function setSingleDocAutosave(on: boolean): void {
  *  its live links, which turns autosave off / back on for it. Repaint the
  *  button; on the first link, explain why in a modal. */
 function noteLiveLinksForSingleDocAutosave(prev: PMNode, next: PMNode, tx: Transaction): void {
-  if (!settings.get('autosaveEnabled') || currentDocFormat !== 'docx') return;
+  if (!settings.get('autosaveEnabled') || singleDocHost.format !== 'docx') return;
   if (hasLiveLinks(prev) === hasLiveLinks(next)) return;
   refreshAutosaveBtn();
   // A co-editor's link arriving over sync isn't this user's action.
@@ -9566,11 +10024,8 @@ function saveSingleDocOnCloseIfAutosaving(): Promise<boolean> {
   return saveOnCloseIfAutosaving({
     autosaveOn: settings.get('autosaveEnabled'),
     settle: async () => {
-      if (autosaveTimer !== null) {
-        window.clearTimeout(autosaveTimer);
-        autosaveTimer = null;
-      }
-      await autosaveChain;
+      singleDocHost.autosave.cancel();
+      await singleDocHost.autosave.settled();
     },
   });
 }
@@ -9579,10 +10034,7 @@ function saveSingleDocOnCloseIfAutosaving(): Promise<boolean> {
  *  debounce — the user left the window, so they've stopped editing.
  *  Mostly matters for `.docx`, whose idle window is long. */
 function flushPendingAutosave(): void {
-  if (autosaveTimer === null) return;
-  window.clearTimeout(autosaveTimer);
-  autosaveTimer = null;
-  queueAutosaveAttempt();
+  singleDocHost.autosave.flush();
 }
 window.addEventListener('blur', flushPendingAutosave);
 document.addEventListener('visibilitychange', () => {
@@ -9596,159 +10048,20 @@ document.addEventListener('visibilitychange', () => {
 function scheduleJournalWrite(): void {
   if (!getHost().journalsSupported) return;
   if (multiDocActive) return;
-  if (journalTimer !== null) window.clearTimeout(journalTimer);
-  const now = Date.now();
-  if (journalPendingSince === null) journalPendingSince = now;
-  const overdue = now - journalPendingSince >= PENDING_WRITE_MAX_WAIT_MS;
-  journalTimer = window.setTimeout(() => {
-    journalTimer = null;
-    journalPendingSince = null;
-    // .catch keeps the chain alive — a guard-line throw must not end
-    // crash-recovery journaling for the whole session.
-    journalWriteChain = journalWriteChain
-      .then(() => runJournalWrite())
-      .then(() => undefined)
-      .catch((err) => console.warn('Journal write crashed:', err));
-  }, overdue ? 0 : JOURNAL_DELAY_MS);
+  singleDocHost.journal.schedule();
 }
 
 /** Returns false when the write FAILED (logged); true when it landed or
- *  there was nothing to do. The debounced caller ignores the result; the
- *  mode-switch flow must not — a doc whose journal failed would silently
- *  not reopen (or reopen stale) after the reload. */
-async function runJournalWrite(): Promise<boolean> {
-  if (!view) return true;
-  const host = getHost();
-  if (!host.journalsSupported) return true;
-  // Identity and content captured TOGETHER, before the await: a doc switch
-  // landing inside the serialize would otherwise journal doc A's content
-  // under doc B's uid / filename / handle, and an in-place recovery save
-  // would write A into B's file (audit 8).
-  const uid = currentDocUid;
-  const filename = currentDocFilename;
-  const handle = currentDocHandle;
-  const format = currentDocFormat;
-  const docId = currentDocId;
-  try {
-    const plugins = collectPluginFileData({ docUid: uid, docId, title: filename || 'Untitled' });
-    const bytes = await serializeNativeAsync(view.state.doc, {
-      threads: Array.from(getCommentsState(view.state).threads.values()),
-      ...(docId ? { docId } : {}),
-      ...(plugins ? { plugins } : {}),
-    });
-    // The doc was swapped out while we serialized: these bytes belong to a
-    // session that is over, and its journal was cleared by the switch.
-    if (uid !== currentDocUid) return true;
-    // A recovered-but-not-yet-saved draft carries its ORIGINAL journal
-    // savedAt forward, so the stale-overwrite guard survives relaunches and
-    // mode switches even though this write stamps savedAt = now.
-    const recoveredFrom = recoveredDraftJournalSavedAt(uid);
-    await host.writeJournal({
-      uid,
-      filename: filename ?? 'Untitled',
-      // Keep the handle as-is: Electron path string OR the browser's
-      // FileSystemFileHandle (both survive the journal round-trip).
-      handle,
-      format,
-      savedAt: new Date().toISOString(),
-      ...(recoveredFrom ? { recoveredFromSavedAt: recoveredFrom } : {}),
-      bytes,
-    });
-    return true;
-  } catch (err) {
-    console.warn('Journal write failed:', err);
-    return false;
-  }
+ *  there was nothing to do (see DocumentHost.writeJournalNow). */
+function runJournalWrite(): Promise<boolean> {
+  return singleDocHost.writeJournalNow();
 }
 
 /** Clear the journal for the current single-doc session — called
  *  after a successful save and on New / Open (which replace the
  *  doc). Best-effort; logs failures silently. */
-async function clearCurrentJournal(): Promise<void> {
-  const host = getHost();
-  if (!host.journalsSupported) return;
-  try {
-    await host.deleteJournal(currentDocUid);
-  } catch (err) {
-    console.warn('Journal delete failed:', err);
-  }
-}
-
-/** Layout-aware clean token for the active doc — capture it RIGHT
- *  BEFORE serializing a save; call the returned fn after the write
- *  lands to mark the doc clean + drop its crash-recovery journal,
- *  which it only does when no edits arrived while the save was in
- *  flight (see save-clean-token.ts). Multi-pane: the focused
- *  DocRecord via the shell hook; single-doc: the module globals. */
-function captureActiveDocCleanToken(): () => boolean {
-  if (multiDocActive && multiDocCaptureFocusedCleanToken) {
-    const token = multiDocCaptureFocusedCleanToken();
-    if (token) return token;
-  }
-  return captureCleanToken({
-    editGen: () => currentDocEditGen,
-    markClean: () => {
-      // Direct flag clear — markCurrentDocClean() would bump the
-      // generation and wrongly invalidate other in-flight tokens.
-      currentDocDirty = false;
-    },
-    clearJournal: () => {
-      void clearCurrentJournal();
-    },
-  });
-}
-
-async function runAutosaveAttempt(): Promise<void> {
-  if (!settings.get('autosaveEnabled')) return;
-  // Nothing unsaved: the debounce can outlive the doc that armed it — Save,
-  // back to Home, open another file inside the window — and must not rewrite
-  // a file nobody edited (for a `.docx`, a full re-export through our writer).
-  if (!activeDocDirty()) return;
-  const file = activeFile();
-  // Captured before any await: a keep-both copy commits to THIS doc.
-  const saveUid = activeDocIdentity().sessionUid;
-  const format = file.format;
-  // No file yet, or a `.docx` whose live links a write would flatten
-  // (the user was told so in a modal; manual Save still asks).
-  if (!format || autosaveEffect({ format, handle: file.handle, doc: view?.state.doc }) !== 'effective') return;
-  if (!file.handle) return;
-  if (!getHost().supportsInPlaceSave) return;
-  // A recovered draft may only be written by a MANUAL save until its first
-  // one lands — the stale-overwrite confirmation lives on the manual path,
-  // and an autosave here would silently do the exact overwrite it guards
-  // against.
-  if (autosaveBlockedForRecoveredDraft(activeDocIdentity().sessionUid)) return;
-  try {
-    // Capture before serializing — keystrokes during the write are not
-    // in the saved bytes and must keep the doc dirty + journaled.
-    const commitClean = captureActiveDocCleanToken();
-    // Same bytes as a manual Save. Preserve the doc's identity (a saved
-    // file already has one; without it the autosave write would strip it).
-    const bytes = await serializeActiveForSave(format, activeSavedDocId() ?? null);
-    // Same pre-write snapshot as the manual save path (see there).
-    maybeSnapshotVersion(activeSavedDocId(), bytes, 'auto');
-    // Watchdog without the dialog — never a modal mid-typing; the
-    // 10s warning chip still converts a hung autosave into feedback.
-    try {
-      await awaitWithSaveWatchdog(getHost().saveExisting(file.handle, bytes), file.filename, {
-        escalate: false,
-      });
-      noteSavedInPlace(typeof file.handle === 'string' ? file.handle : '');
-    } catch (err) {
-      // Changed on disk under us: keep both, same as a manual save — the
-      // write is non-destructive now, and a paused autosave would leave
-      // edits unsaved for as long as the user failed to notice.
-      if (!isFileChangedOnDiskError(err) || typeof file.handle !== 'string') throw err;
-      if (!(await keepBothForActiveFile({ handle: file.handle, filename: file.filename, format }, bytes, saveUid))) {
-        throw err;
-      }
-    }
-    flashSaveSuccess();
-    commitClean();
-    reportAutosaveSuccess();
-  } catch (err) {
-    reportAutosaveFailure(file.filename ?? 'Untitled', err);
-  }
+function clearCurrentJournal(): Promise<void> {
+  return singleDocHost.clearJournal();
 }
 
 // ─── Autosave button wiring ────────────────────────────────────────
@@ -9850,9 +10163,35 @@ function refreshAutosaveBtn(): void {
   registerRibbonTooltip({ el: autosaveBtn, label });
 }
 
+/** Flip autosave for the active document — the ribbon button and the
+ *  Toggle Autosave command both land here. */
+function toggleAutosaveForActive(): void {
+  if (multiDocActive && multiDocToggleAutosave) {
+    multiDocToggleAutosave();
+    return;
+  }
+  const next = !settings.get('autosaveEnabled');
+  if (next && activeFile().format === 'docx' && view && hasLiveLinks(view.state.doc)) {
+    // Turning autosave on where it can't work: say why (a modal, not just
+    // the button state), and offer the way out.
+    void explainAutosaveBlockedOnToggle(liveLinkCounts(view.state.doc)).then(async (choice) => {
+      if (choice === 'saveAsCmir' && (await runSaveAsFlow({ defaultFormat: 'cmir' })) && activeFile().format === 'cmir') {
+        setSingleDocAutosave(true);
+      }
+    });
+    return;
+  }
+  setSingleDocAutosave(next);
+}
+
 if (autosaveBtn) {
   autosaveBtn.addEventListener('mousedown', (e) => e.preventDefault());
-  autosaveBtn.addEventListener('click', () => ribbonContext.toggleAutosave());
+  autosaveBtn.addEventListener('click', () => {
+    // Same path as the Toggle Autosave command. The button used to flip
+    // the setting on its own, without recording the per-file choice, so
+    // autosave turned on here was forgotten on reopen and layout switch.
+    toggleAutosaveForActive();
+  });
   // Initial state + live updates as the setting / focused doc changes.
   refreshAutosaveBtn();
   settings.subscribe(() => refreshAutosaveBtn());
@@ -9882,6 +10221,7 @@ const NATIVE_MENU_COMMANDS: RibbonCommandId[] = [
   'save',
   'saveAs',
   'toggleAutosave',
+  'newWindow',
   'closeDocOrWindow',
   // Speech
   'newSpeechDocument',
@@ -10058,7 +10398,7 @@ async function handleUserCloseRequest(): Promise<void> {
 async function handleUserCloseRequestInner(
   electronHost: NonNullable<ReturnType<typeof getElectronHost>>,
 ): Promise<void> {
-  // Multi-pane: `currentDocDirty` only tracks the single-doc view, so the quit
+  // Multi-pane: `singleDocHost.dirty` only tracks the single-doc view, so the quit
   // must ask the SHELL to prompt for every unsaved pane before closing —
   // otherwise closing the window silently discards their work. (Sessions persist
   // automatically on quit, so no per-doc session dialog.) A cancel / failed save
@@ -10084,7 +10424,7 @@ async function handleUserCloseRequestInner(
   // Single-doc: a co-edited doc gets the session-aware close (keep resumable vs
   // end/leave), naming the doc.
   {
-    const co = await resolveCoEditedClose(currentDocUid, currentDocFilename ?? '');
+    const co = await resolveCoEditedClose(singleDocHost.uid, singleDocHost.filename ?? '');
     if (co === 'cancel') {
       // Backed out of the session-aware close — clear any pending app-quit
       // intent so a later ordinary window close doesn't terminate the app on
@@ -10099,7 +10439,14 @@ async function handleUserCloseRequestInner(
     }
     // 'run-normal' → fall through to the dirty/save flow below.
   }
-  if (!currentDocDirty) {
+  // Not the document's last window: closing it closes a VIEW. Nothing
+  // is lost, so nothing is asked.
+  if (await hasSiblingWindowsNow()) {
+    await leaveSiblingWindows();
+    await electronHost.closeSelf();
+    return;
+  }
+  if (!singleDocHost.dirty) {
     await electronHost.closeSelf();
     return;
   }
@@ -10486,12 +10833,47 @@ installExternalInsertHost({
   // registry resolves a uid to its live view in this window, three-
   // pane aware, focused or not.
   resolveViewForUid: (uid) => getSpeechDocResolver().viewForUid(uid),
+  // The doc a heading-role insert is minting provenance tokens against.
+  // Focused path mints the docId if the doc has never been saved (same
+  // step `/extract` takes on its first emit) — the caller's token has to
+  // survive the save. A targeted pane's id is read, not minted: stamping
+  // an id onto a doc the user isn't looking at belongs to that pane's own
+  // first save, so an unsaved one simply reports no identity and the
+  // insert answers without `sources`.
+  getDocIdentity: (uid) => {
+    if (uid) {
+      const docId = resolveDocPersistentId(uid);
+      return docId ? { docId, docTitle: resolveDocFilename(uid) || 'Untitled' } : null;
+    }
+    return { docId: ensureActiveDocId(), docTitle: activeFile().filename || 'Untitled' };
+  },
 });
 // Inbound /jump handler — core-owned surface (spec 6): the fast-paste
 // bridge advertises schema 2 unconditionally, so a window must always
 // answer `external:jump`, regardless of the `pluginsEnabled` switch.
 // No-ops when the preload bridge is absent (web / old shells).
 installPluginJumpHost({
+  // Passed by REFERENCE, not wrapped: the jump host asks to raise a
+  // background pane, and a wrapper is one edit away from un-raising it
+  // silently. `findViewForDocId: (docId) => findViewForDocId(docId)`
+  // typechecks here - a one-parameter arrow is assignable - so dropping
+  // `opts` compiles clean, lints clean, and lands the caret in a detached
+  // editor with nothing on screen. A reference can neither drop nor invent
+  // an argument. Do not tidy this back into an arrow. The two quiet
+  // hosts below keep their argument-dropping wrappers deliberately.
+  findViewForDocId,
+});
+// Inbound /replace handler - the same per-window token resolution the
+// jump host does, but silent: it mutates the addressed range and never
+// focuses, raises or scrolls anything (a flowing app calls it on every
+// settled keystroke). No-ops when the preload bridge is absent.
+installExternalReplaceHost({
+  findViewForDocId: (docId) => findViewForDocId(docId),
+});
+// Inbound /insert-after handler - same silent, per-window token
+// resolution as the replace host, but it adds a line rather than
+// rewriting one, and answers with a token for the line it created.
+installExternalInsertAfterHost({
   findViewForDocId: (docId) => findViewForDocId(docId),
 });
 // External-app consent: mirror the toggle + per-app decisions to main
@@ -10525,6 +10907,14 @@ async function initPlugins(): Promise<void> {
     // the async plugin load), and an uninstalled plugin's button vanishes.
     renderCustomRibbonButtons();
   };
+  // `events.onDocOpen` / `onDocClose`: the doc registry is this window's
+  // one list of open docs (both shells register every view there), so
+  // diff it on each change. Seeded now, so docs open at boot count.
+  {
+    const docs = getSpeechDocResolver();
+    syncPluginOpenDocs(docs.localUids());
+    docs.subscribe(() => syncPluginOpenDocs(docs.localUids()));
+  }
   installPluginRegistry((pluginId, grant) =>
     createPluginApi(pluginId, {
       appVersion,
@@ -10533,7 +10923,11 @@ async function initPlugins(): Promise<void> {
       isGranted: pluginHasPermission,
       requestPermission: requestPluginPermission,
       getView: () => getActiveView(),
-      findViewForDocId: (docId) => findViewForDocId(docId),
+      // Passed by reference for the same reason as the jump host above: the
+      // only consumer is `jumpToSource`, which raises a background pane, and
+      // a wrapper that dropped `opts` would un-raise it with no error
+      // anywhere.
+      findViewForDocId,
       getDocIdentity: () => {
         const a = activeDocIdentity();
         return { docId: a.docId, docTitle: activeFile().filename || 'Untitled' };
@@ -10545,6 +10939,9 @@ async function initPlugins(): Promise<void> {
         return { docId: resolveDocPersistentId(uid), docTitle: resolveDocFilename(uid) || 'Untitled' };
       },
       collab: pluginCollabBridge,
+      createDoc: (title, doc) => createPluginDoc(title, doc),
+      // Single-doc has one visible doc, so only the workspace can raise.
+      raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {
         try {
           // Same three-step path the Learn flows use: mint the id, register
@@ -10571,20 +10968,22 @@ async function initPlugins(): Promise<void> {
       // supported permissions: ask once; the answer holds for this session.
       onPermissionRequest: (pluginId, name, known, unknown) => {
         const reasons = pluginPermissionReasons(pluginId);
-        void permissionConsentDialog({ mode: 'dev', name, known, unknown, reasons }).then((chosen) => {
+        const networkHosts = pluginDeclaredNetworkHosts(pluginId);
+        void permissionConsentDialog({ mode: 'dev', name, known, unknown, reasons, networkHosts }).then((chosen) => {
           const granted = (chosen ?? []).filter((x) => known.includes(x));
           regrantPlugin(pluginId, granted);
-          if (granted.length > 0) showToast(`${name} can use the permissions you allowed until CardMirror restarts.`);
+          if (granted.length > 0) showToast(`${name} can use the permissions you allowed until ${BRAND.productName} restarts.`);
         });
       },
       // api.permissions.request: ask now, for one permission.
-      onPermissionPrompt: ({ name, permission, reason }) => permissionRequestDialog({ name, permission, reason }),
+      onPermissionPrompt: ({ name, permission, reason, networkHosts }) =>
+        permissionRequestDialog({ name, permission, reason, ...(networkHosts ? { networkHosts } : {}) }),
       // A grant from a prompt: installed plugins store it in main's
       // manifest (as the shield does); a bundle loaded from file keeps it
       // for this session only.
-      persistConsent: async (pluginId, consented) => {
+      persistConsent: async (pluginId, consented, networkHosts) => {
         if (!installed?.some((p) => p.id === pluginId)) return consented;
-        const r = (await host.pluginSetPermissions(pluginId, consented)) as
+        const r = (await host.pluginSetPermissions(pluginId, consented, networkHosts)) as
           | { ok: true; granted: string[] }
           | { ok: false; error: string }
           | undefined;
@@ -10630,6 +11029,8 @@ async function initPlugins(): Promise<void> {
         permissions?: string[];
         grantedPermissions?: string[];
         permissionReasons?: Record<string, string>;
+        networkHosts?: string[];
+        grantedNetworkHosts?: string[];
       }[]
     | undefined;
   try {
@@ -10648,8 +11049,8 @@ async function initPlugins(): Promise<void> {
   // later from Settings registers with its grant, and an installed plugin
   // is never mistaken for an unconsented dev load.
   for (const p of installed) {
-    setPluginConsent(p.id, p.grantedPermissions ?? []);
-    setPluginManifestPermissions(p.id, p.permissions ?? [], p.permissionReasons);
+    setPluginConsent(p.id, p.grantedPermissions ?? [], p.grantedNetworkHosts ?? []);
+    setPluginManifestPermissions(p.id, p.permissions ?? [], p.permissionReasons, p.networkHosts);
   }
   for (const p of installed) {
     if (!isPluginEnabled(p.id)) continue;
@@ -10671,6 +11072,9 @@ async function initPlugins(): Promise<void> {
   // registered last, so its consent prompt never interleaves with boot.
   if (settings.get('pluginPermissionDemo')) syncPermissionDemo(true);
   markPluginsBooted();
+  // Background updates for installed plugins (per-plugin Auto-update
+  // switch, about once a day; new permissions still ask first).
+  schedulePluginAutoUpdates();
 }
 void initPlugins();
 // Console gate for community (non-allowlisted) plugin installs. Installs
@@ -10865,6 +11269,28 @@ if (getHost().kind === 'browser') {
   );
 }
 
+/** CardMirror → CardReflex (or any profile's `renamedFrom`): tell
+ *  people who used the old name, once, that nothing else changed. A
+ *  dialog, not a toast: the app's name changing under someone must not
+ *  be missable. Both boot paths await it BEFORE startup recovery (and
+ *  three-pane's slot picker), so nothing else opens over it: recovery
+ *  awaits its own sidebar being closed, and the later first-window
+ *  block never runs in three-pane mode. `migrateBrandRename` keeps it
+ *  to once per install, so a mode-switch reload cannot repeat it. */
+async function showBrandRenameNotice(): Promise<void> {
+  const from = BRAND.renamedFrom;
+  let show = false;
+  migrateBrandRename(from, BRAND.productName, () => {
+    show = true;
+  });
+  if (!show || !from) return;
+  await alertDialog(
+    `Only the name has changed. Your documents, settings, quick cards and shortcuts ` +
+      `are all where you left them, and ${BRAND.productName} opens the same files ${from} did.`,
+    { title: `${from} is now ${BRAND.productName}` },
+  );
+}
+
 if (BOOT_MULTI_DOC_WORKSPACE) {
   void (async () => {
     // Singleton: only one three-pane window. Run the check alongside the shell
@@ -10926,6 +11352,9 @@ if (BOOT_MULTI_DOC_WORKSPACE) {
     // boundary (the windows it closed already forgot their entries, so
     // a roll-over here would wipe the standing offer).
     if (sessionStorage.getItem(MODE_SWITCH_MARKER_KEY) === null) rolloverLastWorkspace();
+    // The three-pane window is a singleton, so it is always the first
+    // window; this path has no first-window block of its own.
+    await showBrandRenameNotice();
     // If this window was spawned for an OS open (cold launch), route
     // its initial doc through the slot picker instead of booting
     // blank. Skip recovery when we did — a spawned-for-a-file window
@@ -11044,6 +11473,8 @@ async function initSingleDocBoot(): Promise<void> {
     // window is represented again straight away.
     lastReportedWorkspaceKey = '';
     reportSingleDocWorkspace();
+    // Before recovery: its sidebar holds the boot until it is closed.
+    await showBrandRenameNotice();
   }
   if (isFirst || modeSwitchPending) {
     // Launched with no file → show the home screen over the
@@ -11063,10 +11494,11 @@ async function initSingleDocBoot(): Promise<void> {
     // install's stored `false` default exactly once, with a one-time
     // notice pointing at the toggle. Runs before the launch check so
     // the flipped setting takes effect this very boot.
-    if (electron) {
+    // Store installs get updates from the Store: no updater, no notice.
+    if (electron && !electron.isStoreBuild()) {
       migrateAutoUpdateOptOut(() => {
         showToast(
-          'CardMirror now checks for updates automatically. You can turn this off — or pause it for a tournament — in Settings → General → About this install.',
+          `${BRAND.productName} now checks for updates automatically. You can turn this off — or pause it for a tournament — in Settings → General → About this install.`,
         );
       });
     }
@@ -11148,6 +11580,10 @@ async function mountFromSpawnPayload(
   payload: Awaited<ReturnType<ReturnType<typeof getHost>['getInitialDoc']>>,
 ): Promise<void> {
   if (!payload) return;
+  if (payload.linkDoc) {
+    await mountLinkedWindow(payload);
+    return;
+  }
   // Genuinely-empty file (stat size 0 — main's OS-open path flags it):
   // mount as a blank document instead of erroring in parseNative. Same
   // substitution as resolveOpenedFile, which this path bypasses.
@@ -11191,11 +11627,15 @@ async function mountFromSpawnPayload(
       docId = result.docId;
     }
     mountView(docNode, docThreads);
-    currentDocFilename = payload.filename;
+    singleDocHost.filename = payload.filename;
     rememberJournaledBase(payload.handle, (payload as { diskBase?: DiskBase }).diskBase);
     setCurrentDocHandle(payload.handle);
-    currentDocFormat = format;
-    currentDocUid = payload.uid ?? newSessionDocUid();
+    singleDocHost.format = format;
+    // Restore this file's remembered autosave toggle, as an ordinary open
+    // does: a document arriving from another window or layout used to
+    // come up with autosave off whatever the user had chosen for it.
+    settings.set('autosaveEnabled', isAutosaveOnForPath(payload.handle));
+    singleDocHost.uid = payload.uid ?? newSessionDocUid();
     // A mode-switch respawn of a recovered, not-yet-saved draft re-marks it
     // here so the stale-overwrite guard + autosave hold-off survive the move
     // into this window.
@@ -11219,7 +11659,7 @@ async function mountFromSpawnPayload(
       // broadcast `speech:changed` to every window, including the
       // originator, so the per-window banner + ribbon button
       // reflect the new state.
-      getSpeechDocResolver().setSpeechByUid(currentDocUid);
+      getSpeechDocResolver().setSpeechByUid(singleDocHost.uid);
       // Position the cursor inside the empty paragraph below the
       // Pocket header (when the speech doc was created WITH a
       // header) so the user can start typing / receiving sends
@@ -11274,6 +11714,9 @@ async function mountFromSpawnPayload(
 // reload the page, and let the startup-recovery flow silently
 // reopen them in the new layout. On cancel: revert the setting.
 let modeSwitchInFlight = false;
+/** Set for a switch started in a window whose document is journaled by
+ *  another window of the same document (see handleModeSwitchInner). */
+let modeSwitchDocJournaledElsewhere = false;
 settings.subscribe((s, meta) => {
   if (modeSwitchInFlight) return;
   // The mobile shell forces single-doc rendering without writing the
@@ -11307,6 +11750,7 @@ async function handleModeSwitch(newValue: boolean): Promise<void> {
     );
     settings.set('multiDocWorkspace', BOOT_MULTI_DOC_WORKSPACE);
     modeSwitchInFlight = false;
+    modeSwitchDocJournaledElsewhere = false;
   }
 }
 
@@ -11316,8 +11760,8 @@ async function handleModeSwitchInner(newValue: boolean): Promise<void> {
   let message: string;
   if (newValue) {
     message = electron
-      ? 'Any other open CardMirror windows will close, and every open document will reopen as a pane in this window.'
-      : 'Every open document will move into a pane in this window. Your other CardMirror windows will ask you to close them.';
+      ? `Any other open ${BRAND.productName} windows will close, and every open document will reopen as a pane in this window.`
+      : `Every open document will move into a pane in this window. Your other ${BRAND.productName} windows will ask you to close them.`;
   } else {
     message = electron
       ? 'The editor will reload and your open documents will each reopen in their own window.'
@@ -11349,6 +11793,7 @@ async function handleModeSwitchInner(newValue: boolean): Promise<void> {
     // subscriber from re-running and looping.
     settings.set('multiDocWorkspace', BOOT_MULTI_DOC_WORKSPACE);
     modeSwitchInFlight = false;
+    modeSwitchDocJournaledElsewhere = false;
     return;
   }
   try {
@@ -11358,6 +11803,12 @@ async function handleModeSwitchInner(newValue: boolean): Promise<void> {
     // restores the docs in the new layout.
     const electronHost = getElectronHost();
     let remoteDocs: ModeSwitchDoc[] = [];
+    // A document open in several windows (New Window) is ONE document:
+    // only the window doing its file work journals it. If that is another
+    // window, it journals and reports the document as it closes — noted
+    // NOW, because once it has closed this window inherits the file work
+    // and would journal the same document a second time, as a copy.
+    modeSwitchDocJournaledElsewhere = fileWorkIsElsewhere();
     if (electronHost) {
       await electronHost.journalAndCloseOtherWindows();
     } else if (newValue) {
@@ -11411,6 +11862,7 @@ async function handleModeSwitchInner(newValue: boolean): Promise<void> {
     );
     settings.set('multiDocWorkspace', BOOT_MULTI_DOC_WORKSPACE);
     modeSwitchInFlight = false;
+    modeSwitchDocJournaledElsewhere = false;
     return;
   }
   window.location.reload();
@@ -11458,20 +11910,21 @@ async function journalAllForModeSwitch(): Promise<ModeSwitchDoc[]> {
   if (multiDocActive && multiDocJournalAll) {
     return await multiDocJournalAll();
   }
+  // One of several windows of a document whose file work another window
+  // does: that window journals it. Journaling here too reopened every
+  // window as its own unlinked copy of the document.
+  if (fileWorkIsElsewhere() || modeSwitchDocJournaledElsewhere) return [];
   // Untouched onboarding starter — nothing real is open in this
   // window. Journaling it would reopen a redundant Untitled doc
   // in the new layout.
-  if (isPristineStarter && !currentDocDirty) return [];
-  if (journalTimer !== null) {
-    window.clearTimeout(journalTimer);
-    journalTimer = null;
-  }
+  if (isPristineStarter && !singleDocHost.dirty) return [];
+  singleDocHost.journal.cancel();
   // A failed journal must abort the switch (the caller's catch reverts
   // and tells the user) instead of reloading as if the doc were safe.
   if (!(await runJournalWrite())) {
-    throw new Error(`the recovery copy of "${currentDocFilename ?? 'Untitled'}" could not be written`);
+    throw new Error(`the recovery copy of "${singleDocHost.displayName}" could not be written`);
   }
-  return [{ uid: currentDocUid, dirty: currentDocDirty }];
+  return [{ uid: singleDocHost.uid, dirty: singleDocHost.dirty }];
 }
 
 /** Startup recovery — read any unsaved journals from the previous
@@ -11720,7 +12173,7 @@ async function saveRecoveryEntry(entry: JournalEntry): Promise<boolean> {
     const bytes = await reserializeJournalAs(entry, choice.format);
     const filters =
       choice.format === 'cmir'
-        ? [{ name: 'CardMirror native (.cmir)', extensions: ['cmir'] }]
+        ? [{ name: `${BRAND.productName} native (.cmir)`, extensions: ['cmir'] }]
         : [{ name: 'Microsoft Word (.docx)', extensions: ['docx'] }];
     const result = await host.saveAs(choice.filename, bytes, {
       filters,
@@ -11896,15 +12349,19 @@ async function applyRecovery(
     return;
   }
   mountView(parsed.doc, parsed.threads.length > 0 ? parsed.threads : undefined);
-  currentDocFilename = entry.filename;
+  singleDocHost.filename = entry.filename;
   // The journal's on-disk baseline rides into the path registration so
   // main can tell whether the file moved while the app was down.
   rememberJournaledBase(entry.handle, entry.diskBase);
   setCurrentDocHandle(entry.handle);
-  currentDocFormat = entry.format;
+  singleDocHost.format = entry.format;
+  // Restore the file's remembered autosave toggle (see the spawn path).
+  // A recovered, not-yet-saved draft still cannot autosave until its
+  // first manual save (autosaveBlockedForRecoveredDraft).
+  settings.set('autosaveEnabled', isAutosaveOnForPath(entry.handle));
   // Reuse the original uid so a re-crash overwrites the same
   // journal slot (rather than accumulating new ones).
-  currentDocUid = entry.uid;
+  singleDocHost.uid = entry.uid;
   // Restore the Learn doc id from the recovered bytes so flashcards
   // re-associate (and a never-saved doc's cards stay keyed to the
   // reused uid above). adoptDocId registers it when present.

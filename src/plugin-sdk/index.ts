@@ -66,7 +66,13 @@ export type {
   PluginNoticeOptions,
   PluginNoticesApi,
 } from '../editor/plugin-api.js';
-export type { PluginDocContext, PluginFilesApi, PluginSaveResult } from '../editor/plugin-api.js';
+export type {
+  PluginDocContext,
+  PluginFilesApi,
+  PluginOpenHook,
+  PluginSaveHook,
+  PluginSaveResult,
+} from '../editor/plugin-api.js';
 export type {
   PluginCollabApi,
   PluginCrossServer,
@@ -81,24 +87,46 @@ export type {
 } from '../editor/plugin-api.js';
 export type {
   PluginCard,
+  PluginCardFormatting,
+  PluginCreateRequest,
+  PluginCreateResult,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
+  PluginDocStructure,
   PluginEditError,
   PluginEditResult,
   PluginHeadingType,
+  PluginInsertParagraph,
   PluginInsertRequest,
   PluginInsertRole,
+  PluginJumpTarget,
   PluginOutlineItem,
+  PluginParagraphRole,
+  PluginReadOptions,
+  PluginTextSpan,
+  PluginTextStyle,
 } from '../editor/plugin-api.js';
 export type {
   PluginDocChangeEvent,
+  PluginDocLifecycleEvent,
   PluginEventsApi,
   PluginFocusEvent,
   PluginSelectionEvent,
 } from '../editor/plugin-api.js';
 export type { PluginPanelApi, PluginPanelHandle } from '../editor/plugin-api.js';
 export type { PluginMenuApi, PluginMenuItem, PluginMenuTarget } from '../editor/plugin-api.js';
+export type {
+  PluginAnnotateResult,
+  PluginAnnotation,
+  PluginAnnotationAction,
+  PluginAnnotationColor,
+  PluginAnnotationPart,
+  PluginAnnotationSeverity,
+  PluginAnnotationStyle,
+  PluginAnnotationsApi,
+} from '../editor/plugin-api.js';
+export type { PluginFetchInit, PluginFetchResult, PluginNetApi } from '../editor/plugin-api.js';
 
 // The one global a bundle calls to register (the desktop host installs
 // it before loading plugins; feature-detect with `?.`). The registry

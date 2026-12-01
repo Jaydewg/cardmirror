@@ -35,6 +35,7 @@ import { decodeShareCode, viewCodeFromShareCode } from '../../src/editor/collab/
 import { RoomsClient } from '../../src/editor/collab/room-client.js';
 import { startRoomsMock, type RoomsMock } from './_rooms-mock.js';
 import { settle, sleep, simpleDoc, docText, typeAfter, mkView } from './_loro-helpers.js';
+import { BRAND } from '../../src/brand-build.js';
 
 let mock: RoomsMock;
 
@@ -104,6 +105,38 @@ function mkIndexStyleView(ownerUid = OWNER): EditorView {
 }
 
 describe('collab UI flows through the editor seams', () => {
+  it('a blocked start is refused before anything else — from the command and from an invite alike', async () => {
+    const hostView = mkIndexStyleView('blocked-doc');
+    const deps = {
+      getView: () => hostView,
+      getOwnerUid: () => 'blocked-doc',
+      refreshPlugins: () => {},
+      newSessionDoc: () => true,
+      // What index.ts answers for a document open in more than one view.
+      startBlocked: () => 'This document is open in more than one view.',
+    };
+    const dismiss = async (): Promise<void> => {
+      await settle();
+      const dlg = [...document.querySelectorAll('.pmd-route-overlay')].pop();
+      expect(dlg?.textContent).toContain('more than one view');
+      // No "Start Session" confirm was reached.
+      expect([...(dlg?.querySelectorAll('button') ?? [])].some((b) => b.textContent?.includes('Start Session'))).toBe(false);
+      (dlg!.querySelector('button') as HTMLButtonElement).click();
+    };
+    // The Start Session command.
+    const viaCommand = collabUi.startSessionFlow(deps);
+    await dismiss();
+    await viaCommand;
+    expect(collabUi.activeSession()).toBeNull();
+    // The Send pill's invite, which starts a session first.
+    settings.set('pairingEnabled', true);
+    const viaInvite = collabUi.inviteTargetFlow(deps, { codes: ['partner-code'], label: 'Partner' });
+    await dismiss();
+    await viaInvite;
+    expect(collabUi.activeSession()).toBeNull();
+    hostView.destroy();
+  });
+
   it('start → partner joins → read-mode host still receives edits → end', async () => {
     let hostView = mkIndexStyleView();
     const deps = {
@@ -129,7 +162,7 @@ describe('collab UI flows through the editor seams', () => {
 
     // Start a session on the host's current doc (window titled like a
     // real host: the flow publishes the doc name to the room's meta map).
-    document.title = 'Aff Updates — CardMirror';
+    document.title = `Aff Updates — ${BRAND.productName}`;
     await startSession(deps);
     expect(collabUi.activeSession()).not.toBeNull();
     // Joiners name their unsaved copy from this (field bug: windows and
@@ -238,7 +271,7 @@ describe('collab UI flows through the editor seams', () => {
       },
     });
     collabUi.setCollabDocTitleResolver(() => null); // untitled: no name to resolve
-    document.title = 'CardMirror';
+    document.title = `${BRAND.productName}`;
     await startSession(hostDeps);
     const hostSess = collabUi.activeSession()!;
     expect((hostSess.loroDoc.getMap('meta').get('title') as string | undefined) ?? '').toBe('');

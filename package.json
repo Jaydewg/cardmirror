@@ -1,6 +1,6 @@
 {
   "name": "cardmirror",
-  "version": "1.17.47-f",
+  "version": "1.18.30-f",
   "description": "CardMirror — ProseMirror-based editor that interoperates with Advanced Verbatim",
   "license": "SEE LICENSE IN LICENSE",
   "author": "Anthony Trufanov",
@@ -15,11 +15,11 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "vite build",
-    "dev": "vite",
+    "build": "node scripts/apply-brand.mjs && vite build",
+    "dev": "node scripts/apply-brand.mjs && vite",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:bench": "vitest bench --run",
+    "test:bench": "vitest bench --run --reporter=verbose",
     "typecheck": "tsc --noEmit",
     "check:links": "node scripts/check-doc-links.mjs",
     "round-trip": "tsx bin/round-trip.ts",
@@ -29,16 +29,19 @@
     "desktop:build": "npm --prefix apps/desktop run build",
     "desktop:pack": "npm --prefix apps/desktop run pack",
     "desktop:dist": "npm --prefix apps/desktop run dist",
+    "desktop:dist:store": "npm --prefix apps/desktop run dist:store",
     "desktop:release": "npm --prefix apps/desktop run release",
     "postinstall": "patch-package",
     "build:readtool": "esbuild src/tools/cardmirror-read-cli.ts --bundle --platform=node --format=cjs --outfile=packaging/cardmirror-read/cardmirror-read.cjs --log-level=warning",
-    "build:lite": "VITE_LITE=1 VITE_OUT_DIR=dist-lite vite build",
+    "build:lite": "node scripts/apply-brand.mjs && VITE_LITE=1 VITE_OUT_DIR=dist-lite vite build",
     "verify:lite": "node scripts/verify-lite-bundle.mjs",
     "docs:permissions": "node scripts/update-permission-table.mjs",
-    "check:plugins": "node scripts/check-plugins.mjs"
+    "check:plugins": "node scripts/check-plugins.mjs",
+    "release:plugin": "node scripts/release-plugin.mjs",
+    "gen:brand-assets": "python3 scripts/gen-brand-assets.py"
   },
   "dependencies": {
-    "fast-xml-parser": "^4.5.0",
+    "fast-xml-parser": "^5.12.0",
     "fflate": "^0.8.3",
     "loro-crdt": "1.13.9",
     "loro-prosemirror": "0.4.3",
@@ -63,6 +66,6 @@
     "typescript": "^5.7.2",
     "vite": "^6.0.0",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "^2.1.0"
+    "vitest": "^5.1.1"
   }
 }

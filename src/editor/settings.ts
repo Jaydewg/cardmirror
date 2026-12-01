@@ -15,6 +15,7 @@ import type { IconName } from './icons.js';
 import { getHost } from './host/index.js';
 import { isLiteBuild } from './lite.js';
 import { DEFAULT_SPEECH_FILENAME_TEMPLATE } from './speech-filename-default.js';
+import { BRAND } from '../brand-build.js';
 
 /** Body-text zoom bounds (percent). The live per-window / per-pane zoom AND the
  *  default-open zoom setting all clamp to these — one source of truth so
@@ -44,6 +45,17 @@ function workspaceLayoutDescription(): string {
 }
 
 const STORAGE_KEY = 'pmd-settings';
+
+/** Whether this install already had stored settings when the app started,
+ *  i.e. an earlier version has run here. Captured at module load, before
+ *  anything this session persists. Read by `migrateBrandRename`. */
+const HAD_STORED_SETTINGS = ((): boolean => {
+  try {
+    return localStorage.getItem(STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+})();
 
 /** Keys whose values are per-window/per-session: never written to
  *  localStorage, never synced via storage events, and reset to
@@ -541,6 +553,11 @@ export interface Settings {
   /** First cut-in-place notice (shared documents) shown. Auto-set; no
    *  settings row. See cut-in-place.ts. */
   hasSeenCutInPlaceNotice: boolean;
+  /** macOS desktop: the one-time offer to bind Move Window Left /
+   *  Right / Up / Down to ⌘ + arrows was shown (or was moot because
+   *  those commands or keys were already bound). Auto-set; no settings
+   *  row. See window-keys-offer.ts. */
+  hasSeenWindowKeysOffer: boolean;
   /** Desktop-only. When set, "New Speech Document" saves into this
    *  directory by default (instead of leaving the doc unsaved until
    *  the user picks a location). Empty string means no default — the
@@ -840,6 +857,11 @@ export interface Settings {
    *  hierarchy. Display-only; doesn't touch the underlying doc.
    *  Symmetric in single-doc and multi-pane layouts. */
   formatNavPaneByType: boolean;
+  /** Text size of nav pane entries, as a percentage of the built-in
+   *  size (50-200). Scales the entry text only; indentation and the
+   *  pane header are unchanged. Applied as the `--pmd-nav-font-scale`
+   *  CSS variable (see `applyNavFontScale`). */
+  navFontScalePct: number;
   /** Built-in countdown timer settings. (Panel visibility lives
    *  in `timer-state.ts`, not here — shared via BroadcastChannel
    *  so toggling the timer on in one window opens it in every
@@ -1134,6 +1156,11 @@ export interface Settings {
    *  paste). Applies to every key bound to Redo. Off by default: Redo is
    *  plain Redo. */
   repeatWithModY: boolean;
+  /** Single-click drag (and shift+click after a single click) snaps to
+   *  whole words once it leaves the word it started in
+   *  (word-selection-plugin.ts). Off = character-precise throughout;
+   *  double- and triple-click drags are unaffected. On by default. */
+  dragSelectsWholeWords: boolean;
   /** When true, tint every run of card body text that falls AFTER a
    *  reading-position marker red, a visual record of what you didn't reach
    *  in a round. Bounded per-card; display-only (a decoration, never a doc
@@ -1822,7 +1849,7 @@ export interface Settings {
    *  catch-up while streaming). Clamped to [5, 3600]; default 30. */
   pairingPollSeconds: number;
   /** Pairing: self-hosted relay base URL (e.g. https://relay.example.com/relay).
-   *  Empty (default) = the official relay baked into the build. */
+   *  Empty (default) = no relay configured (this fork bakes none in). */
   pairingRelayUrl: string;
   /** Pairing: bearer token for a self-hosted relay (its RELAY_TOKEN).
    *  Empty (default) = the official build token. Stored locally. */
@@ -1961,6 +1988,7 @@ const DEFAULTS: Settings = {
   showOnboardingStarter: true,
   hasSeenUiTour: false,
   hasSeenCutInPlaceNotice: false,
+  hasSeenWindowKeysOffer: false,
   defaultSpeechDocFolder: '',
   defaultSpeechDocFormat: 'docx',
   speechDocFilenameTemplate: DEFAULT_SPEECH_FILENAME_TEMPLATE,
@@ -2019,6 +2047,7 @@ const DEFAULTS: Settings = {
   customColorOverrides: {},
   navPaneVisible: true,
   formatNavPaneByType: true,
+  navFontScalePct: 100,
   timerProfile: 'college',
   timerProfiles: {
     highSchool: { speechPresets: [3, 5, 8, 10], prepMinutes: 8 },
@@ -2091,6 +2120,7 @@ const DEFAULTS: Settings = {
   readModeShowBackground: false,
   readModeCopyVisible: true,
   repeatWithModY: false,
+  dragSelectsWholeWords: true,
   markUnreadAfterMarker: false,
   defaultZoomPct: 100,
   chromeScalePct: 100,
@@ -2262,7 +2292,11 @@ export const SETTINGS_DEFAULTS: Readonly<Settings> = DEFAULTS;
  *  presence-based — boot code persisting an all-defaults store must
  *  not disqualify a genuinely fresh profile. */
 export function hasCustomizedSettings(
-  ignore: readonly (keyof Settings)[] = ['hasSeenUiTour', 'hasSeenCutInPlaceNotice'],
+  ignore: readonly (keyof Settings)[] = [
+    'hasSeenUiTour',
+    'hasSeenCutInPlaceNotice',
+    'hasSeenWindowKeysOffer',
+  ],
 ): boolean {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Record<
@@ -2469,6 +2503,11 @@ export interface SettingMeta {
   /** Floor for `kind: 'number'` editors — the input's `min` and the
    *  clamp applied on change. Defaults to 0 when unset. */
   min?: number;
+  /** Ceiling for `kind: 'number'` editors. Unbounded when unset. */
+  max?: number;
+  /** Spinner / arrow-key increment for `kind: 'number'` editors
+   *  (typed values need not be multiples). Defaults to 1. */
+  step?: number;
   /** Extra search terms for the command palette. The label often
    *  uses one name for a thing the user might search by another
    *  ("Theme" vs "dark mode", "Line spacing" vs "line height"); these
@@ -2491,7 +2530,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'lastWorkspaceEnabled',
     label: 'Remember my last workspace',
     description:
-      'Off by default. On, CardMirror remembers the documents open when you quit and lists them on the Home screen under Last workspace with a tick box each, so a whole working set comes back in one click; Save Workspace and Reopen Last Workspace work from the command bar too. Off, nothing is recorded and the section never appears. Desktop only.',
+      `Off by default. On, ${BRAND.productName} remembers the documents open when you quit and lists them on the Home screen under Last workspace with a tick box each, so a whole working set comes back in one click; Save Workspace and Reopen Last Workspace work from the command bar too. Off, nothing is recorded and the section never appears. Desktop only.`,
     kind: 'toggle',
     category: 'general',
     section: 'Workspace',
@@ -2696,7 +2735,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'readModeBoldCites',
     label: 'Read mode: treat bold as a cite',
     description:
-      'When on, read mode shows hand-bolded text in the cite slot as if it were cite-marked: in the paragraph right after a tag or undertag, if nothing is underlined or emphasized and some text is bold, the bold runs are read aloud (in a body paragraph the bold must include a number, like a date). Catches imported files whose cites are bold plain text instead of the Cite style, which read mode otherwise hides. On by default. Display-only, like the rest of read mode; Convert Cards to Read Mode, read-mode copy and read-mode export follow it.',
+      'When on, read mode shows hand-bolded text in the cite slot as if it were cite-marked: in the paragraph right after a tag or undertag, if nothing is underlined or emphasized and some text is bold, the bold runs are read aloud (in a body paragraph the bold must include a number, like a date). Catches imported files whose cites are bold plain text instead of the Cite style, which read mode otherwise hides. On by default. Display-only, like the rest of read mode; Convert Cards to Read Mode, read-mode copy and read-mode export follow it. To fix such cites for good (so read markers, cite checks and read-time estimates see them too), use Doc → Convert Bold Cites to Cite Style.',
     kind: 'toggle',
     category: 'general',
     section: 'Editor behavior',
@@ -2741,6 +2780,16 @@ export const SETTING_METADATA: SettingMeta[] = [
     category: 'general',
     section: 'Editor behavior',
     aliases: ['repeat', 'repeat last action', 'mod-y', 'ctrl y', 'cmd y', 'word repeat', 'f4'],
+  },
+  {
+    key: 'dragSelectsWholeWords',
+    label: 'Dragging selects whole words',
+    description:
+      'Word-style drag selection. When on, a click-and-drag that leaves the word it started in snaps to whole words as you move away from the starting point (dragging back toward it is always exact). Turn it off to select exactly the characters you drag over, so a drag can start or stop in the middle of a word. Double-click drags still go word by word and triple-click drags paragraph by paragraph either way. On by default.',
+    kind: 'toggle',
+    category: 'general',
+    section: 'Editor behavior',
+    aliases: ['word selection', 'snap to word', 'select whole word', 'automatically select entire word', 'drag selection', 'mouse selection', 'character selection'],
   },
   // ─── General ────────────────────────────────────────────────────
   {
@@ -2857,7 +2906,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'showOnboardingStarter',
     label: 'Onboarding doc for new documents',
     description:
-      'When on (default), New Document opens the CardMirror welcome doc — the same starter you get the first time you launch. When off, New opens a blank doc with a single empty paragraph. Affects every freshly created doc, including newly spawned windows.',
+      `When on (default), New Document opens the ${BRAND.productName} welcome doc — the same starter you get the first time you launch. When off, New opens a blank doc with a single empty paragraph. Affects every freshly created doc, including newly spawned windows.`,
     kind: 'toggle',
     category: 'files',
     section: 'New documents',
@@ -2909,7 +2958,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'defaultSaveFormat',
     label: 'Default file format for new documents',
     description:
-      'Sets the format the Save-As dialog defaults to for a doc you haven\'t saved before. .docx is the default — Word- and Verbatim-compatible. Pick .cmir to make every new doc save in CardMirror\'s native format (lossless, and autosaves without limits). Doesn\'t affect existing files on disk — those always re-save in whatever format they were opened from.',
+      `Sets the format the Save-As dialog defaults to for a doc you haven't saved before. .docx is the default — Word- and Verbatim-compatible. Pick .cmir to make every new doc save in ${BRAND.productName}'s native format (lossless, and autosaves without limits). Doesn't affect existing files on disk — those always re-save in whatever format they were opened from.`,
     kind: 'saveFormat',
     category: 'files',
     section: 'New documents',
@@ -3197,7 +3246,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'colorVisionFriendly',
     label: 'Color-vision friendly palette',
     description:
-      "Remaps the colors that carry meaning — annotation accents, voice-mode dots, prep-timer Aff/Neg, search-match highlights, category chips — onto a palette engineered to stay distinguishable under red-green and blue-yellow color-vision deficiencies (Okabe-Ito). Works with both light and dark themes. Any colors you set under Color overrides below still win. Note: this preset changes CardMirror's interface colors only — it does not recolor highlights or background colors stored in documents. For those, use 'Override highlight/background color in display' and 'Show highlight & background color names in the status bar' below.",
+      `Remaps the colors that carry meaning — annotation accents, voice-mode dots, prep-timer Aff/Neg, search-match highlights, category chips — onto a palette engineered to stay distinguishable under red-green and blue-yellow color-vision deficiencies (Okabe-Ito). Works with both light and dark themes. Any colors you set under Color overrides below still win. Note: this preset changes ${BRAND.productName}'s interface colors only — it does not recolor highlights or background colors stored in documents. For those, use 'Override highlight/background color in display' and 'Show highlight & background color names in the status bar' below.`,
     kind: 'toggle',
     category: 'accessibility',
     aliases: ['colorblind', 'color blind', 'cvd', 'deuteranopia', 'protanopia', 'tritanopia'],
@@ -3261,7 +3310,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'accessibilityTreeEnabled',
     label: 'Screen reader support',
     description:
-      'Let screen readers and other assistive technology read CardMirror. OFF by default: a current Chromium bug crashes the whole window (white screen, lost work) while building the accessibility tree, so we disable it to keep CardMirror stable. Turn this on only if you rely on a screen reader — it re-activates the known crash. Takes effect after restarting CardMirror.',
+      `Let screen readers and other assistive technology read ${BRAND.productName}. OFF by default: a current Chromium bug crashes the whole window (white screen, lost work) while building the accessibility tree, so we disable it to keep ${BRAND.productName} stable. Turn this on only if you rely on a screen reader — it re-activates the known crash. Takes effect after restarting ${BRAND.productName}.`,
     kind: 'accessibilityRenderer',
     category: 'accessibility',
     electronOnly: true,
@@ -3446,7 +3495,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'themeAccent',
     label: 'Accent color',
     description:
-      'The color of primary buttons, focus rings, selected toggles, and drag indicators. "Palette" uses the color the palette comes with. "Custom" takes any color; if it is too light or too faint to read against, CardMirror uses the nearest shade that passes, and dark mode gets a lighter shade of it. While the color-vision friendly preset is on, it sets the accent instead.',
+      `The color of primary buttons, focus rings, selected toggles, and drag indicators. "Palette" uses the color the palette comes with. "Custom" takes any color; if it is too light or too faint to read against, ${BRAND.productName} uses the nearest shade that passes, and dark mode gets a lighter shade of it. While the color-vision friendly preset is on, it sets the accent instead.`,
     kind: 'themeAccent',
     category: 'appearance',
     section: 'Theme & chrome',
@@ -3591,7 +3640,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'markUnreadAfterMarker',
     label: 'Turn text after a mark red',
     description:
-      "When on, all card body text after a mark turns red, which visually denotes portions you didn't read. This is bounded per card, and is preserved in exported versions of the document. Its color follows the reading-marker Style color.",
+      "When on, all card body text after a mark turns red, which visually denotes portions you didn't read. This is bounded per card. The red is written into Send Docs, Read Docs and Marked Docs saved as Word files; your own document and other saves do not carry it. Its color follows the reading-marker Style color.",
     kind: 'toggle',
     category: 'appearance',
     section: 'Document typography',
@@ -3642,6 +3691,19 @@ export const SETTING_METADATA: SettingMeta[] = [
     kind: 'toggle',
     category: 'appearance',
     section: 'Nav pane & indicators',
+  },
+  {
+    key: 'navFontScalePct',
+    label: 'Nav pane text size (%)',
+    description:
+      'Make the text of nav pane entries larger or smaller, as a percentage of the default size (50-200).',
+    kind: 'number',
+    category: 'appearance',
+    section: 'Nav pane & indicators',
+    min: 50,
+    max: 200,
+    step: 10,
+    aliases: ['sidebar font size', 'outline font size', 'nav font size'],
   },
   {
     key: 'showCitePreview',
@@ -3935,7 +3997,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'smartPasteConversion',
     label: 'Smart paste conversion',
     description:
-      'Recognize content copied from Microsoft Word or haku.cards and convert it into CardMirror structure on paste — tags, cites, headings, underlining, and highlighting instead of unformatted text. Best effort: for full fidelity, open the .docx in CardMirror and copy from there. When off, or when the pasted content has no recognizable structure, pasting works exactly as before. Paste Text (F2) always pastes plain.',
+      `Recognize content copied from Microsoft Word or haku.cards and convert it into ${BRAND.productName} structure on paste — tags, cites, headings, underlining, and highlighting instead of unformatted text. Best effort: for full fidelity, open the .docx in ${BRAND.productName} and copy from there. When off, or when the pasted content has no recognizable structure, pasting works exactly as before. Paste Text (F2) always pastes plain.`,
     kind: 'toggle',
     category: 'editing',
     section: 'Paste',
@@ -4481,20 +4543,6 @@ export const SETTING_METADATA: SettingMeta[] = [
     dependsOn: 'pairingEnabled',
   },
   {
-    key: 'pairingConnectedUntil',
-    label: 'Debate Decoded account',
-    description:
-      'Links this machine to your paid Debate Decoded membership, required for card sharing ' +
-      'and co-editing on the official relay. To link, open ' +
-      'debate-decoded.ghost.io/cardmirror-connect, sign in, and paste the code it shows you ' +
-      'here. Each membership covers two machines; linking a third asks before unlinking the ' +
-      'oldest.',
-    kind: 'pairingAccount',
-    category: 'pairing',
-    dependsOn: 'pairingEnabled',
-    aliases: ['account', 'auth', 'authorize', 'debate decoded', 'connect code', 'membership'],
-  },
-  {
     key: 'pairingDisplayName',
     label: 'Your display name',
     // Web too (not electronOnly): co-editing presence cursors carry
@@ -4577,7 +4625,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'pairingRelayUrl',
     label: 'Custom relay URL',
     description:
-      'Point card sharing at your own relay server instead of the official one — e.g. https://relay.example.com/relay. The relay server ships in the CardMirror repo\'s relay/ folder (see its README); everyone sharing cards must use the same relay. Leave empty for the official relay.',
+      'The relay server card sharing and co-editing go through — e.g. https://relay.example.com/relay. No relay is set by default: run your own (the relay server ships in the repo\'s relay/ folder; see its README) or use one your team or school runs. Everyone sharing cards must use the same relay.',
     kind: 'text',
     category: 'pairing',
     dependsOn: 'pairingEnabled',
@@ -4587,7 +4635,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'pairingRelayToken',
     label: 'Custom relay token',
     description:
-      "The RELAY_TOKEN configured on your self-hosted relay. Only used when a custom relay URL is set; stored locally on this machine. Leave empty when using the official relay.",
+      "The RELAY_TOKEN configured on the relay above. Only used when a custom relay URL is set; stored locally on this machine.",
     kind: 'password',
     category: 'pairing',
     dependsOn: 'pairingEnabled',
@@ -4597,7 +4645,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'pluginsEnabled',
     label: 'Enable plugins',
     description:
-      'Load installed third-party plugins at startup. Plugins run with full access to CardMirror and your documents - install only plugins whose author you trust. Takes effect on the next launch.',
+      `Load installed third-party plugins at startup. Plugins run with full access to ${BRAND.productName} and your documents - install only plugins whose author you trust. Takes effect on the next launch.`,
     kind: 'toggle',
     category: 'plugins',
     electronOnly: true,
@@ -4609,7 +4657,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'externalInsertPolicy',
     label: 'Inserts from external apps',
     description:
-      'Local companion apps (like ebb or Fast Debate Paste) can insert text and jump to sources over the local bridge. "Ask for each app" (default) prompts the first time an app sends and remembers your answer below. "Allow all" accepts every sender — including older apps that don\u2019t identify themselves. "Block all" turns the whole surface off. This does not affect plugins running inside CardMirror.',
+      `Local companion apps (like ebb or Fast Debate Paste) can insert text and jump to sources over the local bridge. "Ask for each app" (default) prompts the first time an app sends and remembers your answer below. "Allow all" accepts every sender — including older apps that don\u2019t identify themselves. "Block all" turns the whole surface off. This does not affect plugins running inside ${BRAND.productName}.`,
     kind: 'externalInsertPolicy',
     category: 'plugins',
     section: 'External apps',
@@ -4623,7 +4671,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'flowHostOnLaunch',
     label: 'Keep a Verbatim Flow connection warm',
     description:
-      'Start the background connection to Excel when CardMirror launches, so your first Send to Flow is fast instead of waiting a second or two for it to spin up. Leave off to start it on demand the first time you use a Flow command (every send after that is fast either way). You can also start it any time with the "Start Flow Connection" command.',
+      `Start the background connection to Excel when ${BRAND.productName} launches, so your first Send to Flow is fast instead of waiting a second or two for it to spin up. Leave off to start it on demand the first time you use a Flow command (every send after that is fast either way). You can also start it any time with the "Start Flow Connection" command.`,
     kind: 'toggle',
     category: 'plugins',
     section: 'Verbatim Flow',
@@ -5079,6 +5127,7 @@ function sanitize(s: Settings): Settings {
     showOnboardingStarter: s.showOnboardingStarter === false ? false : true,
     hasSeenUiTour: s.hasSeenUiTour === true,
     hasSeenCutInPlaceNotice: s.hasSeenCutInPlaceNotice === true,
+    hasSeenWindowKeysOffer: s.hasSeenWindowKeysOffer === true,
     defaultSpeechDocFolder:
       typeof s.defaultSpeechDocFolder === 'string'
         ? s.defaultSpeechDocFolder
@@ -5190,6 +5239,8 @@ function sanitize(s: Settings): Settings {
     navPaneVisible: s.navPaneVisible === false ? false : true,
     // Default-on: only an explicit `false` disables it.
     formatNavPaneByType: s.formatNavPaneByType === false ? false : true,
+    navFontScalePct:
+      typeof s.navFontScalePct === 'number' ? clamp(Math.round(s.navFontScalePct), 50, 200) : 100,
     timerProfile:
       s.timerProfile === 'highSchool' || s.timerProfile === 'pomodoro'
         ? s.timerProfile
@@ -5303,6 +5354,7 @@ function sanitize(s: Settings): Settings {
     readModeShowBackground: !!s.readModeShowBackground,
     readModeCopyVisible: s.readModeCopyVisible !== false,
     repeatWithModY: !!s.repeatWithModY,
+    dragSelectsWholeWords: s.dragSelectsWholeWords === false ? false : true,
     markUnreadAfterMarker: !!s.markUnreadAfterMarker,
     // A legacy persisted `zoomPct` is deliberately ignored — live body
     // zoom is transient; documents open at this default.
@@ -5843,6 +5895,15 @@ export const CUSTOMIZABLE_COLOR_TOKENS: readonly CustomizableColorToken[] = [
   { group: 'Document text', name: 'pmd-color-analytic', label: 'Analytic text' },
   { group: 'Document text', name: 'pmd-color-undertag', label: 'Undertag text' },
   { group: 'Document text', name: 'pmd-color-reading-marker', label: 'Reading marker & unread text' },
+  // Underline LINE colors, never the text. Plain overrides (not
+  // displayColors-backed) that style.css leaves unset, so with no pick
+  // the line keeps following the text color. Each applies only inside
+  // its context: analytics; tag paragraphs; text bearing the cite MARK
+  // (not the unmarked text of a cite paragraph). Highlight and shading
+  // still force the line to the band's black/white for contrast.
+  { group: 'Document text', name: 'pmd-c-analytic-underline', label: 'Analytic underline' },
+  { group: 'Document text', name: 'pmd-c-tag-underline', label: 'Tag underline' },
+  { group: 'Document text', name: 'pmd-c-cite-underline', label: 'Cite underline' },
 
   // Live-zone chrome — also backed by displayColors (linked to the Appearance
   // Style-colors picker), grouped apart from document text.
@@ -5860,6 +5921,12 @@ export const CUSTOMIZABLE_COLOR_TOKENS: readonly CustomizableColorToken[] = [
   { group: 'Annotations', name: 'pmd-c-transclusion', label: 'Live-zone rail' },
   { group: 'Editor', name: 'pmd-c-link', label: 'Hyperlink' },
   { group: 'Editor', name: 'pmd-c-spellcheck', label: 'Misspelling underline' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-red', label: 'Red' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-amber', label: 'Amber' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-blue', label: 'Blue' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-green', label: 'Green' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-purple', label: 'Purple' },
+  { group: 'Plugin marks', name: 'pmd-c-plugin-mark-gray', label: 'Gray' },
   { group: 'Editor', name: 'pmd-c-card-number', label: 'Card numbering' },
   { group: 'Status', name: 'pmd-c-notify-dot', label: 'Due-date dot' },
   { group: 'Find matches', name: 'pmd-c-find-match', label: 'Match highlight' },
@@ -6482,6 +6549,32 @@ export function migrateAutoUpdateOptOut(onMigrated: () => void): void {
     settings.set('checkForUpdatesOnLaunch', true);
     onMigrated();
   }
+}
+
+/** localStorage key that records the rename notice as shown. */
+export function brandRenameMarker(from: string, to: string): string {
+  return `cm-brand-rename-noticed:${from}->${to}`;
+}
+
+/** One-time notice for a product rename (brand profile `renamedFrom`,
+ *  e.g. CardMirror → CardReflex; see brand/README.md). Fires `onNotice`
+ *  at most once per install and rename, and only on an install that an
+ *  earlier version had already used: a fresh install never knew the old
+ *  name. Marker outside the settings blob, like the migrations below. */
+export function migrateBrandRename(
+  from: string | null,
+  to: string,
+  onNotice: () => void,
+): void {
+  if (!from || from === to) return;
+  const MARKER = brandRenameMarker(from, to);
+  try {
+    if (localStorage.getItem(MARKER) !== null) return;
+    localStorage.setItem(MARKER, '1');
+  } catch {
+    return; // storage unavailable: skip rather than repeat every launch
+  }
+  if (HAD_STORED_SETTINGS) onNotice();
 }
 
 /** One-shot migration for the 2026-09-21 default flip: "Distinguish

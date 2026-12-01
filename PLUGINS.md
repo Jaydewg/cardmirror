@@ -31,15 +31,17 @@ A plugin is one GitHub repository. Each release attaches two assets:
 | --- | --- | --- | --- |
 | `id` | string | yes | Lowercase. Must match `^[a-z0-9][a-z0-9-]*$`. Cannot be a Windows reserved device name (`con`, `prn`, `aux`, `nul`, `comN`, `lptN`). |
 | `name` | string | yes | Display name. |
-| `version` | string | yes | Semver, for example `0.1.0` or `0.2.0-beta.1`. |
-| `permissions` | list | No | A list of permissions that the plugin asks for on startup.
+| `version` | string | yes | Semver, for example `0.1.0` or `0.2.0-beta.1`. Bump it for every release: update checks compare it with the installed copy's. Released versions should be plain (`1.2.3`); see [Releasing a plugin](#releasing-a-plugin). |
+| `permissions` | list | no | The permissions the plugin wants (section 3). The user consents at install, and again when an update adds some; the registered definition must list the same ones. Unknown ids are ignored, never fatal. At most 32. |
 | `permissionReasons` | object | no | Why the plugin wants each permission, in its own words: `{ "collab.join": "…" }`. One line each, at most 200 characters, only for permissions in `permissions`. The install and update dialogs show it under CardMirror's own description, quoted and attributed to the plugin. Older builds ignore it. |
 | `description` | string | no | One line for the Plugins tab. Also shown on your plugin's card in the Browse-plugins picker when it is listed in the public directory. |
 | `author` | string | no | Shown in the consent prompt. |
 | `apiVersion` | number | yes | Must be `1`. |
 | `minAppVersion` | string | no | Oldest CardMirror version that the plugin supports. Compared as plain semver — read the note below before setting it. |
 | `repo` | string | never in your release | The installer stamps `owner/repo` into the saved manifest. Update checks read it. Do not set it yourself. |
-| `grantedPermissions` | list | never | The permissions that the client grants.
+| `grantedPermissions` | list | never | The permissions the user consented to. Written by CardMirror; a release that sets it is ignored. |
+| `networkHosts` | list | no | Where `net.fetch` may connect: exact hostnames (`"api.crossref.org"`), or `"*"` for any https site. At most 16. No IP addresses, `localhost`, ports or paths; off-shape entries are dropped. List the same hosts in the registered definition: only hosts in both count. The consent dialogs show them beside `net.fetch`. Older builds ignore it. |
+| `grantedNetworkHosts` | list | never | The hosts the user consented to with `net.fetch`. Written by CardMirror; a release that sets it is ignored. |
 
 Example 1 (permissions-less):
 
@@ -65,6 +67,23 @@ Example 2 (with permissions):
   "author": "CardMirror",
   "apiVersion": 1,
   "permissions": ["collab.join", "collab.probe", "collab.read", "collab.server", "collab.shareCode", "files.data", "ui.dialogs", "ui.notices"]
+}
+```
+
+Example 3 (with reasons and network hosts, abridged from Cite Check):
+```json
+{
+  "id": "cite-check",
+  "name": "Cite Check",
+  "version": "0.1.1",
+  "author": "CardMirror",
+  "apiVersion": 1,
+  "permissions": ["doc.annotate", "doc.read", "net.fetch", "ui.panel"],
+  "permissionReasons": {
+    "doc.read": "To read the cites in your open documents.",
+    "net.fetch": "Only when you run “Verify sources”: to look cites up on Crossref and OpenAlex."
+  },
+  "networkHosts": ["api.crossref.org", "api.openalex.org"]
 }
 ```
 
@@ -143,6 +162,36 @@ the allowlist.
 A developer path exists: "Load plugin from file..." in the Plugins tab
 loads a local `plugin.js` without an install.
 
+### Updates
+
+An update is a reinstall of the same repo's newer latest release,
+through the same staging and allowlist check as an install. "Newer"
+means the release manifest's `version` sorts above the installed one.
+Two paths lead there; both apply the same permission rules
+(`src/editor/plugin-update.ts`):
+
+- **Check for updates** (the button on the plugin's row). The user
+  confirms the update. Permissions the new version adds are then asked
+  about, ticked; ones the user turned off are listed unticked, only
+  while the plugin may "ask again". Declining discards the staged
+  release.
+- **Auto-update** (the checkbox on the plugin's row, on by default;
+  only shown for plugins installed from a repo). Shortly after launch,
+  and every few hours while the app stays open, CardMirror checks each
+  such plugin, at most once a day per plugin (a failed check counts).
+  - If the new version asks for no permission it didn't already
+    request, it installs without asking. What was granted stays
+    granted, what the user turned off stays off, and permissions this
+    build doesn't know are never granted. A status-bar notice says
+    which plugins were updated.
+  - If it asks for a new permission, nothing is installed. A
+    status-bar notice offers **Review update**, which opens the
+    permission dialog.
+
+Either way the new bundle takes effect on the next launch: code that
+already ran can't be unloaded. Removing a repo from the allowlist also
+stops its updates, since every update re-checks the list.
+
 ### Uninstall
 
 Uninstalling removes the install directory, the plugin's enabled flag
@@ -175,6 +224,70 @@ nothing).
   the namespace or method you need (`api.ui?.…`,
   `api.permissions?.status(p)`) and explain to the user what's
   missing.
+
+### Starting a plugin
+
+Copy `plugins/_template/`. It is a standalone package (its own
+`package.json`, `tsconfig.json` and tests) that imports only
+`@cardmirror/plugin-api`, mapped through `tsconfig` `paths` to
+`src/plugin-sdk/index.ts`. That module is type-only, so the bundle never
+carries app code. Everything it exports is public API.
+
+For unit tests, `@cardmirror/plugin-api/testing` provides
+`createFakePluginApi({ granted, ...overrides })`. It is a fake `api`
+that gates methods with the same table the host uses, so which methods
+exist and how a revoked call fails match the real app. Script the
+calls you need (`vi.fn()` works); every other granted method is a
+harmless stub. Import it from tests only, never from the bundle.
+
+`npm run check:plugins` runs each `plugins/*` package's `test`,
+`typecheck` and `build` scripts. CI runs it, and `release:plugin` runs
+the same three steps for the plugin it publishes.
+
+### Releasing a plugin
+
+What users' copies pick up is the **latest release** of the plugin's
+repo, as GitHub reports it at `/repos/{owner}/{repo}/releases/latest`.
+So:
+
+1. **One public repo per plugin.** A repo whose releases are the app
+   itself (or another plugin) can't also host a plugin. The repo needs
+   at least one commit (a README is enough) before it can carry a
+   release. The repo name is permanent for existing installs: each
+   install records it and checks it for updates.
+2. **Bump `version` in `cardmirror-plugin.json` for every release.** An
+   equal or lower version is ignored by update checks.
+3. **Release a plain version (`1.2.3`), not a prerelease.** GitHub's
+   "latest release" skips releases marked prerelease and drafts, so
+   users would never see one.
+4. **Attach exactly `cardmirror-plugin.json` and `plugin.js`**, built
+   from the same commit, each 5 MiB or less.
+5. **Get the repo onto the allowlist** (see above) before the first
+   install. It stays there for updates.
+
+First-party plugins keep their source in this repository under
+`plugins/<id>/` and publish with:
+
+```sh
+npm run release:plugin -- <id> [--repo owner/name]          # dry run
+GITHUB_TOKEN=… npm run release:plugin -- <id> --publish
+```
+
+`scripts/release-plugin.mjs` refuses to run when any of these fail:
+
+- the manifest is invalid, or uses a prerelease version;
+- the plugin's own test, typecheck or build fails;
+- the target repo is private or missing;
+- the tag already exists;
+- the version isn't newer than the latest release.
+
+The target repo comes from `--repo` or `"releaseRepo"` in the plugin's
+`package.json` (never the manifest — the installer writes `repo`
+there). Release notes come from the plugin's `CHANGELOG.md` section
+for that version, when there is one. With `--publish`, the script
+creates the release as a draft, uploads both files, and then publishes
+it, so no client ever sees a release without its files. The token
+needs `contents: write` on the target repo.
 
 ## 2. Registration
 
@@ -221,6 +334,15 @@ export interface PluginDefinition {
   apiVersion: number;
   commands: PluginCommandDef[];
   settings?: PluginSettingDef[];
+  /** Same list as the manifest's `permissions` (section 3). */
+  permissions?: string[];
+  /** Your reason per permission, for `api.permissions.request` prompts. */
+  permissionReasons?: Record<string, string>;
+  /** Same list as the manifest's `networkHosts` (for `net.fetch`). */
+  networkHosts?: string[];
+  /** Runs at load and again with a fresh api after every permission
+   *  change; return a cleanup. */
+  activate?: (api: CardMirrorPluginApi) => void | (() => void);
 }
 ```
 
@@ -286,8 +408,13 @@ the plugin name.
 
 ## 3. The capability API
 
-Each command's `run` receives one `api` argument. The full surface,
-verbatim from `src/editor/plugin-api.ts`:
+Each command's `run` (and the definition's `activate`) receives one `api`
+argument. The core surface and the optional namespaces' slots, copied from
+`src/editor/plugin-api.ts`; each namespace's own types are in
+`src/plugin-sdk/index.ts` and described in the sections below:
+
+<!-- api-surface:start -->
+<!-- Copied from src/editor/plugin-api.ts. Do not edit by hand: run `npm run docs:permissions`. -->
 
 ```ts
 export type ExtractedKind =
@@ -329,7 +456,11 @@ export interface FlowAppInfo {
   appVersion: string;
   schema: number;
   kind: 'flow';
-  /** A session file exists AND the app answered /ping just now. */
+  /** Whether the app answered a liveness ping just now. Closed apps are
+   *  LISTED (their identity registration persists) — selection never
+   *  requires the app to be running; sends to a closed app fail at
+   *  runtime with `app-not-running`. Keep in sync with the main-process
+   *  declaration in apps/desktop/src/bridge-handshake.ts. */
   running: boolean;
 }
 
@@ -339,15 +470,80 @@ export type FlowPostResult =
 
 export interface PluginStorage {
   get(key: string): unknown;
-  /** `__settings` is reserved for declared-setting values (section 2). */
+  /** `__settings` is reserved — it holds the values of the settings the
+   *  plugin declared at registration (rendered by the host's settings
+   *  modal). Writing it directly only corrupts your own settings; reads
+   *  through `api.settings.get` fall back to declared defaults. */
   set(key: string, value: unknown): void;
 }
 
 export interface PluginSettingsApi {
+  /** Current value of a setting DECLARED in the plugin definition's
+   *  `settings` array (the declared default when the user hasn't set
+   *  it); undefined for undeclared keys. */
   get(key: string): boolean | string | number | undefined;
+  /** Fires when the user changes one of this plugin's settings in the
+   *  settings modal. Returns an unsubscribe function. Most plugins
+   *  don't need this — reading lazily via `get` when a command runs
+   *  always sees the current value. */
   onChanged(cb: (key: string, value: boolean | string | number) => void): () => void;
 }
 
+/** What this plugin was granted (see plugin-permissions.ts). Absent on
+ *  CardMirror builds that predate permissions — feature-detect with
+ *  `api.permissions?.has('ui.dialogs')`. */
+export interface PluginPermissionsApi {
+  has(permission: string): boolean;
+  /** Granted permissions, sorted. */
+  list(): string[];
+  /** Why a permission is or isn't available, so the plugin can point
+   *  the user at the right fix: `denied` → Settings → Plugins (the
+   *  user declined or revoked it), `unsupported` → update CardMirror,
+   *  `undeclared` → the plugin's own definition never asked for it. */
+  status(permission: string): PermissionStatus;
+  /** Ask the user for a permission this plugin declared but doesn't
+   *  hold, at the moment a feature needs it. CardMirror shows a prompt
+   *  (Allow / Not now / Don't ask again) only shortly after the user
+   *  acted on the plugin (ran its command, clicked its menu item or
+   *  notice button, used its panel) or a permission-gated event reached
+   *  it (a file it can read opened, the focused document changed), one
+   *  prompt at a time, and never for a permission the user blocked;
+   *  otherwise it resolves at once without asking. `reason` (one line,
+   *  ≤ 200 chars) is shown as the plugin's own words, in place of its
+   *  `permissionReasons` entry.
+   *
+   *  Resolves the permission's status after the answer and the plugin's
+   *  CURRENT api: an api object never gains namespaces, so on `granted`
+   *  carry on with `result.api` (`activate` also re-runs with it). A
+   *  permission that is already granted, unsupported or undeclared
+   *  resolves right away with that status. */
+  request(permission: string, opts?: { reason?: string }): Promise<PluginPermissionRequestResult>;
+}
+
+/** What `api.permissions.request` resolves. */
+export interface PluginPermissionRequestResult {
+  status: PermissionStatus;
+  /** The plugin's current api — use it after a grant. */
+  api: CardMirrorPluginApi;
+}
+
+/**
+ * The api object handed to every command's `run`, and to the
+ * definition's `activate` (the place to register long-lived hooks —
+ * `files.onOpen`, `events.on*` — since it runs at load and again with a
+ * fresh api whenever the grant changes).
+ *
+ * Growing the API: optional namespaces appear only when the plugin
+ * declared the matching permission (`permissions: ['ui.dialogs']` in
+ * both `cardmirror-plugin.json` and the registered definition) AND the
+ * user granted it. Always feature-detect — `api.ui?.choose(...)` — since
+ * a user can revoke a permission at any time, and older CardMirror
+ * builds have neither `permissions` nor the optional namespaces. Use
+ * `api.permissions?.status(p)` to tell the user why something is
+ * missing. Don't gate on `minAppVersion` or `appVersion` for these:
+ * fork, upstream and federation (`-f`) version numbers aren't
+ * comparable (see PLUGINS.md, "About `minAppVersion`").
+ */
 export interface CardMirrorPluginApi {
   readonly appVersion: string;
   extractSelection(): ExtractResult | ExtractError;
@@ -358,8 +554,39 @@ export interface CardMirrorPluginApi {
   showToast(message: string): void;
   storage: PluginStorage;
   settings: PluginSettingsApi;
+  /** Present on permission-aware builds (optional in the type because
+   *  older hosts lack it). */
+  readonly permissions?: PluginPermissionsApi;
+  /** Whether this build implements a permission id (`'doc.create'`) or a
+   *  feature id (`'doc.read.formatting'`), granted or not. Builds before
+   *  it lack it: `api.supports?.(id) === true` is the check. */
+  supports?(id: string): boolean;
+  /** `ui.dialogs`. */
+  readonly ui?: PluginUiApi;
+  /** `files.data`. */
+  readonly files?: PluginFilesApi;
+  /** Any `collab.*` (methods per permission). Sessions are named by
+   *  ADDRESS (`code@server`), the same on federated and non-federated
+   *  builds. */
+  readonly collab?: PluginCollabApi;
+  /** `doc.read` / `doc.edit` (methods per permission). */
+  readonly doc?: PluginDocApi;
+  /** `doc.events`. */
+  readonly events?: PluginEventsApi;
+  /** `ui.panel`. */
+  readonly panel?: PluginPanelApi;
+  /** `ui.contextMenu`. */
+  readonly menu?: PluginMenuApi;
+  /** `ui.notices`. */
+  readonly notices?: PluginNoticesApi;
+  /** `doc.annotate`. */
+  readonly annotations?: PluginAnnotationsApi;
+  /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
+  readonly net?: PluginNetApi;
 }
 ```
+
+<!-- api-surface:end -->
 
 ### Methods
 
@@ -387,6 +614,10 @@ export interface CardMirrorPluginApi {
   `status` field for the HTTP result.
 - `docInfo()` - `docId` and `docTitle` of the focused document, or
   `null` when there is none or the doc has no id yet.
+- `supports(id)` - whether this build implements a permission id or a
+  feature id, whether or not your plugin has it. See "Feature
+  detection" below. Builds before it lack the method, so call it as
+  `api.supports?.(id) === true`.
 - `showToast(message)` - a transient notification in the app.
 - `storage` - per-plugin persistent key-value storage. Values must be
   JSON-serializable. The `__settings` key is reserved (section 2).
@@ -439,8 +670,9 @@ if (r.status === 'granted') await r.api.collab?.join(address);
   your plugin:
   - the user ran one of its commands, clicked its menu item or a
     notice button, or used its panel;
-  - a file with its data opened (`files.onOpen`), or the focused
-    document changed (`events.onFocusChange`).
+  - a file with its data opened (`files.onOpen`), a document opened
+    (`events.onDocOpen`), or the focused document changed
+    (`events.onFocusChange`).
 
   Typing, selection changes and saves never count. Outside that window,
   `request` resolves `denied` without asking, so don't call it from
@@ -462,6 +694,285 @@ if (r.status === 'granted') await r.api.collab?.join(address);
   builds have neither, so feature-detect with
   `api.permissions?.request`.
 
+#### Feature detection (`api.supports`)
+
+A method's presence tells you its permission is granted. It doesn't tell you whether this build understands a newer **field** on that method. An older build may ignore a field it doesn't know, or refuse the whole call with a vague `bad-request`. So every field like that gets a **feature id**, and `api.supports(id)` says whether this build implements it:
+
+```ts
+if (api.supports?.('doc.read.formatting')) {
+  const snap = api.doc?.read?.(undefined, { formatting: true });
+} else {
+  // Older CardMirror: plain text only, or tell the user to update.
+}
+```
+
+- Feature ids look like permission ids: `<permission or namespace>.<method>.<feature>`.
+- `supports` also takes permission ids (`api.supports?.('net.fetch')`). Unlike `permissions.status`, it answers for permissions you didn't declare, which helps decide whether to ask for one at all.
+- It reports what the build implements, not what you were granted. A supported feature still needs its permission.
+- Ids are never renamed or removed once released. An id this build doesn't know returns `false`, never an error.
+- Builds before `supports` existed don't have it, and `api.supports?.(id) === true` is then false. Fall back to the checks each section gives (such as `card.formatting !== undefined`).
+
+| Feature id | What it covers |
+| --- | --- |
+| `doc.read.formatting` | `doc.read(docUid, { formatting: true })` and the `formatting` span lists |
+| `doc.read.bodyRead` | `PluginCard.bodyRead` read-aloud ranges |
+| `doc.insert.paragraphs` | `doc.insert({ paragraphs })` formatted insert |
+| `plugin.activate.asyncCleanup` | The cleanup an `async` `activate` resolves to is honored |
+
+#### Documents: `docUid` and `docId`
+
+Two ids name a document, and they are not interchangeable:
+
+- `docUid` is the handle of a document **open in this window**. Every namespace method that takes a document takes a `docUid` (the focused document when you leave it out). It is stable while the document stays open, but means nothing after it closes or in another run. Don't store it.
+- `docId` is the document's **persistent** id, saved in the file. It is `null` for a document that has never been stamped (`extractSelection` stamps one). Store this one, and compare it across runs.
+
+`files.focusedDoc()`, `doc.read()` and the `files` hooks give you both.
+
+#### Lifecycle (`activate`)
+
+`activate(api)` runs when the plugin registers, and **again** with a fresh `api` every time that api is re-minted: when the user grants or revokes a permission, or the bundle re-registers. Register long-lived hooks here, and feature-detect each namespace:
+
+```ts
+activate(api) {
+  const offs = [
+    api.events?.onDocChange((e) => recheck(api, e.docUid)),
+    api.files?.onOpen((data, ctx) => restore(data, ctx)),
+  ];
+  return () => offs.forEach((off) => off?.());
+},
+```
+
+- Return a cleanup function. It runs before the next activation and when the plugin is unregistered. A throw or a rejection is logged, and the plugin stays registered.
+- An `async` `activate` may resolve to its cleanup instead. If the api was re-minted or the plugin unregistered before the promise settled, CardMirror runs that cleanup as soon as it arrives, so a slow activation never leaves hooks behind. Builds before this ignore a resolved cleanup (`api.supports?.('plugin.activate.asyncCleanup')` says which you have). To support them, register hooks synchronously and return the cleanup synchronously.
+- Unsubscribe in the cleanup, or a re-activation registers your listeners twice. (`files.onSave` / `files.onOpen` keep one hook per plugin, so registering again replaces them.)
+- Keep using the newest `api`. An old reference keeps its methods, but a call to one whose permission was revoked throws `PluginPermissionError` (or rejects with it, for a method that returns a promise).
+
+#### Dialogs (`ui.dialogs` → `api.ui`)
+
+```ts
+const picked = await api.ui?.choose({
+  message: 'Which session?',
+  detail: 'Optional second line',
+  choices: [{ value: 'a', label: 'Session A', description: 'Started 5 min ago' }],
+}); // the picked `value`, or null on Cancel / Esc
+const ok = await api.ui?.confirm('Replace your local copy?', { okLabel: 'Replace' });
+```
+
+`choose` shows up to 9 two-line buttons, and the number keys 1 to 9 pick them. Each `value` is unique and at most 64 characters. Every dialog is labeled with your plugin's name.
+
+#### Notices (`ui.notices` → `api.notices`)
+
+```ts
+const n = api.notices?.post({
+  key: 'verify-done',            // ≤ 64 chars, unique within your plugin
+  title: 'Sources checked',
+  body: '3 problems found',
+  severity: 'info',              // 'info' (default) | 'warning'
+  toast: true,                   // default true; first post of a key only
+  actions: [{ label: 'Show', run: () => panel.show() }], // ≤ 2
+});
+n?.clear();
+```
+
+A notice lands under the status-bar ⓘ chip. Posting the same `key` again updates that notice (shown ×N) instead of adding another, and never toasts a second time. A button's `run` fires after the notice is dismissed, and only if the plugin still holds `ui.notices` then.
+
+#### Data in the file (`files.data` → `api.files`)
+
+```ts
+api.files?.onSave((ctx) => ({ data: { v: 1, ignored }, summary: 'Cite Check: 2 ignored' }));
+api.files?.onOpen((data, ctx) => restore(data, ctx.docUid));
+api.files?.get(docUid);   // your stored data for an open doc, or null
+api.files?.focusedDoc();  // { docUid, docId, title } | null
+```
+
+- The save hook runs synchronously on every **working-copy** save: Save, Save As, autosave and the crash journal. It never runs for exports. Return `{ data, summary? }` to write, `null` to remove your entry, or `undefined` to keep the stored entry unchanged. It must be fast and must not throw.
+- `onOpen` fires once for each opened document that carries your entry, including documents already open when the hook registers.
+- `data` is any JSON, at most 64 KB serialized. An oversized or non-JSON answer is ignored, with a console warning. Version your shape (`{ v: 1, … }`): files outlive builds of your plugin.
+- `summary` is optional, at most 200 characters of printable ASCII. CardMirror also writes it into the file's gzip header, where tools such as `exiftool` show it without opening the file. Never put secrets in it.
+- Entries are kept across every save, including saves on machines where your plugin isn't installed. Other plugins' entries are never visible to you.
+
+#### Co-editing (`collab.*` → `api.collab`)
+
+Each method exists only with its own permission (see the table above). Sessions are named two ways:
+
+- A **code** (`shareCode()`, `viewCode()`) is what a person pastes into this build's join box. Show codes to people.
+- An **address**, `<code>@<server URL>` (`shareAddress()`, `viewAddress()`), is the portable machine form. Store addresses, and hand them back to the API.
+
+Every method that takes a code also takes an address, and a plain code means "on your server". The surface is the same on federated and non-federated builds. What differs is only which servers `reach()` reports as reachable and each session's `crossServer` value.
+
+```ts
+const s = api.collab?.current?.();          // { roomId, role, title, server, crossServer } | null
+const addr = api.collab?.shareAddress?.();  // sync: usable inside a files.onSave hook
+const live = await api.collab?.probe?.(addr!);               // 'live' | 'ended' | 'unknown' | 'unreachable'
+const out = await api.collab?.join?.(addr!, { intoDoc: docUid }); // PluginJoinOutcome
+```
+
+- `current().server` is filled only with `collab.server`. The session key is never exposed.
+- `localRecord(roomId)` says whether this machine was in the room before. When its `docId` matches an opened file's, CardMirror itself offers Rejoin / Leave, so don't prompt as well.
+- `probe` never joins or shows the user as present. Results are cached per session for a minute.
+- `join(…, { intoDoc })` replaces a clean open document with the session while keeping its file, so saving writes the live copy back. One join per plugin at a time.
+- Result types are growing unions. Read a `PluginJoinOutcome` you don't know as a failure, a `PluginCrossServer` you don't know as `'off'`, and `'unknown'` as "can't tell".
+
+#### Reading documents (`doc.read` → `api.doc.read`)
+
+```ts
+const snap = api.doc?.read?.(docUid); // null when no such doc is open
+snap?.outline;   // [{ id, type: 'pocket'|'hat'|'block'|'tag'|'analytic', level: 1-4, text }]
+snap?.cards;     // [{ headingId, kind: 'card'|'analytic', heading, cite, citeParagraphs, body, bodyRead, undertags }]
+snap?.stats;     // word counts, incl. readAloudWords { body, other }
+```
+
+All text is plain. `cite` is the short cite (cite-formatted text), and `citeParagraphs` are the full cite paragraphs. Live views and linked copies are skipped, because their content lives elsewhere. The call is cheap enough to make on every `events.onDocChange`. Heading ids are what `doc.insert({ at: { after } })`, `doc.jumpTo` and `annotations.set` take. An id is `null` on a heading that doesn't have one yet.
+
+#### Adding content (`doc.edit` → `api.doc.insert`)
+
+```ts
+const r = await api.doc?.insert?.({
+  text: 'Line one\nLine two',   // lines become paragraphs / headings; ≤ 100,000 chars
+  role: 'card',                 // 'pocket'|'hat'|'block'|'tag'|'analytic'|'body'|'card'|'cite'|'inline'
+  at: { after: headingId },     // 'cursor' (default) | 'end' | { after: headingId }
+  newParagraph: true,           // default true
+  docUid,
+});
+// { ok: true } | { ok: false, error: 'no-doc'|'read-only'|'spectator'|'not-found'|'mirrored'|'locked'|'bad-request' }
+```
+
+Each call is one undo step, and Repeat (Mod-Y) never replays it. An insert is refused, never silently dropped, in read mode, for spectators, inside live views and linked copies, and in AI-locked regions. `{ after: id }` inserts at the end of that heading's section or card.
+
+##### Formatted paragraphs (`paragraphs`)
+
+Instead of `text`, pass `paragraphs`: one entry per paragraph, using the same span format `doc.read(…, { formatting: true })` returns. A card you read can go back in unchanged. Check `api.supports?.('doc.insert.paragraphs')` first, because older builds refuse the call with `bad-request`.
+
+```ts
+const r = await api.doc?.insert?.({
+  paragraphs: [
+    { role: 'block', text: 'Advantage two' },
+    { role: 'tag',   text: 'Warming is real' },
+    { role: 'cite',  text: 'Smith 24, professor', formatting: [{ from: 0, to: 8, style: 'cite' }] },
+    { role: 'body',  text: 'Read this, not this.',
+      formatting: [{ from: 0, to: 9, style: 'highlight', color: 'yellow' }, { from: 0, to: 9, style: 'underline' }] },
+  ],
+  at: 'end',
+});
+// { ok: true, ignoredStyles?: string[] } | { ok: false, error }
+```
+
+- `role` is `'pocket' | 'hat' | 'block' | 'tag' | 'analytic' | 'cite' | 'body' | 'undertag'`. A `tag` starts a card and an `analytic` starts an analytic unit. The `cite`, `body` and `undertag` entries after it go inside that card or unit, until the next heading.
+- `cite`, `body` and `undertag` entries **before** the first heading go where `role: 'card'` text goes: into the card at the target, or as plain paragraphs outside a card. The headings and cards that follow are placed at the nearest outline slot, the same place a dragged heading would land, so they never split a card.
+- `text` is one paragraph, with no line breaks. Spans use `[from, to)` offsets into `text`. Different styles may overlap.
+- `cite` and `emphasis` can't overlap on the same characters. Where they do, `emphasis` wins. Either one replaces `underline` in body text, matching what the editor does.
+- An unknown highlight color becomes yellow. `shading` needs `#rrggbb`.
+- A style this build doesn't know is skipped, and its name is listed in `ignoredStyles`. It is never applied silently.
+- Each paragraph carries only the formatting you send. Text without spans is plain.
+- The whole call is one undo step. Heading ids are new: `headingId`s from a card you read are never reused.
+- Any of these makes the call `bad-request`: both `text` and `paragraphs`, an empty or non-array `paragraphs`, more than 2,000 entries, more than 100,000 characters in total, an unknown role, a line break in `text`, or a span out of range.
+
+#### Opening new documents (`doc.create` → `api.doc.create`)
+
+```ts
+const r = await api.doc?.create?.({
+  title: 'Condensed 1AC',      // the unsaved doc's name; default 'Untitled'
+  paragraphs,                  // optional, the same shape as doc.insert({ paragraphs })
+});
+// { ok: true, docUid, ignoredStyles? } | { ok: false, error: 'unavailable' | 'needs-user-action' | 'bad-request' }
+```
+
+- The document opens unsaved and focused. The user decides whether and where to save it. Nothing is written to disk.
+- In the three-pane workspace it opens as a new tab in the focused slot, and `docUid` works with every other method. In single-document mode on desktop it opens in a **new window**: `docUid` names it, but methods in this window can't reach it. The web version's single-document mode can't open another document, so it returns `unavailable`.
+- Like `doc.jumpTo`, it only works within 10 seconds of a trigger for your plugin, and otherwise returns `needs-user-action`.
+- `title` is at most 120 characters. Path separators and control characters become spaces.
+- `paragraphs` follows the `doc.insert` rules. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
+- `doc.create` needs neither `doc.read` nor `doc.edit`. It never touches a document that is already open.
+
+#### Events (`doc.events` → `api.events`)
+
+```ts
+const off = api.events?.onDocChange((e) => {/* e.docUid, e.fromCollaborator */}); // debounced ~250 ms per doc
+api.events?.onSelectionChange((e) => {/* e.docUid */});                          // debounced ~150 ms per doc
+api.events?.onFocusChange((e) => {/* e.docUid, or null (e.g. the home screen) */});
+api.events?.onDocOpen((e) => {/* e.docUid */});  // also once per doc already open when you register
+api.events?.onDocClose((e) => {/* e.docUid: forget anything you keep for it */});
+```
+
+Events say **that** something happened, never what changed. Read the document again (with `doc.read`) if you need the content. `fromCollaborator` is true only when every change in the batch came from a co-editing partner. Each `on*` returns an unsubscribe. Call it in your `activate` cleanup.
+
+- `onDocOpen` fires for every document that opens in this window: new, opened from a file, recovered, or a co-editing session. It also fires once for each document already open when you register, after your `activate` returns. `files.onOpen`, by contrast, fires only for files that carry your own data.
+- `onDocClose` fires when a document in this window closes, or when single-document mode replaces it with another (close first, then open). After it, that `docUid` means nothing. A pending `onDocChange` / `onSelectionChange` for the doc is dropped. Neither event fires when the window or the app quits, so don't rely on `onDocClose` to save anything.
+- Neither event is debounced. They're older-build-safe through the usual `api.events?.onDocOpen?.(…)` check.
+
+#### Side panel (`ui.panel` → `api.panel`)
+
+```ts
+const panel = api.panel?.get({ title: 'Cite problems' }); // same handle on every call
+panel?.el.replaceChildren(render());
+panel?.show();                    // open the panel column on your tab
+panel?.onVisibilityChange((v) => { if (v) refresh(); });
+```
+
+`get` creates the panel hidden on the first call and returns the same handle after that. Render into `el`, which CardMirror empties when the plugin loses `ui.panel`. `hide()` closes the column only if your tab is the one showing. `isVisible()` means the column is open **and** your tab is active. The tab always shows your plugin's name next to `setTitle`'s text.
+
+##### Theme tokens
+
+Style your UI with these CSS custom properties. They follow light and dark mode, the color-vision presets and the user's own colors. They are a stable contract: never renamed or removed, only added to. They're defined on `:root`, so they work in the panel and in any other DOM your plugin adds. CardMirror's internal `--pmd-*` variables are **not** part of the API and may change in any release, including upstream merges.
+
+| Token | Use |
+| --- | --- |
+| `--plugin-bg` | Panel background |
+| `--plugin-surface` | Raised surfaces: cards, inputs, popovers |
+| `--plugin-text` | Body text |
+| `--plugin-text-muted` | Secondary text, hints |
+| `--plugin-border` | Borders and dividers |
+| `--plugin-accent` | Links, primary buttons, focus |
+| `--plugin-on-accent` | Text on `--plugin-accent` |
+| `--plugin-hover` | Hover background for rows and buttons |
+| `--plugin-danger` | Errors, destructive actions |
+| `--plugin-warning` | Warnings |
+| `--plugin-font` | The UI font family |
+
+Builds before them don't define the tokens, so give a fallback when you need one: `color: var(--plugin-text, #222)`.
+
+#### Right-click items (`ui.contextMenu` → `api.menu`)
+
+```ts
+const remove = api.menu?.add({
+  label: 'Verify this cite',
+  when: 'heading',   // 'always' (default) | 'selection' | 'heading'
+  run: (t) => verify(t.docUid, t.headingId), // t: { surface: 'text'|'outline', docUid, headingId, headingType, selectionText }
+});
+```
+
+At most 5 items per plugin, each labeled with your plugin's name. On the text surface, `headingId` is the heading governing the selection, which inside a card is the card's tag. On the outline surface, it is the row the user clicked.
+
+#### What gets read aloud (`PluginCard.bodyRead`, with `doc.read`)
+
+```ts
+const card = api.doc?.read?.()?.cards[0];
+card?.bodyRead; // e.g. [[[17, 31]], []] — one list per entry of card.body
+const read = card?.bodyRead?.[0]?.map(([from, to]) => card.body[0]!.slice(from, to));
+```
+
+Each card carries `bodyRead` next to `body`: for every body paragraph, the `[start, end)` character ranges of its text that are read aloud. That is highlighted text that isn't shaded, the same rule the read-aloud word count uses. Ranges are sorted, never overlap, and adjacent runs are merged, so a highlight color change mid-word stays one range. An empty list means nothing in that paragraph is read. Builds before it existed leave it out, so check `card.bodyRead !== undefined` and explain that the user needs a newer CardMirror. To mark a range with `annotations.set`, pass the paragraph's index and the exact text as `match`, with `occurrence` counted the way `String.indexOf` finds it (each search starts one character after the last hit).
+
+#### Formatting (`read(docUid, { formatting: true })`, with `doc.read`)
+
+```ts
+const snap = api.doc?.read?.(undefined, { formatting: true });
+const card = snap?.cards[0];
+card?.formatting?.body[0];
+// e.g. [{ from: 0, to: 12, style: 'underline' },
+//       { from: 4, to: 12, style: 'highlight', color: 'yellow' },
+//       { from: 6, to: 9,  style: 'emphasis' }]
+```
+
+With the option, every outline item gets `formatting: PluginTextSpan[]` and every card gets `formatting: { heading, citeParagraphs, body, undertags }`, span lists parallel to the card's text fields (one list per paragraph). A span is `{ from, to, style, color? }`: `[from, to)` character offsets into that paragraph's plain text, as with `bodyRead`.
+
+- `style` is `highlight`, `shading`, `underline`, `emphasis`, `cite`, `bold` or `italic`. It is a growing union, so skip values you don't know.
+- `color` is set on `highlight` (Word's color name: `yellow`, `cyan`, `green`, `magenta`, `blue`, `red`, `darkBlue`, `darkCyan`, `darkGreen`, `darkMagenta`, `darkRed`, `darkYellow`, `darkGray`, `lightGray`, `black`; treat an unknown name as yellow) and on `shading` (`#rrggbb`).
+- Spans of different styles overlap freely. Spans with the same style and color never overlap, and adjacent ones are merged. Lists are sorted by `from`.
+- Only direct formatting is reported. What a paragraph's own style implies (tags are bold, cite paragraphs are small) is not, so render each part with its usual look and apply spans on top.
+- The option costs a pass over every text run. Ask for it when you need it (an export, an analysis), not on every `events.onDocChange`.
+- Builds before it existed ignore the option. Check `api.supports?.('doc.read.formatting')` first, or `card.formatting !== undefined` after the call.
+
 <!-- permission-table:start -->
 <!-- Generated from src/editor/plugin-permissions.ts and src/editor/plugin-call-rules.ts. Do not edit by hand: run `npm run docs:permissions`. -->
 
@@ -473,16 +984,74 @@ if (r.status === 'granted') await r.api.collab?.join(address);
 | `collab.server` | low | See which co-editing server you use | `collab.server`, `collab.reach`, `collab.parseAddress` |
 | `collab.shareCode` | high | Read your session share codes | `collab.shareCode`, `collab.shareAddress` |
 | `collab.viewCode` | medium | Read your sessions’ view-only links | `collab.viewCode`, `collab.viewAddress` |
+| `doc.annotate` | low | Mark text in your documents | `annotations.set`, `annotations.clear` |
+| `doc.create` | low | Open new documents | `doc.create` |
 | `doc.edit` | high | Add content to your documents | `doc.insert` |
-| `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange` |
-| `doc.read` | medium | Read your open documents | `doc.read` |
+| `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange`, `events.onDocOpen`, `events.onDocClose` |
+| `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
+| `net.fetch` | high | Connect to websites | `net.fetch` |
 | `ui.contextMenu` | low | Add right-click menu items | `menu.add` |
 | `ui.dialogs` | low | Show dialogs | `ui.choose`, `ui.confirm` |
 | `ui.notices` | low | Post notices in the status bar | `notices.post` |
 | `ui.panel` | low | Show a side panel | `panel.get` |
 
 <!-- permission-table:end -->
+
+#### Jumping to a card (`doc.jumpTo`, with `doc.read`)
+
+```ts
+const r = await api.doc?.jumpTo?.({ headingId: card.headingId!, part: 'cite' });
+// r: { ok: true } | { ok: false, error: 'doc-not-open' | 'not-found' | 'bad-request' | 'needs-user-action' }
+```
+
+It moves the user's cursor, so it only works within 10 seconds of a trigger for your plugin. Triggers are the same as for permission prompts (see "Asking when a feature needs it"): the user running your command, clicking your menu item, notice button or panel, or a `files.onOpen` / `onFocusChange` / `onDocOpen` event. Outside that window it returns `needs-user-action` and the cursor stays put. Call it from the handler of what the user clicked, not from a timer or on load.
+
+Takes any heading id the plugin got from `doc.read` (`PluginCard.headingId`, an outline item's `id`) or from a menu target. It puts the cursor there and scrolls to it. `part: 'cite'` lands on the start of the card's first cite paragraph instead (the heading when it has none). `docUid` targets another open document. A document in a background tab is brought to the front first, so the user sees where the cursor went. Headings inside live views and linked copies are never targets.
+
+#### Marking text (`doc.annotate` → `api.annotations`)
+
+Spellcheck-style marks with a note. They are display-only: never saved, never synced to a co-editing session, never in undo. Each `set` **replaces** all of the plugin's marks in that document. Between calls they move with the user's edits, so re-set them from `events.onDocChange`.
+
+```ts
+const r = api.annotations?.set([
+  {
+    headingId: card.headingId!,      // from doc.read
+    part: 'cite',                    // 'heading' | 'cite' | 'body' | 'undertag'
+    index: 0,                        // which paragraph of that part (default 0)
+    match: 'Freelance writer',       // exact substring (default: the whole paragraph)
+    occurrence: 0,                   // which match (default 0)
+    severity: 'warning',             // 'error' | 'warning' | 'info'
+    message: 'Vague quals',          // ≤ 200 chars; hover + right-click
+    style: 'squiggle',               // optional: 'squiggle' | 'underline' | 'dotted' | 'tint' | 'box'
+    color: 'amber',                  // optional: 'red' | 'amber' | 'blue' | 'green' | 'purple' | 'gray'
+    key: 'quals:abc',                // optional, your own id
+    actions: [{ label: 'Ignore for this card', run: () => ignore(card) }], // ≤ 2
+  },
+], { docUid });
+// r: { ok: true, placed, unplaced } | { ok: false, error: 'no-doc' | 'hidden' }
+api.annotations?.clear({ docUid });
+```
+
+- Anchors use ids, never positions. One that doesn't land (heading gone, no such paragraph, match not found) is skipped and counted in `unplaced`. Mirrored content (live views, linked copies) is never marked.
+- `severity` sets the look unless you pass `style` / `color`: errors are red squiggles, warnings amber squiggles, info blue dots. Colors are theme colors picked by name, so they follow dark mode, the color-vision preset and the user's own color choices. There is no raw CSS.
+- Unknown fields and unknown `style` / `color` values are ignored, so a plugin written for a newer CardMirror degrades instead of failing. At most 2,000 marks per document. A non-array throws.
+- Right-clicking a mark shows its message labeled with your plugin's name, your actions, and **Hide markings from <plugin> in this document**. After that, `set` answers `hidden` in that document until CardMirror restarts. A misspelled word inside a mark keeps the spelling menu.
+- Revoking `doc.annotate` removes every mark the plugin made.
+
+#### Connecting to websites (`net.fetch` → `api.net`)
+
+```ts
+const r = await api.net?.fetch('https://api.crossref.org/works/10.1038/nature12373', {
+  headers: { Accept: 'application/json' },
+});
+if (r?.ok && r.status === 200) JSON.parse(r.body);
+```
+
+- Only https, and only the hosts in `networkHosts` (manifest **and** definition) that the user saw when they allowed `net.fetch`. Anything else, including a redirect that leaves those hosts, answers `{ ok: false, error: 'host-not-granted' }`. An update that adds hosts asks for `net.fetch` again.
+- `ok: true` means a reply arrived, whatever its status. Read `status`. Errors are a growing union: `host-not-granted`, `offline` (this build can't make requests), `timeout`, `too-large`, `network`, `bad-request`. Treat an unknown one like `network`.
+- Requests run in CardMirror's desktop process. They carry no cookies or credentials, `Cookie`, `Host`, `Proxy-*` and hop-by-hop headers are dropped, and the User-Agent is `CardMirror-Plugin/1` unless you set one. Methods are `GET`, `HEAD` and `POST`. The request body is a string of at most 1 MB, and replies are capped at 5 MB, decoded as UTF-8. `timeoutMs` defaults to 15000 and is at most 30000.
+- Anything you send can include the user's document text, and the consent copy says so. Send only what the feature needs, and never the user's identity unless they typed it into your settings for that purpose.
 
 ### Extraction rules
 

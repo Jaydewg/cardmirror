@@ -6,6 +6,7 @@
  * others.
  */
 import type { PluginPermissionRequestResult } from '../plugin-api.js';
+import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorView } from 'prosemirror-view';
 import type { PluginCollabBridge } from './collab.js';
 
@@ -15,8 +16,10 @@ export interface PluginApiDeps {
   getView(): EditorView | null;
   /** Live view of any pane in this window holding `docId` (focused or
    *  not), or null. Lets a jump land locally without the IPC hop even
-   *  when the target doc is in an unfocused pane. */
-  findViewForDocId(docId: string): EditorView | null;
+   *  when the target doc is in an unfocused pane. `raise` surfaces a
+   *  background pane, which a jump wants and the silent bridge routes
+   *  (`/replace`, `/insert-after`) must never ask for. */
+  findViewForDocId(docId: string, opts?: { raise?: boolean }): EditorView | null;
   /** Identity of the focused doc; docId null until minted. */
   getDocIdentity(): { docId: string | null; docTitle: string } | null;
   /** Mint + stamp a docId for the focused doc; null when no doc. */
@@ -28,6 +31,13 @@ export interface PluginApiDeps {
   viewForUid?(uid: string): EditorView | null;
   /** Identity of the doc with session uid `uid`, or null when not open. */
   docIdentityForUid?(uid: string): { docId: string | null; docTitle: string } | null;
+  /** Bring the open doc `uid` to the front of its pane, so a jump into a
+   *  background tab lands where the user can see it. Absent: no-op. */
+  raiseDoc?(uid: string): void;
+  /** `doc.create`: open `doc` as a new unsaved document named `title`
+   *  and focus it; resolves its session uid, or null where this build
+   *  can't open another document. Absent (tests, legacy callers): null. */
+  createDoc?(title: string, doc: PMNode): Promise<{ docUid: string } | null>;
   /** `collab.*` host bridge; absent where co-editing isn't available. */
   collab?: PluginCollabBridge;
   /** Whether the plugin holds `permission` RIGHT NOW (the registry's

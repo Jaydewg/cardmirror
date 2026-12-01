@@ -32,7 +32,7 @@ export interface SendResult {
   /** Recipients that failed (network / relay error). */
   fail: number;
   /** How many of `fail` were credential DECLINES (401/403) rather than
-   *  outages. Zero while the official relay runs ungated. */
+   *  outages. */
   authFail: number;
   /** Federation: how many of `fail` were cross-server sends this relay
    *  can't make (it doesn't federate, or refuses that server). Optional:
@@ -44,6 +44,8 @@ export interface SendResult {
   /** Federation: the relay's reason for the first cross-server refusal
    *  (`private-address`, `peer-not-federating`, …), for the toast. */
   peerReason?: string;
+  /** No relay is configured, so nothing was attempted. */
+  noRelay?: boolean;
 }
 
 /** The toast for a send's outcome — shared by the send pill and
@@ -58,6 +60,7 @@ export function sendOutcomeToast(label: string, res: SendResult): string {
       ? `Queued for ${label} — their server isn't reachable right now; it will be delivered if it comes back within a few hours`
       : `Sent to ${label} ✓`;
   }
+  if (res.noRelay) return `No relay set up. ${RELAY_FIX_PATH}`;
   const peerFail = res.peerFail ?? 0;
   if (peerFail > 0 && peerFail === res.fail) {
     const scope = res.ok === 0 ? '' : ` for ${peerFail} recipient(s)`;
@@ -93,7 +96,7 @@ class RelayClient {
   async send(
     recipientCodes: string[],
     item: SendItem,
-    opts?: { via?: string; minReceiverVersion?: string },
+    opts?: { via?: string; minReceiverVersion?: string; subject?: string },
   ): Promise<SendResult> {
     const targets = Array.from(new Set(recipientCodes.filter(Boolean)));
     if (targets.length === 0) return { ok: 0, fail: 0, authFail: 0 };
@@ -109,6 +112,7 @@ class RelayClient {
             item,
             via: opts?.via,
             minReceiverVersion: opts?.minReceiverVersion,
+            subject: opts?.subject,
           });
         } catch {
           return { ok: 0, fail: targets.length, authFail: 0 };
@@ -122,6 +126,7 @@ class RelayClient {
         item,
         via: opts?.via,
         minReceiverVersion: opts?.minReceiverVersion,
+        subject: opts?.subject,
       });
       // authFail ?? 0 keeps an older main (no decline counting) working.
       return {
@@ -131,6 +136,7 @@ class RelayClient {
         peerFail: res?.peerFail ?? 0,
         deferred: res?.deferred ?? 0,
         ...(res?.peerReason ? { peerReason: res.peerReason } : {}),
+        ...(res?.noRelay ? { noRelay: true } : {}),
       };
     } catch {
       return { ok: 0, fail: targets.length, authFail: 0 };

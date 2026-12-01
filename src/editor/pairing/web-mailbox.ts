@@ -44,6 +44,7 @@ import { formatPairingCode, parsePairingCode } from '../federation/address.js';
 import { acceptsVersionFlags, ensureRelayCapabilities, federationFor } from '../federation/relay-capabilities.js';
 import { appVersion } from '../install-info.js';
 import type { PairingConfigIpc, PairingInboxItemIpc, PairingSendIpc } from '../host/electron-host.js';
+import { cleanSubject } from './send-subject.js';
 import { inboxStore } from './inbox-store.js';
 
 const LEADER_LOCK = 'cardmirror-mailbox-leader';
@@ -69,6 +70,8 @@ interface InnerPayload {
   minReceiverVersion?: string;
   senderCode?: string;
   senderName?: string;
+  /** Optional subject of the send (send-subject.ts). */
+  subject?: string;
   via?: string;
   item?: { label?: unknown; type?: unknown; sliceJson?: unknown };
 }
@@ -193,6 +196,7 @@ async function processMessages(messages: RelayMessage[]): Promise<void> {
       senderName: typeof inner.senderName === 'string' ? inner.senderName : '',
       senderCode: senderCodeFor(inner.senderCode, m.viaRelay),
       via: typeof inner.via === 'string' && inner.via ? inner.via : undefined,
+      ...(cleanSubject(inner.subject) ? { subject: cleanSubject(inner.subject) } : {}),
       receivedAt: Date.now(),
       read: false,
     };
@@ -389,6 +393,9 @@ export async function webPairingSend(
           senderCode,
           senderName: config?.displayName ?? '',
           via: payload.via,
+          // Omitted when blank: a send with no subject is byte-for-byte
+          // what it was before subjects existed.
+          subject: cleanSubject(payload.subject) || undefined,
           item: {
             label: payload.item.label,
             type: payload.item.type,

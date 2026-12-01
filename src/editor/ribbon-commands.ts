@@ -39,13 +39,24 @@ import { Fragment, type Mark, type MarkType, type Node as PMNode, type ResolvedP
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { toggleMark } from 'prosemirror-commands';
-import { undo as historyUndo, redo as historyRedo } from 'prosemirror-history';
+import { docUndo as historyUndo, docRedo as historyRedo } from './doc-views.js';
 import { toggleReadingMarkerCommand } from './reading-marker.js';
 import { moveToHeadingOfType } from './word-selection-keymap.js';
 import { convertCardsToReadMode } from './convert-cards-to-read-mode.js';
+import { looksLikeBoldCite } from './read-mode-rules.js';
 import { openFootnoteEditor } from './footnote-popover.js';
 import { flipQuoteDirection } from './flip-quote-direction.js';
 import { refreshFileSearchIndex } from './file-index-refresh.js';
+import {
+  WINDOW_PLACE_ALIASES,
+  WINDOW_PLACE_COMMAND_IDS,
+  WINDOW_PLACE_COMMANDS,
+  WINDOW_PLACE_DEFAULT_KEYS,
+  WINDOW_PLACE_LABELS,
+  isWindowPlaceCommandId,
+  type WindowPlaceCommandId,
+  type WindowPlaceRequest,
+} from './window-placement-commands.js';
 import {
   isPluginCommandId,
   pluginCommandIds,
@@ -4144,6 +4155,67 @@ export function convertCitedAnalyticsToTags(): Command {
   });
 }
 
+/** Containers whose children can hold a cite slot (tag / undertag,
+ *  then the cite paragraph). */
+const BOLD_CITE_CONTAINERS = new Set(['card', 'analytic_unit']);
+
+/**
+ * Doc → Convert Bold Cites to Cite Style. A "fake cite" is a short cite
+ * (e.g. **Petian 21**) styled by hand as bold plain text instead of the
+ * Cite style, so its paragraph stays a `card_body`: read markers, cite
+ * checks and read-time estimates all read it as evidence. Read mode's
+ * bold-cite rule already DISPLAYS such text as a cite; this makes it
+ * one, using the same shape test (`looksLikeBoldCite`) but ignoring the
+ * read-mode setting.
+ *
+ * Only `card_body` paragraphs are touched — a `cite_paragraph` already
+ * has a real cite. In each qualifying paragraph the bold runs lose
+ * `bold` and gain `cite_mark`; the cite classifier then retypes the
+ * paragraph to `cite_paragraph` in the same dispatch. Scope is the
+ * selection when non-empty, else the whole doc (a paragraph counts if
+ * it overlaps the selection). Returns false when nothing qualifies.
+ */
+export function convertBoldCites(): Command {
+  return (state, dispatch) => {
+    const boldType = schema.marks['bold']!;
+    const citeType = schema.marks['cite_mark']!;
+    const sel = state.selection;
+    const from = sel.empty ? 0 : sel.from;
+    const to = sel.empty ? state.doc.content.size : sel.to;
+
+    const ranges: { from: number; to: number }[] = [];
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (!BOLD_CITE_CONTAINERS.has(node.type.name)) return true;
+      let prev: PMNode | null = null;
+      node.forEach((child, offset) => {
+        const childPos = pos + 1 + offset;
+        const inScope = childPos < to && childPos + child.nodeSize > from;
+        if (inScope && child.type.name === 'card_body' && looksLikeBoldCite(child, prev)) {
+          child.forEach((run, runOffset) => {
+            if (!run.isText || !boldType.isInSet(run.marks)) return;
+            const start = childPos + 1 + runOffset;
+            ranges.push({ from: start, to: start + run.nodeSize });
+          });
+        }
+        prev = child;
+      });
+      // Containers don't nest.
+      return false;
+    });
+    if (ranges.length === 0) return false;
+    if (!dispatch) return true;
+
+    // Marks never move positions, so the ranges stay valid in order.
+    const tr = state.tr;
+    for (const r of ranges) {
+      tr.removeMark(r.from, r.to, boldType);
+      tr.addMark(r.from, r.to, citeType.create());
+    }
+    dispatch(tr);
+    return true;
+  };
+}
+
 /**
  * Extract the current selection into a new `undertag` paragraph beneath
  * the enclosing card's tag, below any existing undertags. The original
@@ -4749,6 +4821,7 @@ export type RibbonCommandId =
   | 'saveWorkspace'
   | 'reopenWorkspace'
   | 'arrangeWindows'
+  | WindowPlaceCommandId
   | 'toggleCommentsVisible'
   | 'addCommentToSelection'
   | 'addNoteToSelection'
@@ -4781,6 +4854,7 @@ export type RibbonCommandId =
   | 'linkUrls'
   | 'convertAnalyticsToTags'
   | 'convertCitedAnalyticsToTags'
+  | 'convertBoldCites'
   | 'fixFormattingGaps'
   | 'insertTable'
   | 'addRowAfter'
@@ -4800,6 +4874,7 @@ export type RibbonCommandId =
   | 'saveReadDoc'
   | 'saveMarkedCards'
   | 'toggleAutosave'
+  | 'newWindow'
   | 'newSpeechDocument'
   | 'markActiveAsSpeech'
   | 'sendToSpeechAtCursor'
@@ -4817,6 +4892,8 @@ export type RibbonCommandId =
   | 'insertReceivedAtCursor'
   | 'insertReceivedAtEnd'
   | 'previewReceived'
+  | 'openInbox'
+  | 'openArchive'
   // Select / copy the cursor's enclosing structure (the current card /
   // analytic_unit / heading + its subtree), reusing the send-to-*
   // bounds logic but keyed off the cursor — any active selection is
@@ -4843,6 +4920,7 @@ export type RibbonCommandId =
   // current selection as a named, tagged snippet (no default binding);
   // the search palette opens on Mod-Shift-Space.
   | 'addQuickCard'
+  | 'addQuickCardFromFile'
   | 'manageQuickCards'
   | 'openQuickCardSearch'
   | 'collabStartSession'
@@ -5039,6 +5117,7 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'saveWorkspace',
   'reopenWorkspace',
   'arrangeWindows',
+  ...WINDOW_PLACE_COMMAND_IDS,
   'toggleCommentsVisible',
   'addCommentToSelection',
   'addNoteToSelection',
@@ -5071,6 +5150,7 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'linkUrls',
   'convertAnalyticsToTags',
   'convertCitedAnalyticsToTags',
+  'convertBoldCites',
   'fixFormattingGaps',
   'insertTable',
   'addRowAfter',
@@ -5090,6 +5170,7 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'saveReadDoc',
   'saveMarkedCards',
   'toggleAutosave',
+  'newWindow',
   'newSpeechDocument',
   'markActiveAsSpeech',
   'sendToSpeechAtCursor',
@@ -5107,6 +5188,8 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'insertReceivedAtCursor',
   'insertReceivedAtEnd',
   'previewReceived',
+  'openInbox',
+  'openArchive',
   'selectCurrentHeading',
   'deleteCurrentHeading',
   'nextPocket',
@@ -5123,6 +5206,7 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'copyCurrentHeading',
   'copyCardsWithMatchingCite',
   'addQuickCard',
+  'addQuickCardFromFile',
   'manageQuickCards',
   'openQuickCardSearch',
   'collabStartSession',
@@ -5272,6 +5356,7 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   saveWorkspace: 'Save Workspace',
   reopenWorkspace: 'Reopen Last Workspace',
   arrangeWindows: 'Arrange Windows',
+  ...WINDOW_PLACE_LABELS,
   toggleCommentsVisible: 'Show / Hide Comments',
   addCommentToSelection: 'Add Comment to Selection',
   addNoteToSelection: 'Add Note to Selection',
@@ -5304,6 +5389,7 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   linkUrls: 'Link URLs',
   convertAnalyticsToTags: 'Convert Analytics to Tags',
   convertCitedAnalyticsToTags: 'Convert Cited Analytics to Tags',
+  convertBoldCites: 'Convert Bold Cites to Cite Style',
   fixFormattingGaps: 'Fix Formatting Gaps',
   insertTable: 'Insert Table',
   addRowAfter: 'Insert Row Below',
@@ -5323,6 +5409,7 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   saveReadDoc: 'Save Read Doc',
   saveMarkedCards: 'Save Marked Cards',
   toggleAutosave: 'Toggle Autosave',
+  newWindow: 'New Window',
   newSpeechDocument: 'New Speech Document',
   markActiveAsSpeech: 'Mark / Unmark Active Doc as the Speech Doc',
   sendToSpeechAtCursor: 'Send to Speech (At Cursor)',
@@ -5340,6 +5427,8 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   insertReceivedAtCursor: 'Insert Received Card (At Cursor)',
   insertReceivedAtEnd: 'Insert Received Card (At End)',
   previewReceived: 'Preview Received Card',
+  openInbox: 'Open Inbox',
+  openArchive: 'Open Archive',
   selectCurrentHeading: 'Select Current Heading',
   deleteCurrentHeading: 'Delete Current Heading',
   nextPocket: 'Go to Next Pocket',
@@ -5356,6 +5445,7 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   copyCurrentHeading: 'Copy Current Heading',
   copyCardsWithMatchingCite: 'Copy All Cards With Matching Cite',
   addQuickCard: 'Add Quick Card',
+  addQuickCardFromFile: 'Add Quick Card from File',
   manageQuickCards: 'Manage Quick Cards',
   openQuickCardSearch: 'Search Everything',
   collabStartSession: 'Start Collaboration Session',
@@ -5504,13 +5594,16 @@ export const RIBBON_COMMAND_ALIASES: Partial<Record<RibbonCommandId, readonly st
   aiCitePromptPreset9: ['cite prompt', 'cite preset', 'prompt preset', 'preset 9'],
   aiCitePromptPreset10: ['cite prompt', 'cite preset', 'prompt preset', 'preset 10'],
   convertCardsToReadMode: ['zap card', 'zap cards'],
+  convertBoldCites: ['fake cite', 'fake cites', 'bold cite', 'bolded cite', 'fix cites', 'cite style'],
   toggleReadMode: ['show read mode', 'hide read mode', 'invisibility mode'],
   toggleReaderView: ['reading view', 'reader view', 'paginated view', 'read view', 'book view', 'columns'],
   openContainingFolder: ['reveal in finder', 'show in folder', 'show in explorer', 'reveal file', 'file location', 'containing folder'],
   saveWorkspace: ['save session', 'save open documents', 'remember open documents', 'save tabs'],
   reopenWorkspace: ['restore session', 'reopen session', 'open previous session', 'reopen last session', 'restore workspace', 'reopen documents', 'reopen tabs'],
   arrangeWindows: ['window arranger', 'arrange for speech', 'tile windows', 'speech doc side by side', 'split screen', 'organize windows'],
+  ...WINDOW_PLACE_ALIASES,
   toggleAutosave: ['enable autosave', 'disable autosave', 'turn on autosave', 'turn off autosave'],
+  newWindow: ['new view', 'second view', 'split view', 'open another view of this document', 'duplicate window'],
   markActiveAsSpeech: ['toggle speech doc', 'set speech document'],
   // vague / Word-flavored labels
   clearToNormal: ['clear formatting', 'remove formatting', 'clear to normal'],
@@ -5541,6 +5634,8 @@ export const RIBBON_COMMAND_ALIASES: Partial<Record<RibbonCommandId, readonly st
   insertReceivedAtCursor: ['add received card at cursor'],
   insertReceivedAtEnd: ['add received card at end'],
   previewReceived: ['preview last received', 'preview most recent received', 'look at received card', 'show received card'],
+  openInbox: ['inbox', 'received cards', 'show inbox', 'messages', 'received messages'],
+  openArchive: ['archive', 'archived cards', 'show archive', 'archived messages'],
   moveContainerUp: ['move up', 'move card up', 'move section up', 'reorder up', 'shift up'],
   moveContainerDown: ['move down', 'move card down', 'move section down', 'reorder down', 'shift down'],
   goHome: ['start screen', 'welcome screen', 'dashboard'],
@@ -5715,6 +5810,9 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   saveWorkspace: '',
   reopenWorkspace: '',
   arrangeWindows: '',
+  // Move / Snap Window: unbound too — the OS usually owns Win+Arrow and
+  // Ctrl+Fn+Arrow, so users pick chords that fit their platform.
+  ...WINDOW_PLACE_DEFAULT_KEYS,
   toggleCommentsVisible: '',
   addCommentToSelection: '',
   addNoteToSelection: 'Mod-Shift-n',
@@ -5751,6 +5849,7 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   linkUrls: '',
   convertAnalyticsToTags: '',
   convertCitedAnalyticsToTags: '',
+  convertBoldCites: '',
   fixFormattingGaps: '',
   // Table commands — no default keys; bind via the keybinding editor.
   insertTable: '',
@@ -5777,6 +5876,7 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   saveReadDoc: '',
   saveMarkedCards: 'Mod-Alt-m',
   toggleAutosave: '',
+  newWindow: '',
   insertLiveZone: '',
   insertSelfLiveZone: '',
   insertInDocCopy: '',
@@ -5798,6 +5898,8 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   insertReceivedAtCursor: 'Mod-p',
   insertReceivedAtEnd: 'Mod-Alt-p',
   previewReceived: '',
+  openInbox: '',
+  openArchive: '',
   selectCurrentHeading: 'Alt-a',
   deleteCurrentHeading: '',
   // No defaults: PageUp / PageDown already jump by any heading.
@@ -5815,6 +5917,7 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   copyCurrentHeading: '',
   copyCardsWithMatchingCite: '',
   addQuickCard: '',
+  addQuickCardFromFile: '',
   manageQuickCards: '',
   openQuickCardSearch: 'Mod-Shift-Space',
   collabStartSession: '',
@@ -6010,6 +6113,10 @@ export interface RibbonContext {
   /** Arrange Windows: speech doc on one side, everything else on the
    *  other (three-pane: into slots). Desktop only. */
   arrangeWindows: () => void;
+  /** Move / Snap Window: place THIS OS window on its display (desktop
+   *  only; acts on the window in the three-pane workspace too). One
+   *  hook for all 23 commands — the request says which. */
+  placeWindow: (req: WindowPlaceRequest) => void;
   openShortcutsReference: () => void;
   toggleCommentsVisible: () => void;
   addCommentToSelection: () => void;
@@ -6065,6 +6172,8 @@ export interface RibbonContext {
   saveReadDoc: () => void;
   saveMarkedCards: () => void;
   toggleAutosave: () => void;
+  /** Open another view of the active document (Word's New Window). */
+  newWindow: () => void;
   /** Speech-doc commands (Verbatim's `Paperless.SendToSpeech` family).
    *  All four are wired via the speech-doc registry — when the host
    *  hasn't installed a real implementation, the defaults are
@@ -6094,6 +6203,9 @@ export interface RibbonContext {
   /** Open the most-recently-received card in the preview without
    *  inserting it. */
   previewReceived: () => void;
+  /** Open the Inbox window (everything received), or its Archive tab. */
+  openInbox: () => void;
+  openArchive: () => void;
   /** Select / copy the cursor's enclosing structure (the current
    *  card / analytic_unit / heading + subtree). Keyed off the cursor;
    *  any active selection is ignored. */
@@ -6112,6 +6224,9 @@ export interface RibbonContext {
   /** Save the current selection as a named, tagged quick card
    *  (opens the Add dialog). No-op + toast if the selection is empty. */
   addQuickCard: () => void;
+  /** Make a quick card that points at a header in a file (its content
+   *  is read from the file whenever the card is used). */
+  addQuickCardFromFile: () => void;
   /** Open the Quick Cards manager (browse/edit the saved library). */
   manageQuickCards: () => void;
   /** Open the floating quick-card search palette. Works with no
@@ -6245,6 +6360,7 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   saveWorkspace: () => {},
   reopenWorkspace: () => {},
   arrangeWindows: () => {},
+  placeWindow: () => {},
   openShortcutsReference: () => {},
   toggleCommentsVisible: () => {},
   addCommentToSelection: () => {},
@@ -6279,6 +6395,7 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   saveReadDoc: () => {},
   saveMarkedCards: () => {},
   toggleAutosave: () => {},
+  newWindow: () => {},
   newSpeechDocument: () => {},
   markActiveAsSpeech: () => {},
   sendToSpeechAtCursor: () => {},
@@ -6291,6 +6408,8 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   insertReceivedAtCursor: () => {},
   insertReceivedAtEnd: () => {},
   previewReceived: () => {},
+  openInbox: () => {},
+  openArchive: () => {},
   sendToSpeechAtEnd: () => {},
   selectCurrentHeading: () => {},
   deleteCurrentHeading: () => {},
@@ -6298,6 +6417,7 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   copyCardsWithMatchingCite: () => {},
   resetDefaultColors: () => {},
   addQuickCard: () => {},
+  addQuickCardFromFile: () => {},
   manageQuickCards: () => {},
   openQuickCardSearch: () => {},
   collabStartSession: () => {},
@@ -6371,6 +6491,17 @@ function startSpeechPreset(idx: number): void {
 }
 
 function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
+  // The 23 Move / Snap Window commands share one hook; the table says
+  // which request each sends. Resolved here so the switch below stays
+  // exhaustive over the hand-written ids.
+  if (isWindowPlaceCommandId(id)) {
+    const req = WINDOW_PLACE_COMMANDS[id].request;
+    return (_state, dispatch) => {
+      if (!dispatch) return true;
+      ctx.placeWindow(req);
+      return true;
+    };
+  }
   switch (id) {
     // Resolved per press, not per build: the routing depends on which
     // document has focus (see RibbonContext.undoCommand).
@@ -6748,6 +6879,8 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
       return convertAnalyticsToTags();
     case 'convertCitedAnalyticsToTags':
       return convertCitedAnalyticsToTags();
+    case 'convertBoldCites':
+      return convertBoldCites();
     case 'fixFormattingGaps':
       return fixFormattingGaps(ctx.effectivePtForNode);
     case 'insertTable':
@@ -6820,6 +6953,12 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
       return (_state, dispatch) => {
         if (!dispatch) return true;
         ctx.toggleAutosave();
+        return true;
+      };
+    case 'newWindow':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.newWindow();
         return true;
       };
     case 'newSpeechDocument':
@@ -6973,6 +7112,18 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
         ctx.previewReceived();
         return true;
       };
+    case 'openInbox':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.openInbox();
+        return true;
+      };
+    case 'openArchive':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.openArchive();
+        return true;
+      };
     case 'nextPocket':
       return moveToHeadingOfType('pocket', 'next');
     case 'prevPocket':
@@ -7017,6 +7168,12 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
       return (_state, dispatch) => {
         if (!dispatch) return true;
         ctx.resetDefaultColors();
+        return true;
+      };
+    case 'addQuickCardFromFile':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.addQuickCardFromFile();
         return true;
       };
     case 'addQuickCard':

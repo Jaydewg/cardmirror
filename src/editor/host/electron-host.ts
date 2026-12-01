@@ -11,6 +11,7 @@
 import type { LearnOp } from '../learn-store.js';
 import type { MenuRecentsPayload } from '../menu-recents.js';
 import type { UpdateChipState } from '../update-chip.js';
+import type { WindowPlaceRequest } from '../window-placement-commands.js';
 import type { DiskBase, CloudProvider } from './types.js';
 export type ClaimResult = 'fresh' | 'journaled' | 'changed' | 'unknown';
 import type {
@@ -86,7 +87,7 @@ export interface PairingConfigIpc {
   /** Poll cadence in seconds (fallback polling against legacy relays;
    *  floored to 5 min as the catch-up cadence while push-streaming). */
   pollSeconds: number;
-  /** Self-hosted relay base URL ('' = the official relay). */
+  /** Relay base URL ('' = none configured). */
   relayUrl?: string;
   /** Bearer for a self-hosted relay ('' = the baked official token). */
   relayToken?: string;
@@ -103,6 +104,8 @@ export interface PairingSendIpc {
   /** Per-message compatibility floor override (session invites carry the
    *  first invite-aware version; cards keep the config-level floor). */
   minReceiverVersion?: string;
+  /** Optional subject for this send (send-subject.ts). */
+  subject?: string;
 }
 export interface PairingInboxItemIpc {
   id: string;
@@ -112,6 +115,14 @@ export interface PairingInboxItemIpc {
   senderName: string;
   senderCode: string;
   via?: string;
+  /** The sender's subject for this send, when they gave one. */
+  subject?: string;
+  /** The user's private note on this item (Inbox). */
+  note?: string;
+  /** Moved to the Archive. */
+  archived?: boolean;
+  /** The user's own tags on this item (Inbox). */
+  tags?: string[];
   receivedAt: number;
   read: boolean;
 }
@@ -221,11 +232,14 @@ interface ElectronAPI {
   pluginInstallInspect?(ref: string): Promise<Record<string, unknown>>;
   pluginBrowse?(): Promise<Record<string, unknown>>;
   /** `granted` = the consented permissions (omitted = keep the prior
-   *  consent on an update, none on a fresh install). */
-  pluginInstallCommit?(token: string, granted?: string[]): Promise<Record<string, unknown>>;
+   *  consent on an update, none on a fresh install). `networkHosts` =
+   *  the `net.fetch` hosts consented to (omitted = keep the prior ones
+   *  ∩ the new request). */
+  pluginInstallCommit?(token: string, granted?: string[], networkHosts?: string[]): Promise<Record<string, unknown>>;
   /** Change an installed plugin's consented permissions (clamped
-   *  main-side to its manifest's request). */
-  pluginSetPermissions?(id: string, granted: string[]): Promise<Record<string, unknown>>;
+   *  main-side to its manifest's request), and optionally its consented
+   *  `net.fetch` hosts. */
+  pluginSetPermissions?(id: string, granted: string[], networkHosts?: string[]): Promise<Record<string, unknown>>;
   pluginInstallDiscard?(token: string): Promise<void>;
   pluginCommunityInstalls?(on: boolean): Promise<void>;
   pluginList?(): Promise<unknown[]>;
@@ -287,6 +301,7 @@ interface ElectronAPI {
    *  arrives via the `cardmirror:file-index-port` window message (see
    *  file-search-client.ts). Optional: older shells lack the service. */
   requestFileIndexPort?: () => void;
+  requestDocHostPort?: () => void;
   writeFileAtPath(
     filePath: string,
     bytes: Uint8Array,
@@ -324,6 +339,7 @@ interface ElectronAPI {
   isFirstWindow(): Promise<boolean>;
   isAppQuitting?(): boolean;
   arrangeWindows?(opts: { side: 'left' | 'right'; speechPct: number }): Promise<{ speechFound: boolean; arranged: number }>;
+  placeWindow?(req: WindowPlaceRequest): Promise<{ done: boolean }>;
   /** Report this window's workspace mode to main (multi-pane vs
    *  single-pane) so the OS "Open with…" path can reuse a multi-pane
    *  window's slot picker instead of spawning a blank window. */
@@ -388,13 +404,17 @@ interface ElectronAPI {
   pairingRegenerateKey?(): Promise<{ ownCode: string }>;
   pairingSend?(
     payload: PairingSendIpc,
-  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string }>;
+  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string; noRelay?: true }>;
   pairingInboxList?(): Promise<PairingInboxItemIpc[]>;
   pairingInboxRemove?(id: string): Promise<void>;
   pairingInboxClear?(): Promise<void>;
   pairingInboxMarkAllRead?(): Promise<void>;
   /** Mark one inbox card read (absent on preloads older than this). */
   pairingInboxMarkRead?(id: string): Promise<void>;
+  pairingInboxSetNote?(id: string, note: string): Promise<void>;
+  pairingInboxSetArchived?(id: string, archived: boolean): Promise<void>;
+  pairingInboxSetTags?(id: string, tags: string[]): Promise<void>;
+  pairingInboxSetSubject?(id: string, subject: string): Promise<void>;
   /** Baked relay endpoint from the main process (same base + shared
    *  token card sharing uses) — the renderer-side rooms client falls
    *  back to this when no settings/dev override is present. Optional so
@@ -446,7 +466,7 @@ interface ElectronAPI {
   openPathCheck(path: string): Promise<{ takenByOther: boolean }>;
   openPathRegister(
     path: string,
-    opts?: { journaledBase?: DiskBase | null },
+    opts?: { journaledBase?: DiskBase | null; inherit?: boolean },
   ): Promise<{ claim: ClaimResult; provider: CloudProvider | null } | null>;
   openPathRelease(path: string): Promise<void>;
   cloudProvider(path: string): Promise<CloudProvider | null>;
@@ -491,9 +511,12 @@ interface ElectronAPI {
   /** Run a manual auto-update check (mirrors Help → Check for
    *  Updates…). Resolves with a status the UI can render. */
   checkForUpdates(): Promise<{
-    status: 'latest' | 'updating' | 'error' | 'dev';
+    status: 'latest' | 'updating' | 'error' | 'dev' | 'store';
     message?: string;
   }>;
+  /** Microsoft Store install (updates come from the Store). Optional:
+   *  an older preload lacks it, which reads as "not a Store build". */
+  isStoreBuild?: boolean;
   /** Trigger a silent at-launch update check. Same network call as
    *  `checkForUpdates`, but the main process suppresses the
    *  "you're on the latest" / "couldn't check" dialogs that the
@@ -574,6 +597,16 @@ interface ElectronAPI {
   pluginJump?(source: string): Promise<Record<string, unknown>>;
   flowApps?(): Promise<unknown[]>;
   flowPost?(appId: string, route: string, body: unknown): Promise<Record<string, unknown>>;
+  /** `api.net.fetch`, run in main (plugin-caps/net.ts). `hosts` = the
+   *  plugin's granted hosts, re-checked on every redirect hop. */
+  pluginFetch?(req: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+    hosts: string[];
+  }): Promise<Record<string, unknown>>;
   onExternalJumpRequest?(
     handler: (req: { requestId: string; source: string }) => void,
   ): () => void;
@@ -699,11 +732,11 @@ export class ElectronHost implements Host {
       (await api().pluginBrowse?.()) ?? { ok: false, error: 'This build has no plugin directory.' }
     );
   }
-  async pluginInstallCommit(token: string, granted?: string[]): Promise<Record<string, unknown>> {
-    return (await api().pluginInstallCommit?.(token, granted)) ?? { ok: false, error: 'unsupported' };
+  async pluginInstallCommit(token: string, granted?: string[], networkHosts?: string[]): Promise<Record<string, unknown>> {
+    return (await api().pluginInstallCommit?.(token, granted, networkHosts)) ?? { ok: false, error: 'unsupported' };
   }
-  async pluginSetPermissions(id: string, granted: string[]): Promise<Record<string, unknown>> {
-    return (await api().pluginSetPermissions?.(id, granted)) ?? { ok: false, error: 'unsupported' };
+  async pluginSetPermissions(id: string, granted: string[], networkHosts?: string[]): Promise<Record<string, unknown>> {
+    return (await api().pluginSetPermissions?.(id, granted, networkHosts)) ?? { ok: false, error: 'unsupported' };
   }
   async pluginInstallDiscard(token: string): Promise<void> {
     await api().pluginInstallDiscard?.(token);
@@ -747,6 +780,7 @@ export class ElectronHost implements Host {
   readonly pluginJump? = api().pluginJump?.bind(api());
   readonly flowApps? = api().flowApps?.bind(api());
   readonly flowPost? = api().flowPost?.bind(api());
+  readonly pluginFetch? = api().pluginFetch?.bind(api());
 
   async openFile(opts: OpenFileOptions = {}): Promise<OpenedFile | null> {
     const result = await api().openFile({ filters: opts.filters ?? [] });
@@ -938,6 +972,15 @@ export class ElectronHost implements Host {
     return api().listFilesRecursive(dir, ext);
   }
 
+  /** Ask for a port to the document host; false when this build's
+   *  preload has none. */
+  requestDocHostPort(): boolean {
+    const fn = api().requestDocHostPort;
+    if (typeof fn !== 'function') return false;
+    fn();
+    return true;
+  }
+
   /** Kick the file-index-port hand-off. Returns whether the shell
    *  supports the service (older preloads don't — file search then
    *  reads as unavailable, like an empty roots list). */
@@ -1063,6 +1106,13 @@ export class ElectronHost implements Host {
   async arrangeWindows(opts: { side: 'left' | 'right'; speechPct: number }): Promise<{ speechFound: boolean; arranged: number } | null> {
     const fn = api().arrangeWindows;
     return fn ? await fn(opts) : null;
+  }
+
+  /** Move / Snap Window: place this OS window on its display. Null on an
+   *  older preload without the channel. */
+  async placeWindow(req: WindowPlaceRequest): Promise<{ done: boolean } | null> {
+    const fn = api().placeWindow;
+    return fn ? await fn(req) : null;
   }
 
   isAppQuitting(): boolean {
@@ -1213,7 +1263,7 @@ export class ElectronHost implements Host {
 
   async pairingSend(
     payload: PairingSendIpc,
-  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string }> {
+  ): Promise<{ ok: number; fail: number; authFail?: number; peerFail?: number; deferred?: number; peerReason?: string; noRelay?: true }> {
     return (
       (await api().pairingSend?.(payload)) ?? { ok: 0, fail: payload.recipientCodes.length }
     );
@@ -1237,6 +1287,22 @@ export class ElectronHost implements Host {
 
   async pairingInboxMarkRead(id: string): Promise<void> {
     await api().pairingInboxMarkRead?.(id);
+  }
+
+  async pairingInboxSetNote(id: string, note: string): Promise<void> {
+    await api().pairingInboxSetNote?.(id, note);
+  }
+
+  async pairingInboxSetTags(id: string, tags: string[]): Promise<void> {
+    await api().pairingInboxSetTags?.(id, tags);
+  }
+
+  async pairingInboxSetArchived(id: string, archived: boolean): Promise<void> {
+    await api().pairingInboxSetArchived?.(id, archived);
+  }
+
+  async pairingInboxSetSubject(id: string, subject: string): Promise<void> {
+    await api().pairingInboxSetSubject?.(id, subject);
   }
 
   async collabRelayDefaults(): Promise<{ url: string; token: string; routingCode?: string }> {
@@ -1334,7 +1400,7 @@ export class ElectronHost implements Host {
 
   async openPathRegister(
     path: string,
-    opts?: { journaledBase?: DiskBase | null },
+    opts?: { journaledBase?: DiskBase | null; inherit?: boolean },
   ): Promise<{ claim: ClaimResult; provider: CloudProvider | null } | null> {
     const fn = api().openPathRegister;
     return (await fn(path, opts)) ?? null;
@@ -1437,10 +1503,14 @@ export class ElectronHost implements Host {
   }
 
   async checkForUpdates(): Promise<{
-    status: 'latest' | 'updating' | 'error' | 'dev';
+    status: 'latest' | 'updating' | 'error' | 'dev' | 'store';
     message?: string;
   }> {
     return api().checkForUpdates();
+  }
+
+  isStoreBuild(): boolean {
+    return api().isStoreBuild === true;
   }
 
   async triggerAutoUpdateCheck(): Promise<void> {

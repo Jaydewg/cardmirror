@@ -14,6 +14,7 @@ import pkg from '../../package.json';
 import { getHost } from './host/index.js';
 import { isLiteBuild } from './lite.js';
 import { BUILD_VERSION_FLAGS, flaggedVersion } from './relay-protocol.js';
+import { BRAND } from '../brand-build.js';
 
 /** The running app's version string (from `package.json`). Exported so
  *  the command palette can surface it without re-importing the manifest. */
@@ -61,7 +62,7 @@ export function getInstallInfo(): InstallInfoEntry[] {
   const entries: InstallInfoEntry[] = [
     // Edition rides on the Version row: "which build is this?" is the
     // first triage question on any bug report from a Lite install.
-    { label: 'Version', value: isLiteBuild() ? `${displayVersion} (CardMirror Lite)` : displayVersion },
+    { label: 'Version', value: isLiteBuild() ? `${displayVersion} (${BRAND.liteName})` : displayVersion },
     // Whether this BUILD speaks relay federation (the `f` flag). Lite has
     // no relay at all. Whether the configured relay federates is a live,
     // per-relay fact — Settings → Collaboration shows it ("Your server").

@@ -253,7 +253,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm --prefix apps/desktop run release
 
-      # No CardMirror Lite step on this branch. Lite is the no-internet
+      # No Lite step on this branch. Lite is the no-internet
       # build (src/editor/lite.ts strips collaboration, sharing and the
       # relay), and everything server-federation adds runs through the
       # relay, so a federation Lite would be the plain Lite with a

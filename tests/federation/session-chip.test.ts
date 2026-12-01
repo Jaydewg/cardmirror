@@ -5,7 +5,7 @@
  * the "Session ended" bar, and the panel's join-request actions.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import {
   chipStateText,
   minimalChipParts,
@@ -143,13 +143,13 @@ describe('spectators on the chip', () => {
 });
 
 describe('session panel', () => {
-  function fakeWatcher(rows: JoinRow[]): JoinRequestWatcher & { decide: ReturnType<typeof vi.fn>; defer: ReturnType<typeof vi.fn> } {
+  function fakeWatcher(rows: JoinRow[]): JoinRequestWatcher & { decide: Mock<JoinRequestWatcher['decide']>; defer: Mock<JoinRequestWatcher['defer']> } {
     return {
       poke: vi.fn(),
       rows: () => rows,
       onChange: () => () => {},
-      decide: vi.fn(async () => {}),
-      defer: vi.fn(),
+      decide: vi.fn<JoinRequestWatcher['decide']>(async () => {}),
+      defer: vi.fn<JoinRequestWatcher['defer']>(),
       review: async () => {},
       dispose: vi.fn(),
     };

@@ -1,11 +1,14 @@
 /**
  * Plugin permissions — the extension mechanism for the plugin API.
  *
- * The problem: Right now plugins recieve limited user-facing functionality -- some
- * 
+ * The problem: the v1 core gives every plugin the same small surface,
+ * and some features (dialogs, co-editing, reading or marking documents,
+ * the network) need more. Widening the core would hand every plugin
+ * abilities it never asked for and the user never agreed to.
+ *
  * The API grows by PERMISSION, not by `apiVersion`: a plugin lists the
- * permissions it wants (manifest + registration), the user will instead consent at
- * install (and of course again when an update requests more), main persists the
+ * permissions it wants (manifest + registration), the user consents at
+ * install (and again when an update requests more), main persists the
  * granted set beside the install, and the registry mints each plugin's
  * api object with only the namespaces it was granted. A plugin that
  * declares nothing gets exactly the v1 surface (plus `api.permissions`).
@@ -27,10 +30,9 @@
 
 /** `namespace.action` (one or more dotted segments). */
 export const PERMISSION_ID_RE = /^[a-z]+(\.[a-z][a-zA-Z]*)+$/;
-/** Hard cap on how many permission strings one plugin may declare. This can 
- * be raised in the future, but this is set so that plugins can't attempt to declare
- * an insane amount of permissions.
-*/
+/** Hard cap on how many permission strings one plugin may declare, so a
+ *  manifest can't flood the consent dialog. Raising it later is safe:
+ *  older builds just keep the first 32 declared. */
 export const MAX_PERMISSIONS = 32;
 
 export type PermissionSensitivity = 'low' | 'medium' | 'high';
@@ -103,7 +105,7 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   'doc.read': {
     label: 'Read your open documents',
     description:
-      'Read the outline, cards (tags, cites, card text) and word counts of documents you have open.',
+      'Read the outline, cards (tags, cites, card text and its formatting, such as what is highlighted) and word counts of documents you have open, and move your cursor to a heading in them right after you use the plugin.',
     sensitivity: 'medium',
   },
   'doc.edit': {
@@ -111,6 +113,12 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
     description:
       'Insert cards, headings and text into your open documents. Each insert is a single step you can undo; nothing is added in read mode.',
     sensitivity: 'high',
+  },
+  'doc.create': {
+    label: 'Open new documents',
+    description:
+      'Open new, unsaved documents filled with content it provides, right after you use the plugin. Nothing is saved unless you save it.',
+    sensitivity: 'low',
   },
   'doc.events': {
     label: 'Notice when you edit or switch documents',
@@ -130,10 +138,51 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
       'Add up to 5 items to the right-click menus of the editor and the outline, each labeled with the plugin’s name.',
     sensitivity: 'low',
   },
+  'doc.annotate': {
+    label: 'Mark text in your documents',
+    description:
+      'Underline or tint text in your open documents, like spellcheck does, with a note labeled with the plugin\u2019s name. Marks are only shown to you: they are never saved, shared or added to your document.',
+    sensitivity: 'low',
+  },
+  'net.fetch': {
+    label: 'Connect to websites',
+    description:
+      'Send requests to the websites listed here and read their replies. What it sends can include text from your documents.',
+    sensitivity: 'high',
+  },
 });
 
 export function isKnownPermission(p: string): boolean {
   return Object.prototype.hasOwnProperty.call(PLUGIN_PERMISSIONS, p);
+}
+
+/** Features THIS build implements inside a permission's methods: a new
+ *  field or option that an older build would ignore or refuse without
+ *  saying why. Ids use the permission grammar,
+ *  `<permission or namespace>.<method>.<feature>`. Like permissions, a
+ *  feature id is never renamed or removed once released; add one for
+ *  every such field (`api.supports` reports it). */
+export const PLUGIN_FEATURES: ReadonlySet<string> = Object.freeze(
+  new Set<string>([
+    // `doc.read(…, { formatting: true })` (PluginTextSpan lists).
+    'doc.read.formatting',
+    // `PluginCard.bodyRead` (read-aloud ranges).
+    'doc.read.bodyRead',
+    // `doc.insert({ paragraphs })` (formatted paragraphs).
+    'doc.insert.paragraphs',
+    // A cleanup resolved by an async `activate` is honored.
+    'plugin.activate.asyncCleanup',
+  ]),
+);
+
+export function isKnownFeature(f: string): boolean {
+  return PLUGIN_FEATURES.has(f);
+}
+
+/** `api.supports(id)`: whether this build implements a permission or a
+ *  feature id, granted or not. Anything that isn't a string is false. */
+export function supportsId(id: unknown): boolean {
+  return typeof id === 'string' && (isKnownPermission(id) || isKnownFeature(id));
 }
 
 /** This sanitizer normalizes an untrusted permission list: strings of the right format
@@ -147,6 +196,63 @@ export function sanitizePermissionList(raw: unknown): string[] {
     if (typeof p === 'string' && PERMISSION_ID_RE.test(p)) out.add(p);
   }
   return [...out].sort();
+}
+
+/** `networkHosts` (manifest + definition): where `net.fetch` may
+ *  connect. Each entry is an exact hostname (`api.crossref.org`: at
+ *  least one dot, letters in the last label, so no IP literals and no
+ *  `localhost` — loopback is `flowPost`'s job) or `"*"`, any https site.
+ *  Copied into apps/desktop/src/plugin-manager.ts (parity-tested). */
+export const NETWORK_HOST_RE =
+  /^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const ANY_HOST = '*';
+export const MAX_NETWORK_HOSTS = 16;
+
+/** Normalize an untrusted `networkHosts` list: lowercase, trimmed, valid
+ *  shape only, deduplicated, capped, sorted (`"*"` first). Never throws;
+ *  off-shape entries are dropped (never fatal — a newer plugin may use
+ *  a shape this build doesn't know). */
+export function sanitizeNetworkHosts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const h of raw) {
+    if (out.size >= MAX_NETWORK_HOSTS) break;
+    if (typeof h !== 'string') continue;
+    const host = h.trim().toLowerCase();
+    if (host === ANY_HOST || NETWORK_HOST_RE.test(host)) out.add(host);
+  }
+  return [...out].sort((a, b) => (a === ANY_HOST ? -1 : b === ANY_HOST ? 1 : a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Whether `hostname` is covered by a (sanitized) host list. */
+export function hostAllowed(hosts: readonly string[], hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return hosts.includes(ANY_HOST) || hosts.includes(h);
+}
+
+/** `a ∩ b` for host lists (`"*"` in one side admits all of the other). */
+export function intersectHosts(a: readonly string[], b: readonly string[]): string[] {
+  const left = sanitizeNetworkHosts(a);
+  const right = sanitizeNetworkHosts(b);
+  return sanitizeNetworkHosts(
+    left.filter((h) => (h === ANY_HOST ? right.includes(ANY_HOST) : hostAllowed(right, h))).concat(
+      left.includes(ANY_HOST) ? right : [],
+    ),
+  );
+}
+
+/** The `net.fetch` hosts to record with a consent list: none without
+ *  it; the prior hosts (∩ the request) when it stays granted and was
+ *  NOT just asked; the requested hosts — what the dialog showed — when
+ *  it was just asked. */
+export function consentedHosts(
+  granted: readonly string[],
+  requestedHosts: unknown,
+  opts: { asked: boolean; priorHosts?: unknown },
+): string[] {
+  if (!granted.includes('net.fetch')) return [];
+  const requested = sanitizeNetworkHosts(requestedHosts);
+  return opts.asked ? requested : intersectHosts(sanitizeNetworkHosts(opts.priorHosts), requested);
 }
 
 /** Longest reason a plugin may give for one permission. */
@@ -189,9 +295,10 @@ export function splitKnown(list: readonly string[]): { known: string[]; unknown:
  *                    revoked it (fix: Settings → Plugins);
  *  - `unsupported` — declared, but this CardMirror doesn't implement it
  *                    (fix: update CardMirror);
- *  - `undeclared`  — the running definition never asked for it. 
- * Here for feature detection for clients -- while they can do process of elimination,
- * extensions can suggest, or elegantly actively probe if a feature is in namespace. */
+ *  - `undeclared`  — the running definition never asked for it.
+ * It exists for feature detection: a plugin could infer most of this from
+ * which namespaces are present, but `status` says WHY one is missing, so
+ * the plugin can point the user at the right fix. */
 export type PermissionStatus = 'granted' | 'denied' | 'unsupported' | 'undeclared';
 
 export function permissionStatus(
