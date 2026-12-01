@@ -253,7 +253,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm --prefix apps/desktop run release
 
-      - name: Build and upload CardMirror Lite installer
+      - name: Build and upload Lite installer
         # The no-AI / no-internet build variant (src/editor/lite.ts),
         # built from the same checkout AFTER the main publish. The
         # deliberate differences:
@@ -275,26 +275,25 @@ jobs:
           VITE_LITE=1 npm --prefix apps/desktop run build:renderer
           npm --prefix apps/desktop run build:main
           npm --prefix apps/desktop run build:service
-          # Per-platform artifact names: each mirrors the main app's
-          # pattern with "Lite" inserted, so nothing else (Setup,
-          # -universal, the lowercase linux stem) gets displaced.
-          # Per-target names must be set per-target — the build
-          # config's linux entry outranks a global -c.artifactName,
-          # which shipped the first Lite run with main-app names on
-          # Linux and an empty upload glob.
-          (cd apps/desktop && npx electron-builder --publish never \
-            -c.appId=com.cardmirror.lite \
-            -c.productName="CardMirror Lite" \
-            -c.mac.artifactName='CardMirror-Lite-${version}-${arch}.${ext}' \
-            -c.win.artifactName='CardMirror-Lite-Setup-${version}.${ext}' \
-            -c.linux.artifactName='cardmirror-lite-${version}.${ext}' \
-            -c.executableName='CardMirror Lite' \
-            -c.linux.executableName=cardmirror-lite)
+          # Names come from the brand profile (brand/<id>/brand.json):
+          # with VITE_LITE=1, electron-builder.config.cjs gives Lite its
+          # own appId, the profile's liteName as product/executable name,
+          # and per-target artifact names (per-target, because the
+          # linux entry outranks a global -c.artifactName, which once
+          # shipped Lite with main-app names on Linux and an empty
+          # upload glob). Never pass names here: they would bypass the
+          # profile.
+          (cd apps/desktop && VITE_LITE=1 npx electron-builder \
+            --config electron-builder.config.cjs --publish never)
+          # The same names, read from the same profile for the upload.
+          BRAND_JSON="brand/${BRAND:-cardreflex}/brand.json"
+          LITE_STEM=$(node -p "require('./$BRAND_JSON').liteName.replace(/\s+/g, '-')")
+          BRAND_ID=$(node -p "require('./$BRAND_JSON').id")
           shopt -s nullglob
-          files=(apps/desktop/release/CardMirror-Lite-*.dmg \
-                 apps/desktop/release/CardMirror-Lite-*.exe \
-                 apps/desktop/release/cardmirror-lite-*.AppImage \
-                 apps/desktop/release/cardmirror-lite-*.pacman)
+          files=(apps/desktop/release/"$LITE_STEM"-*.dmg \
+                 apps/desktop/release/"$LITE_STEM"-Setup-*.exe \
+                 apps/desktop/release/"$BRAND_ID"-lite-*.AppImage \
+                 apps/desktop/release/"$BRAND_ID"-lite-*.pacman)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Lite artifacts found — naming regression?" >&2
             exit 1
