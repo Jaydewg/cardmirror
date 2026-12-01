@@ -27,6 +27,14 @@ was found while building desktop features. It's primarily to blame for limited a
   - **Fix:** add a color input to the mobile Accent row; skip the match in `resolveScheme` when the mobile shell is active (or once the mobile bars are textured, keep it).
 
 
+## Rebrand / no built-in relay (1.18.30)
+
+- **Session invite links open upstream's site.**
+  - **What happens:** **Copy Session Invite Link** / **Copy Session View Link** build `https://cardmirror.app/#join=…` (`JOIN_LINK_ORIGIN` in `src/editor/collab/join-link.ts`). That is upstream's web app, under the CardMirror name, on upstream's relay. A CardReflex session lives on the host's own relay, so a guest opening the link in a browser can't join it.
+  - **Why it's still usable on desktop:** pasting the link into **Join or Rejoin Collaboration Session** in the desktop app parses the code out of it, and the bare share code works as before.
+  - **Why it's not fixed:** the fork has no web edition of its own: GitHub Pages serves `web-redirect/`, which points at upstream's site.
+  - **Fix:** once the fork hosts a web edition, point `JOIN_LINK_ORIGIN` at it (ideally from the brand profile), and have a browser joiner get the host's relay URL from the link; or hide the link commands in desktop builds until then.
+
 ## Better Parity
 
 - The issue: web currently has a couple of parity problems. These include:

@@ -19,9 +19,10 @@ new in CardReflex itself since 1.17.47.
   Only the name has changed: your documents, settings, quick cards and
   shortcuts are where you left them, and nothing needs to be moved or
   set up again. The first launch after updating says so once. The home
-  screen describes CardReflex as "A CardMirror fork", and the
-  `cardmirror` command keeps working. CardMirror Lite is now CardReflex
-  Lite.
+  screen describes CardReflex as "A CardMirror fork". On Windows, an
+  update keeps your install folder and renames your shortcuts, and
+  typing `cardmirror` in the Run box (Win+R) still opens the app.
+  CardMirror Lite is now CardReflex Lite.
 - **Card sharing and co-editing need a relay you set up.** CardReflex
   no longer comes with a built-in relay, and the Debate Decoded account
   link is gone from Settings. Until you set up a relay, sends fail with

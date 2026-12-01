@@ -36,9 +36,24 @@ const config = {
   ...base,
   productName,
   executableName: lite ? brand.liteName : brand.executableName,
+  // package.json's `description` names the old product. electron-builder
+  // reads it (via appInfo) as the MSIX manifest's Description and the
+  // Linux .desktop Comment / package description, so the profile's
+  // description replaces it in the packaged metadata.
+  extraMetadata: { ...(base.extraMetadata || {}), description: brand.description },
   fileAssociations: base.fileAssociations.map((a) =>
-    a.ext === 'cmir' ? { ...a, name: brand.docTypeName } : a,
+    a.ext === 'cmir'
+      ? { ...a, name: brand.docTypeName, description: `${brand.productName} native document` }
+      : a,
   ),
+  mac: {
+    ...base.mac,
+    // Shown in macOS's microphone permission prompt.
+    extendInfo: {
+      ...(base.mac.extendInfo || {}),
+      NSMicrophoneUsageDescription: `${productName} uses the microphone for voice control and dictation.`,
+    },
+  },
   nsis: {
     ...(base.nsis || {}),
     shortcutName: lite ? brand.liteName : brand.shortcutName,
@@ -73,7 +88,7 @@ if (process.argv.includes('appx')) {
 
 if (lite) {
   config.appId = 'com.cardmirror.lite';
-  config.mac = { ...base.mac, artifactName: `${stem(brand.liteName)}-\${version}-\${arch}.\${ext}` };
+  config.mac = { ...config.mac, artifactName: `${stem(brand.liteName)}-\${version}-\${arch}.\${ext}` };
   config.win = { ...base.win, artifactName: `${stem(brand.liteName)}-Setup-\${version}.\${ext}` };
 }
 

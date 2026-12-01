@@ -30,6 +30,12 @@ can switch back and upstream merges stay easy. See `brand/README.md`.
   `build`: `productName`, the shortcut name, artifact names and the Lite
   names. `index.html` and `timer.html` use `__BRAND_NAME__`, replaced by
   Vite. UI strings read `BRAND.productName`.
+- The overlay also replaces the user-facing strings package.json still
+  brands: the package `description` (via `extraMetadata`; electron-builder
+  uses it as the MSIX Description and the Linux `.desktop` Comment), the
+  `.cmir` type description, and macOS's `NSMicrophoneUsageDescription`
+  (the microphone permission prompt). Guarded by
+  `tests/desktop/electron-builder-brand.test.ts`.
 - `release.yml` builds Lite through the same config (`VITE_LITE=1`,
   `--config electron-builder.config.cjs`) instead of hard-coded
   `-c.productName` / artifact-name flags, and reads the upload globs
@@ -64,8 +70,8 @@ awaits an `alertDialog` from both boot paths before startup recovery:
   close.
 - Three-pane: the boot path has no first-window block at all.
 
-So placed there, the notice never showed for an install with recovery
-journals, or in three-pane. The app-test harness pre-sets the marker
+Inside that block, where it first was, the notice waited for the
+recovery sidebar to close, and never showed in three-pane. The app-test harness pre-sets the marker
 unless a test passes `renameNotice: true`.
 
 ### Changed: no built-in relay
