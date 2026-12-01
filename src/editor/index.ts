@@ -11254,6 +11254,28 @@ if (getHost().kind === 'browser') {
   );
 }
 
+/** CardMirror → CardReflex (or any profile's `renamedFrom`): tell
+ *  people who used the old name, once, that nothing else changed. A
+ *  dialog, not a toast: the app's name changing under someone must not
+ *  be missable. Both boot paths await it BEFORE startup recovery (and
+ *  three-pane's slot picker), so nothing else opens over it: recovery
+ *  awaits its own sidebar being closed, and the later first-window
+ *  block never runs in three-pane mode. `migrateBrandRename` keeps it
+ *  to once per install, so a mode-switch reload cannot repeat it. */
+async function showBrandRenameNotice(): Promise<void> {
+  const from = BRAND.renamedFrom;
+  let show = false;
+  migrateBrandRename(from, BRAND.productName, () => {
+    show = true;
+  });
+  if (!show || !from) return;
+  await alertDialog(
+    `Only the name has changed. Your documents, settings, quick cards and shortcuts ` +
+      `are all where you left them, and ${BRAND.productName} opens the same files ${from} did.`,
+    { title: `${from} is now ${BRAND.productName}` },
+  );
+}
+
 if (BOOT_MULTI_DOC_WORKSPACE) {
   void (async () => {
     // Singleton: only one three-pane window. Run the check alongside the shell
@@ -11315,6 +11337,9 @@ if (BOOT_MULTI_DOC_WORKSPACE) {
     // boundary (the windows it closed already forgot their entries, so
     // a roll-over here would wipe the standing offer).
     if (sessionStorage.getItem(MODE_SWITCH_MARKER_KEY) === null) rolloverLastWorkspace();
+    // The three-pane window is a singleton, so it is always the first
+    // window; this path has no first-window block of its own.
+    await showBrandRenameNotice();
     // If this window was spawned for an OS open (cold launch), route
     // its initial doc through the slot picker instead of booting
     // blank. Skip recovery when we did — a spawned-for-a-file window
@@ -11433,6 +11458,8 @@ async function initSingleDocBoot(): Promise<void> {
     // window is represented again straight away.
     lastReportedWorkspaceKey = '';
     reportSingleDocWorkspace();
+    // Before recovery: its sidebar holds the boot until it is closed.
+    await showBrandRenameNotice();
   }
   if (isFirst || modeSwitchPending) {
     // Launched with no file → show the home screen over the
@@ -11452,14 +11479,6 @@ async function initSingleDocBoot(): Promise<void> {
     // install's stored `false` default exactly once, with a one-time
     // notice pointing at the toggle. Runs before the launch check so
     // the flipped setting takes effect this very boot.
-    // CardMirror → CardReflex (or any profile's `renamedFrom`): tell
-    // people who used the old name, once, that nothing else changed.
-    migrateBrandRename(BRAND.renamedFrom, BRAND.productName, () => {
-      showToast(
-        `${BRAND.renamedFrom} is now ${BRAND.productName}. Same app, same files, same shortcuts.`,
-        { durationMs: 9000 },
-      );
-    });
     // Store installs get updates from the Store: no updater, no notice.
     if (electron && !electron.isStoreBuild()) {
       migrateAutoUpdateOptOut(() => {

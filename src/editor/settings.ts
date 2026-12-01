@@ -6532,6 +6532,11 @@ export function migrateAutoUpdateOptOut(onMigrated: () => void): void {
   }
 }
 
+/** localStorage key that records the rename notice as shown. */
+export function brandRenameMarker(from: string, to: string): string {
+  return `cm-brand-rename-noticed:${from}->${to}`;
+}
+
 /** One-time notice for a product rename (brand profile `renamedFrom`,
  *  e.g. CardMirror → CardReflex; see brand/README.md). Fires `onNotice`
  *  at most once per install and rename, and only on an install that an
@@ -6543,7 +6548,7 @@ export function migrateBrandRename(
   onNotice: () => void,
 ): void {
   if (!from || from === to) return;
-  const MARKER = `cm-brand-rename-noticed:${from}->${to}`;
+  const MARKER = brandRenameMarker(from, to);
   try {
     if (localStorage.getItem(MARKER) !== null) return;
     localStorage.setItem(MARKER, '1');

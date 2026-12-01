@@ -15,6 +15,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { schema, newHeadingId } from '../../src/schema/index.js';
 import { serializeNative, parseNative } from '../../src/index.js';
 import type { JournalEntry } from '../../src/editor/host/types.js';
+import { BRAND } from '../../src/brand-build.js';
 
 export interface FakeDisk {
   /** path → bytes. */
@@ -91,6 +92,10 @@ export interface BootOptions {
   settings?: Record<string, unknown>;
   /** Extra / overriding bridge methods. */
   api?: Record<string, (...args: never[]) => unknown>;
+  /** Let the one-time brand-rename dialog show at launch. Off by
+   *  default: every test that passes `settings` is an "existing
+   *  install", and the dialog would hold the boot until dismissed. */
+  renameNotice?: boolean;
 }
 
 export async function bootApp(opts: BootOptions = {}): Promise<App> {
@@ -119,6 +124,12 @@ export async function bootApp(opts: BootOptions = {}): Promise<App> {
   g['ResizeObserver'] ??= Observer;
   g['IntersectionObserver'] ??= Observer;
   if (opts.settings) localStorage.setItem('pmd-settings', JSON.stringify(opts.settings));
+  if (!opts.renameNotice && BRAND.renamedFrom) {
+    // Imported only now: settings.ts reads "had stored settings" when it
+    // loads, which must see the `pmd-settings` written just above.
+    const { brandRenameMarker } = await import('../../src/editor/settings.js');
+    localStorage.setItem(brandRenameMarker(BRAND.renamedFrom, BRAND.productName), '1');
+  }
 
   const disk: FakeDisk = {
     files: new Map(),
