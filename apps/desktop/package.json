@@ -2,7 +2,7 @@
   "name": "@cardmirror/desktop",
   "version": "1.18.30",
   "description": "CardMirror — Electron desktop wrapper",
-  "author": "Anthony Trufanov",
+  "author": "Jayden Wang",
   "homepage": "https://github.com/Jaydewg/cardmirror",
   "private": true,
   "type": "commonjs",
@@ -26,6 +26,7 @@
   },
   "build": {
     "appId": "com.cardmirror.app",
+    "copyright": "Copyright © 2026 Anthony Trufanov and Jayden Wang",
     "productName": "CardMirror",
     "executableName": "cardmirror",
     "electronVersion": "42.2.0",

@@ -1,0 +1,151 @@
+name: Package managers
+
+# Publishes a stable GitHub release to Homebrew and winget.
+#
+# Trigger: publishing a release (release.yml leaves releases as drafts;
+# this fires when the draft is published by hand). Pre-releases (every
+# `-f` tag, anything with a `-` in it) are skipped. `workflow_dispatch`
+# with a tag re-runs it for an already-published release.
+#
+#   homebrew: renders packaging/homebrew/cardreflex.rb with the new
+#             version + the dmg's sha256 (from GitHub's asset digest),
+#             and pushes it to Jaydewg/homebrew-tap. That push (made
+#             with a PAT, not GITHUB_TOKEN) triggers the tap's own
+#             test-cask.yml, which installs it on a macOS runner.
+#             packaging/homebrew/cardreflex.rb is the cask's canonical
+#             SHAPE; its version/sha256 lines are just the last
+#             hand-edited values and don't need bumping.
+#   winget:   winget-releaser (komac) copies the previous manifest in
+#             microsoft/winget-pkgs, swaps in the new installer URL +
+#             hash, and opens an "Update:" PR from Jaydewg/winget-pkgs.
+#             Works only once JaydenWang.CardReflex exists there (the
+#             first submission is manual — packaging/winget/README.md).
+#
+# Each job skips with a notice while its secret is unset:
+#   HOMEBREW_TAP_TOKEN  fine-grained PAT, Contents: read/write on
+#                       Jaydewg/homebrew-tap only
+#   WINGET_TOKEN        classic PAT, `public_repo` scope (opens PRs on
+#                       microsoft/winget-pkgs from the fork)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v1.18.30)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      stable: ${{ steps.r.outputs.stable }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          info=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+                   -q '"\(.isDraft) \(.isPrerelease)"')
+          read -r draft pre <<<"$info"
+          stable=true
+          if [ "$draft" = true ] || [ "$pre" = true ] || [[ "${TAG#v}" == *-* ]]; then
+            stable=false
+            echo "::notice::$TAG is a draft or pre-release; skipping package managers."
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+            echo "stable=$stable"
+          } >> "$GITHUB_OUTPUT"
+
+  homebrew:
+    name: Homebrew tap
+    needs: resolve
+    if: needs.resolve.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - name: Check secret
+        if: env.TAP_TOKEN == ''
+        run: echo "::notice::HOMEBREW_TAP_TOKEN not set; skipping the Homebrew bump."
+
+      - uses: actions/checkout@v5
+        if: env.TAP_TOKEN != ''
+
+      - name: Render cask
+        if: env.TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DMG="CardReflex-${VERSION}-universal.dmg"
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+                  -q ".assets[] | select(.name == \"$DMG\") | .digest" | sed 's/^sha256://')
+          if [ -z "$SHA" ]; then
+            echo "No digest for $DMG; downloading to hash it."
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$DMG" -D "$RUNNER_TEMP"
+            SHA=$(sha256sum "$RUNNER_TEMP/$DMG" | cut -d' ' -f1)
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad sha256 for $DMG: '$SHA'"; exit 1; }
+          sed -E -e "s/^  version \".*\"/  version \"$VERSION\"/" \
+                 -e "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" \
+                 packaging/homebrew/cardreflex.rb > "$RUNNER_TEMP/cardreflex.rb"
+          grep -E '^  (version|sha256) ' "$RUNNER_TEMP/cardreflex.rb"
+
+      - uses: actions/checkout@v5
+        if: env.TAP_TOKEN != ''
+        with:
+          repository: Jaydewg/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Push to tap
+        if: env.TAP_TOKEN != ''
+        working-directory: tap
+        run: |
+          cp "$RUNNER_TEMP/cardreflex.rb" Casks/cardreflex.rb
+          if git diff --quiet; then
+            echo "::notice::Casks/cardreflex.rb already at $VERSION; nothing to push."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "cardreflex $VERSION"
+          git push
+
+  winget:
+    name: winget-pkgs PR
+    needs: resolve
+    if: needs.resolve.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Check secret
+        if: env.WINGET_TOKEN == ''
+        run: echo "::notice::WINGET_TOKEN not set; skipping the winget PR."
+
+      # Pinned to the v2 tag's commit. (It installs komac via
+      # cargo-binstall at run time.)
+      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        if: env.WINGET_TOKEN != ''
+        with:
+          identifier: JaydenWang.CardReflex
+          version: ${{ needs.resolve.outputs.version }}
+          release-tag: ${{ needs.resolve.outputs.tag }}
+          # Main installer only — not CardReflex-Lite-Setup-*.exe.
+          installers-regex: '(^|/)CardReflex-Setup-[0-9.]+\.exe$'
+          release-notes-url: https://github.com/Jaydewg/cardmirror/releases/tag/${{ needs.resolve.outputs.tag }}
+          fork-user: Jaydewg
+          token: ${{ secrets.WINGET_TOKEN }}

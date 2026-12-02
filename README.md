@@ -114,27 +114,27 @@ launch CardReflex like any other app.
 
 1. Download `CardReflex-x.x.x-universal.dmg` — one download that runs
    natively on both Apple Silicon (M1 and later) and Intel Macs.
-2. Open the `.dmg`, drag **CardReflex** to your Applications folder.
+2. Open the `.dmg`, drag the app (named **cardmirror** in Finder) to your Applications folder.
 3. **First launch only.** Gatekeeper refuses to open unsigned apps.
    You'll see one of two messages depending on your macOS version:
 
    - **"can't be opened because Apple cannot check it for malicious
      software"** → Open Finder → Applications, **right-click** (or
-     Control-click) **CardMirror** → **Open**. Click **Open** in the
+     Control-click) **cardmirror** → **Open**. Click **Open** in the
      confirmation dialog. From then on, normal double-click works.
 
    - **"is damaged and can't be opened"** → macOS has hard-quarantined
      the app and the right-click workaround doesn't suffice. Open a
      terminal (Spotlight → "Terminal") and run:
      ```sh
-     sudo xattr -cr /Applications/CardReflex.app
+     sudo xattr -cr /Applications/cardmirror.app
      ```
      You'll be asked for your password. After that, normal
      double-click works.
 
 ### Windows
 
-1. Download `CardReflex Setup x.x.x.exe`.
+1. Download `CardReflex-Setup-x.x.x.exe`.
 2. Run the installer (Next → Install → Finish).
 3. **First launch only.** SmartScreen shows "Windows protected your
    PC." Click **More info** → **Run anyway**.
