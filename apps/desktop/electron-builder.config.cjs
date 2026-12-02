@@ -48,6 +48,13 @@ const config = {
   ),
   mac: {
     ...base.mac,
+    // On macOS electron-builder names the .app bundle after executableName
+    // (appInfo.productFilename), so the shared `cardmirror` (kept for
+    // Windows pins) produced "cardmirror.app" in Finder. Mac-only override:
+    // new installs get "<productName>.app". Existing installs keep their
+    // old bundle path: mac-swap-update.ts moves whatever .app the update
+    // zip holds onto the running bundle's path.
+    executableName: productName,
     // Shown in macOS's microphone permission prompt.
     extendInfo: {
       ...(base.mac.extendInfo || {}),
