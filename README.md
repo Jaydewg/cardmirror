@@ -109,28 +109,40 @@ Desktop builds now live on the [Releases page](https://github.com/Jaydewg/cardmi
 Pick the file for your operating system, run the installer, and
 launch CardReflex like any other app.
 
+**Full guide: [INSTALL.md](INSTALL.md)**, which also covers updating
+and uninstalling. With a package manager it's one command:
+
+```sh
+winget install JaydenWang.CardReflex          # Windows
+brew install --cask jaydewg/tap/cardreflex    # macOS
+```
+
 
 ### macOS
 
 1. Download `CardReflex-x.x.x-universal.dmg` — one download that runs
    natively on both Apple Silicon (M1 and later) and Intel Macs.
-2. Open the `.dmg`, drag the app (named **cardmirror** in Finder) to your Applications folder.
+2. Open the `.dmg`, drag **CardReflex** to your Applications folder.
 3. **First launch only.** Gatekeeper refuses to open unsigned apps.
    You'll see one of two messages depending on your macOS version:
 
    - **"can't be opened because Apple cannot check it for malicious
      software"** → Open Finder → Applications, **right-click** (or
-     Control-click) **cardmirror** → **Open**. Click **Open** in the
+     Control-click) **CardReflex** → **Open**. Click **Open** in the
      confirmation dialog. From then on, normal double-click works.
 
    - **"is damaged and can't be opened"** → macOS has hard-quarantined
      the app and the right-click workaround doesn't suffice. Open a
      terminal (Spotlight → "Terminal") and run:
      ```sh
-     sudo xattr -cr /Applications/cardmirror.app
+     sudo xattr -cr /Applications/CardReflex.app
      ```
      You'll be asked for your password. After that, normal
      double-click works.
+
+   Version 1.18.30 and earlier name the app **cardmirror** in Finder
+   (it keeps that name when it updates itself); use
+   `/Applications/cardmirror.app` in the command above.
 
 ### Windows
 
