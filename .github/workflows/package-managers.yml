@@ -98,10 +98,17 @@ jobs:
             SHA=$(sha256sum "$RUNNER_TEMP/$DMG" | cut -d' ' -f1)
           fi
           [[ "$SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad sha256 for $DMG: '$SHA'"; exit 1; }
+          # The bundle name changed after 1.18.30 (cardmirror.app → CardReflex.app),
+          # so read it from the release's mac zip instead of hard-coding it.
+          ZIP_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/CardReflex-${VERSION}-universal-mac.zip"
+          APP=$(python3 -I packaging/homebrew/mac-bundle-name.py "$ZIP_URL")
+          [[ "$APP" =~ ^[A-Za-z0-9._-]+\.app$ ]] || { echo "::error::unexpected bundle name: '$APP'"; exit 1; }
           sed -E -e "s/^  version \".*\"/  version \"$VERSION\"/" \
                  -e "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" \
+                 -e "s/^  app \"[^\"]+\.app\"/  app \"$APP\"/" \
+                 -e "s#\{\{appdir\}\}/[^\"]+\.app#{{appdir}}/$APP#" \
                  packaging/homebrew/cardreflex.rb > "$RUNNER_TEMP/cardreflex.rb"
-          grep -E '^  (version|sha256) ' "$RUNNER_TEMP/cardreflex.rb"
+          grep -E '^  (version|sha256|app) |appdir' "$RUNNER_TEMP/cardreflex.rb"
 
       - uses: actions/checkout@v5
         if: env.TAP_TOKEN != ''

@@ -21,6 +21,17 @@ The official `homebrew/cask` repository requires notarized apps (and a
 popularity bar). CardReflex's mac build is self-signed, not notarized,
 so it lives in our own tap, which nobody but us reviews.
 
+### Bundle name
+
+The `app` stanza has to match the bundle inside the dmg. 1.18.30 and
+earlier ship `cardmirror.app`, because electron-builder names the mac
+bundle after `executableName`. Later releases ship `CardReflex.app`,
+because `electron-builder.config.cjs` sets `mac.executableName`.
+`package-managers.yml` reads the real name from each release's mac zip
+(`mac-bundle-name.py`) and rewrites `app` and the postflight path, so
+this file's `app` line is only the last released value. The tap's
+`test-cask.yml` takes its path from the cask, so it follows the change.
+
 ### What the cask does
 
 - Installs the universal dmg from the GitHub release for `version`.
