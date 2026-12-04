@@ -605,6 +605,14 @@ interface ElectronAPI {
     timeoutMs?: number;
     hosts: string[];
   }): Promise<Record<string, unknown>>;
+  /** Plugin secrets, OS-keychain encrypted in main (plugin-keychain.ts). */
+  pluginSecretStatus?(id: string): Promise<{ available: boolean; set: string[] }>;
+  pluginSecretGet?(id: string, key: string): Promise<string | null>;
+  pluginSecretSet?(
+    id: string,
+    key: string,
+    value: string,
+  ): Promise<{ ok: true } | { ok: false; error: 'unavailable' | 'bad-request' }>;
   onExternalJumpRequest?(
     handler: (req: { requestId: string; source: string }) => void,
   ): () => void;
@@ -779,6 +787,9 @@ export class ElectronHost implements Host {
   readonly flowApps? = api().flowApps?.bind(api());
   readonly flowPost? = api().flowPost?.bind(api());
   readonly pluginFetch? = api().pluginFetch?.bind(api());
+  readonly pluginSecretStatus? = api().pluginSecretStatus?.bind(api());
+  readonly pluginSecretGet? = api().pluginSecretGet?.bind(api());
+  readonly pluginSecretSet? = api().pluginSecretSet?.bind(api());
 
   async openFile(opts: OpenFileOptions = {}): Promise<OpenedFile | null> {
     const result = await api().openFile({ filters: opts.filters ?? [] });

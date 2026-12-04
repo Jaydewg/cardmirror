@@ -1081,6 +1081,49 @@ async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: st
   return { docUid: uid };
 }
 
+/** Plugin `files.open`: open a document from the system picker (no
+ *  `path`) or from an absolute path (desktop only), through the same
+ *  routing as File → Open — duplicate-window guard, slot picker, new
+ *  window. `docUid` is the doc when it opened in THIS window (a new
+ *  window, or a cancelled slot picker, leaves it null). */
+async function openPluginFile(
+  path: string | null,
+): Promise<{ docUid: string | null } | 'cancelled' | 'unavailable' | 'not-found' | 'unsupported-format'> {
+  let opened: OpenedFile | null;
+  if (path != null) {
+    const ext = /\.([A-Za-z0-9-]+)$/.exec(path)?.[1]?.toLowerCase();
+    if (!ext || !['cmir', 'cmir-journal', 'docx'].includes(ext)) return 'unsupported-format';
+    const electron = getElectronHost();
+    if (!electron) return 'unavailable';
+    let file: Awaited<ReturnType<typeof electron.readFileAtPath>>;
+    try {
+      file = await electron.readFileAtPath(path);
+    } catch {
+      file = null;
+    }
+    if (!file) return 'not-found';
+    opened = {
+      name: file.name,
+      bytes: file.bytes,
+      handle: file.handle,
+      ...(file.emptyOnDisk === true ? { emptyOnDisk: true } : {}),
+    };
+  } else {
+    try {
+      opened = await getHost().openFile({ filters: OPEN_FILE_FILTERS });
+    } catch (err) {
+      console.error('Plugin files.open: the picker failed:', err);
+      return 'unavailable';
+    }
+    if (!opened) return 'cancelled';
+  }
+  const docs = getSpeechDocResolver();
+  const before = new Set(docs.localUids());
+  await routeOpenedFile(opened);
+  const added = [...docs.localUids()].find((u) => !before.has(u));
+  return { docUid: added ?? null };
+}
+
 /** Concatenate a folder path with a filename, handling trailing
  *  separators on the folder. Forward slash works on every platform
  *  Electron supports (Windows accepts both `/` and `\` in fs paths). */
@@ -10925,6 +10968,7 @@ async function initPlugins(): Promise<void> {
       },
       collab: pluginCollabBridge,
       createDoc: (title, doc) => createPluginDoc(title, doc),
+      openFile: (path) => openPluginFile(path),
       // Single-doc has one visible doc, so only the workspace can raise.
       raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {

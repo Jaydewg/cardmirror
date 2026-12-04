@@ -20,9 +20,12 @@ const SOURCES = [
 
 /** Host-side types: never handed to a plugin, so not public API. */
 const HOST_ONLY = new Set([
+  'BuiltChange',
   'CallRule',
   'CapabilityContext',
+  'ChangeRunContext',
   'CreatePluginApi',
+  'PermissionLayoutEntry',
   'PermissionPromptAnswer',
   'PermissionPromptRequest',
   'PermissionSensitivity',
@@ -31,7 +34,10 @@ const HOST_ONLY = new Set([
   'PluginGrantContext',
   'PluginHookRegistry',
   'PluginNamespaceKey',
+  'PluginPermissionGroup',
   'PluginPermissionInfo',
+  'ResolvedAnchor',
+  'ResolveOutcome',
 ]);
 
 function declaredTypes(): Map<string, string> {

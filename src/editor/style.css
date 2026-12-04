@@ -6993,6 +6993,32 @@ label.pmd-plugin-perm-row {
   color: var(--pmd-c-danger);
   vertical-align: 1px;
 }
+/* Critical: filled, so it reads louder than "Sensitive". */
+.pmd-plugin-perm-badge-critical {
+  background: var(--pmd-c-danger);
+  border-color: var(--pmd-c-danger);
+  color: #fff;
+}
+.pmd-plugin-perm-group {
+  border-bottom: 1px solid var(--pmd-c-divider-faint);
+}
+.pmd-plugin-perm-group:last-child {
+  border-bottom: none;
+}
+.pmd-plugin-perm-group > .pmd-plugin-perm-group-row {
+  border-bottom: none;
+}
+.pmd-plugin-perm-details {
+  margin: 0 0 0.4rem 1.6rem;
+}
+.pmd-plugin-perm-summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--pmd-c-text-muted);
+}
+.pmd-plugin-perm-group-members {
+  padding-left: 0.2rem;
+}
 .pmd-plugin-perm-unknown {
   font-family: ui-monospace, monospace;
   font-size: 0.8rem;
@@ -7277,6 +7303,19 @@ body.pmd-plugin-panel-resizing {
 }
 .pmd-plugin-settings-row .pmd-settings-row-desc {
   margin: 0.3rem 0 0;
+}
+.pmd-plugin-secrets-note {
+  margin: 0.6rem 0 0.2rem;
+}
+.pmd-plugin-secret-state {
+  font-weight: normal;
+  color: var(--pmd-c-text-muted);
+}
+.pmd-plugin-secret-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
 }
 
 .pmd-settings-row {

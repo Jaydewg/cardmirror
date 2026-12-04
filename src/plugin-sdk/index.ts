@@ -29,6 +29,7 @@ import type { PluginDefinition as RegistrationDefinition } from '../editor/plugi
 export type {
   PluginCommandDef,
   PluginDefinition,
+  PluginSecretDef,
   PluginSettingDef,
   PluginSettingValue,
 } from '../editor/plugin-registry.js';
@@ -46,6 +47,7 @@ export type {
   JumpResult,
   PluginPermissionRequestResult,
   PluginPermissionsApi,
+  PluginSecretsApi,
   PluginSettingsApi,
   PluginStorage,
 } from '../editor/plugin-api.js';
@@ -70,6 +72,8 @@ export type {
   PluginDocContext,
   PluginFilesApi,
   PluginOpenHook,
+  PluginOpenRequest,
+  PluginOpenResult,
   PluginSaveHook,
   PluginSaveResult,
 } from '../editor/plugin-api.js';
@@ -88,6 +92,8 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginChangeError,
+  PluginChangeResult,
   PluginCreateRequest,
   PluginCreateResult,
   PluginDocApi,
@@ -104,6 +110,14 @@ export type {
   PluginOutlineItem,
   PluginParagraphRole,
   PluginReadOptions,
+  PluginRemoveRequest,
+  PluginRemoveTarget,
+  PluginReplaceRequest,
+  PluginSelection,
+  PluginTextEdit,
+  PluginTextPart,
+  PluginTextPoint,
+  PluginTextRange,
   PluginTextSpan,
   PluginTextStyle,
 } from '../editor/plugin-api.js';

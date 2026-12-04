@@ -11,6 +11,7 @@ import { isTopOverlay, popOverlay, pushOverlay } from './overlay-stack.js';
 import { managePluginPermissionsDialog, permissionConsentDialog } from './plugin-permission-dialog.js';
 import { consentedHosts, sanitizeNetworkHosts, sanitizePermissionList, splitKnown } from './plugin-permissions.js';
 import {
+  pluginSecretDefs,
   pluginSettingsDefs,
   regrantPlugin,
   setPluginConsent,
@@ -334,7 +335,11 @@ export function renderPluginsPanel(container: HTMLElement): void {
       // enabled AND its registration declared settings — a disabled
       // plugin's bundle never ran, so its settings defs are unknown (and
       // the modal would have nothing trustworthy to render).
-      if (!p.incompatible && isPluginEnabled(p.id) && pluginSettingsDefs(p.id).length > 0) {
+      if (
+        !p.incompatible &&
+        isPluginEnabled(p.id) &&
+        (pluginSettingsDefs(p.id).length > 0 || pluginSecretDefs(p.id).length > 0)
+      ) {
         const gear = document.createElement('button');
         gear.type = 'button';
         gear.className = 'pmd-plugins-gear';

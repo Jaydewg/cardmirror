@@ -50,9 +50,9 @@ beforeEach(() => {
 });
 
 describe('api surface by grant', () => {
-  it('without grants: exactly the v1 keys plus `permissions` and `supports`', () => {
+  it('without grants: exactly the v1 keys plus `permissions`, `supports` and `secrets`', () => {
     const api = createPluginApi('demo', deps);
-    expect(Object.keys(api).sort()).toEqual([...V1_KEYS, 'permissions', 'supports'].sort());
+    expect(Object.keys(api).sort()).toEqual([...V1_KEYS, 'permissions', 'supports', 'secrets'].sort());
     expect(api.ui).toBeUndefined();
     expect(api.permissions!.list()).toEqual([]);
   });

@@ -200,3 +200,23 @@ describe('networkHosts', () => {
     for (const [a, b] of pairs) expect(mainIntersectHosts(a, b)).toEqual(intersectHosts(a, b));
   });
 });
+
+describe('permission groups', () => {
+  it('every catalog permission is in exactly one group, except critical ones (in none)', async () => {
+    const { PLUGIN_PERMISSIONS, PLUGIN_PERMISSION_GROUPS } = await import('../../src/editor/plugin-permissions.js');
+    const seen = new Map<string, number>();
+    for (const g of PLUGIN_PERMISSION_GROUPS) for (const m of g.members) seen.set(m, (seen.get(m) ?? 0) + 1);
+    for (const [id, info] of Object.entries(PLUGIN_PERMISSIONS)) {
+      expect(seen.get(id) ?? 0, id).toBe(info.sensitivity === 'critical' ? 0 : 1);
+    }
+    for (const m of seen.keys()) expect(Object.keys(PLUGIN_PERMISSIONS)).toContain(m);
+    // Subset keys name real members, sorted.
+    for (const g of PLUGIN_PERMISSION_GROUPS) {
+      for (const key of Object.keys(g.subsets ?? {})) {
+        const parts = key.split('+');
+        expect([...parts].sort()).toEqual(parts);
+        for (const p of parts) expect(g.members).toContain(p);
+      }
+    }
+  });
+});

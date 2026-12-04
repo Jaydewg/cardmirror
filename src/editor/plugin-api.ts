@@ -15,6 +15,7 @@ import { showToast } from './toast.js';
 import { extractSelection } from './plugin-extract.js';
 import { jumpToTokenInView } from './plugin-jump.js';
 import { getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
+import { buildSecretsApi, type PluginSecretsApi } from './plugin-keychain.js';
 import { parseSourceToken } from './plugin-source-token.js';
 import { permissionStatus, supportsId, type PermissionStatus } from './plugin-permissions.js';
 import type { CapabilityContext, PluginApiDeps } from './plugin-caps/context.js';
@@ -36,6 +37,8 @@ export type {
   PluginDocContext,
   PluginFilesApi,
   PluginOpenHook,
+  PluginOpenRequest,
+  PluginOpenResult,
   PluginSaveHook,
   PluginSaveResult,
 } from './plugin-caps/files.js';
@@ -55,6 +58,8 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginChangeError,
+  PluginChangeResult,
   PluginCreateRequest,
   PluginCreateResult,
   PluginDocApi,
@@ -71,9 +76,18 @@ export type {
   PluginOutlineItem,
   PluginParagraphRole,
   PluginReadOptions,
+  PluginRemoveRequest,
+  PluginRemoveTarget,
+  PluginReplaceRequest,
+  PluginSelection,
+  PluginTextEdit,
+  PluginTextPart,
+  PluginTextPoint,
+  PluginTextRange,
   PluginTextSpan,
   PluginTextStyle,
 } from './plugin-caps/doc.js';
+export type { PluginSecretsApi } from './plugin-keychain.js';
 export type {
   PluginDocChangeEvent,
   PluginDocLifecycleEvent,
@@ -238,6 +252,11 @@ export interface CardMirrorPluginApi {
   showToast(message: string): void;
   storage: PluginStorage;
   settings: PluginSettingsApi;
+  /** Secrets the definition declared in `secrets` (feature id
+   *  `plugin.secrets`), kept in the OS keychain. No permission: declaring
+   *  a secret and the user entering it is the consent. Builds before it
+   *  lack it: `api.secrets?.get(key)`. */
+  readonly secrets?: PluginSecretsApi;
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
@@ -485,6 +504,7 @@ export function createPluginApi(
         return subscribePluginSettings(pluginId, cb);
       },
     },
+    secrets: buildSecretsApi(pluginId),
   };
   return self;
 }

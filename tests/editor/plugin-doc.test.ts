@@ -389,11 +389,15 @@ describe('api.doc', () => {
   it('methods exist per permission', () => {
     const h = makeHarness({ d1: mount() });
     h.register('demo', ['doc.read']);
-    expect(Object.keys(h.api().doc!)).toEqual(['read', 'jumpTo']);
+    expect(Object.keys(h.api().doc!)).toEqual(['read', 'jumpTo', 'selection']);
     h.register('editor', ['doc.edit']);
     expect(Object.keys(h.api('editor').doc!)).toEqual(['insert']);
     h.register('maker', ['doc.create']);
     expect(Object.keys(h.api('maker').doc!)).toEqual(['create']);
+    h.register('fixer', ['doc.modify']);
+    expect(Object.keys(h.api('fixer').doc!)).toEqual(['replace']);
+    h.register('cutter', ['doc.delete']);
+    expect(Object.keys(h.api('cutter').doc!)).toEqual(['remove']);
     h.register('none', ['doc.read'], []);
     expect(h.api('none').doc).toBeUndefined();
   });

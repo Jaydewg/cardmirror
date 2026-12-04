@@ -1,4 +1,5 @@
-/** `doc.read` / `doc.edit` / `doc.create` → `api.doc` (methods per permission). */
+/** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create`
+ *  → `api.doc` (methods per permission). */
 import { schema } from '../../schema/index.js';
 import { activationWindowOpen } from '../plugin-permission-requests.js';
 import { targetDocUid, targetView, type CapabilityContext } from './context.js';
@@ -11,6 +12,15 @@ import {
   type PluginInsertRequest,
 } from './doc-edit.js';
 import { jumpToHeadingInView } from '../plugin-jump.js';
+import {
+  buildPluginRemove,
+  buildPluginReplace,
+  runPluginChange,
+  type PluginChangeResult,
+  type PluginRemoveRequest,
+  type PluginReplaceRequest,
+} from './doc-change.js';
+import { pointAt, type PluginTextPoint } from './text-range.js';
 import type { JumpResult } from '../plugin-api.js';
 
 export type {
@@ -32,6 +42,32 @@ export type {
   PluginInsertRole,
   PluginParagraphRole,
 } from './doc-edit.js';
+export type {
+  PluginChangeError,
+  PluginChangeResult,
+  PluginRemoveRequest,
+  PluginRemoveTarget,
+  PluginReplaceRequest,
+  PluginTextEdit,
+} from './doc-change.js';
+export type { PluginTextPart, PluginTextPoint, PluginTextRange } from './text-range.js';
+
+/** `doc.selection`: where the user's selection is, in text addresses. */
+export interface PluginSelection {
+  docUid: string;
+  /** A collapsed selection (just the cursor). */
+  empty: boolean;
+  /** The selected text, paragraphs joined by line breaks; at most
+   *  PLUGIN_SELECTION_MAX_CHARS characters. */
+  text: string;
+  /** Present (true) when `text` was cut short. */
+  truncated?: true;
+  from: PluginTextPoint;
+  to: PluginTextPoint;
+}
+
+/** Longest `PluginSelection.text`. */
+export const PLUGIN_SELECTION_MAX_CHARS = 10_000;
 
 export interface PluginDocSnapshot extends PluginDocStructure {
   docUid: string;
@@ -90,6 +126,20 @@ export interface PluginDocApi {
    *  trigger for this plugin; `unavailable` where this build can't open
    *  another document (the web version's single-document mode). */
   create?(req?: PluginCreateRequest): Promise<PluginCreateResult>;
+  /** The user's selection in a doc (focused unless `docUid` names another
+   *  open one), or null when no such doc is open. `doc.read`. */
+  selection?(docUid?: string): PluginSelection | null;
+  /** Replace existing text (`doc.modify`). Each edit names the exact text
+   *  it replaces (`range.match`); all edits apply as one undo step or
+   *  none do. Not for deleting: empty text is refused, and shrinking
+   *  text by more than half (and over 20 characters) needs `doc.delete`.
+   *  A large burst outside 10 seconds of a trigger for this plugin fails
+   *  with `needs-user-action`. */
+  replace?(req: PluginReplaceRequest): Promise<PluginChangeResult>;
+  /** Remove text (`match` required) or whole cards / analytic units
+   *  (`doc.delete`). One undo step, all or nothing; large removals post
+   *  a notice with an Undo button. */
+  remove?(req: PluginRemoveRequest): Promise<PluginChangeResult>;
 }
 
 /** `doc.jumpTo`'s target. Unknown fields are ignored. */
@@ -105,7 +155,11 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
   const read = granted.has('doc.read');
   const edit = granted.has('doc.edit');
   const create = granted.has('doc.create');
-  if (!read && !edit && !create) return undefined;
+  const modify = granted.has('doc.modify');
+  const del = granted.has('doc.delete');
+  if (!read && !edit && !create && !modify && !del) return undefined;
+  const userActive = (): boolean => activationWindowOpen(pluginId);
+  const holds = (p: string): boolean => (deps.isGranted ? deps.isGranted(pluginId, p) : granted.has(p));
   const api: PluginDocApi = {};
   if (read) {
     api.read = (docUid, opts) => {
@@ -135,6 +189,47 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
       deps.raiseDoc?.(hit.uid);
       return jumpToHeadingInView(hit.view, t.headingId, part) ? { ok: true } : { ok: false, error: 'not-found' };
     };
+    api.selection = (docUid) => {
+      const hit = targetView(deps, docUid);
+      if (!hit) return null;
+      const { doc, selection } = hit.view.state;
+      const full = doc.textBetween(selection.from, selection.to, '\n');
+      const text = full.length > PLUGIN_SELECTION_MAX_CHARS ? full.slice(0, PLUGIN_SELECTION_MAX_CHARS) : full;
+      return {
+        docUid: hit.uid,
+        empty: selection.empty,
+        text,
+        ...(text.length < full.length ? { truncated: true as const } : {}),
+        from: pointAt(doc, selection.from),
+        to: pointAt(doc, selection.to),
+      };
+    };
+  }
+  if (modify) {
+    api.replace = async (req) => {
+      const docUid = req && typeof req === 'object' && req.docUid != null ? String(req.docUid) : undefined;
+      const hit = targetView(deps, docUid);
+      if (!hit) return { ok: false, error: 'no-doc' };
+      return runPluginChange(
+        hit.view,
+        hit.uid,
+        (state) => buildPluginReplace(state, req, pluginId, holds('doc.delete')),
+        { pluginId, pluginName: ctx.name || pluginId, userActive, kind: 'replace' },
+      );
+    };
+  }
+  if (del) {
+    api.remove = async (req) => {
+      const docUid = req && typeof req === 'object' && req.docUid != null ? String(req.docUid) : undefined;
+      const hit = targetView(deps, docUid);
+      if (!hit) return { ok: false, error: 'no-doc' };
+      return runPluginChange(hit.view, hit.uid, (state) => buildPluginRemove(state, req, pluginId), {
+        pluginId,
+        pluginName: ctx.name || pluginId,
+        userActive,
+        kind: 'remove',
+      });
+    };
   }
   if (edit) {
     api.insert = async (req) => {
@@ -151,7 +246,7 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
       if (r.title !== undefined && typeof r.title !== 'string') return { ok: false, error: 'bad-request' };
       const built = buildPluginDocNode(schema, r.paragraphs);
       if (!built) return { ok: false, error: 'bad-request' };
-      if (!activationWindowOpen(pluginId)) return { ok: false, error: 'needs-user-action' };
+      if (!userActive()) return { ok: false, error: 'needs-user-action' };
       if (!deps.createDoc) return { ok: false, error: 'unavailable' };
       const opened = await deps.createDoc(cleanTitle(r.title), built.doc);
       if (!opened) return { ok: false, error: 'unavailable' };

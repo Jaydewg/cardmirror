@@ -60,12 +60,28 @@ export interface PluginSettingDef {
   description?: string;
 }
 
+/** A secret a plugin declares (an API key or token). The user enters it
+ *  in the plugin's settings modal; it is stored encrypted with the OS
+ *  keychain, never in plain storage, and read with `api.secrets.get`.
+ *  A separate list from `settings` on purpose: builds before it ignore
+ *  an unknown definition field, but reject an unknown setting type. */
+export interface PluginSecretDef {
+  key: string;
+  label: string;
+  /** Muted helper line under the field (where to get the key, say). */
+  description?: string;
+}
+
 export interface PluginDefinition {
   id: string;
   name: string;
   apiVersion: number;
   commands: PluginCommandDef[];
   settings?: PluginSettingDef[];
+  /** Secrets the user can enter (feature id `plugin.secrets`): at most
+   *  8; off-shape entries are dropped, never fatal. Older CardMirror
+   *  builds ignore this field. */
+  secrets?: PluginSecretDef[];
   /** Permissions this bundle wants (see plugin-permissions.ts). Must
    *  also be listed in the manifest — the user consents to the
    *  manifest's list, and the grant is the intersection. Unknown
@@ -110,6 +126,8 @@ interface RegisteredPlugin {
   def: PluginDefinition;
   api: CardMirrorPluginApi;
   settings: PluginSettingDef[];
+  /** Sanitized `secrets` from the definition. */
+  secrets: PluginSecretDef[];
   /** Sanitized declared permissions (known + unknown). */
   declared: string[];
   /** Sanitized `permissionReasons` from the definition. */
@@ -227,6 +245,34 @@ function validateSettings(
   return { ok: true, settings: snapshots };
 }
 
+/** Most secrets one plugin may declare. */
+export const MAX_PLUGIN_SECRETS = 8;
+const SECRET_LABEL_MAX = 80;
+const SECRET_DESCRIPTION_MAX = 300;
+
+/** Normalize an untrusted `secrets` list: valid unique keys with a
+ *  label, capped. Never throws; off-shape entries are dropped (a newer
+ *  plugin may use fields this build doesn't know). */
+export function sanitizeSecretDefs(raw: unknown): PluginSecretDef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PluginSecretDef[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw as unknown[]) {
+    if (out.length >= MAX_PLUGIN_SECRETS) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const { key, label, description } = entry as Record<string, unknown>;
+    if (typeof key !== 'string' || key.length > 64 || !SETTING_KEY_RE.test(key) || seen.has(key)) continue;
+    if (typeof label !== 'string' || !label.trim()) continue;
+    seen.add(key);
+    const def: PluginSecretDef = { key, label: label.trim().slice(0, SECRET_LABEL_MAX) };
+    if (typeof description === 'string' && description.trim()) {
+      def.description = description.trim().slice(0, SECRET_DESCRIPTION_MAX);
+    }
+    out.push(def);
+  }
+  return out;
+}
+
 export function registerPluginDefinition(
   def: PluginDefinition,
 ): { ok: true } | { ok: false; error: string } {
@@ -291,6 +337,7 @@ export function registerPluginDefinition(
   const declared = sanitizePermissionList(def.permissions);
   const reasons = sanitizePermissionReasons(def.permissionReasons, declared);
   const hosts = sanitizeNetworkHosts(def.networkHosts);
+  const secrets = sanitizeSecretDefs(def.secrets);
   const activate = def.activate;
   if (activate !== undefined && typeof activate !== 'function') {
     return { ok: false, error: 'activate must be a function' };
@@ -306,6 +353,7 @@ export function registerPluginDefinition(
     if (same) {
       const p = plugins.get(def.id)!;
       p.settings = settingsRes.settings;
+      p.secrets = secrets;
       p.declared = declared;
       p.reasons = reasons;
       p.hosts = hosts;
@@ -322,6 +370,7 @@ export function registerPluginDefinition(
     def,
     api: null as unknown as CardMirrorPluginApi, // minted just below
     settings: settingsRes.settings,
+    secrets,
     declared,
     reasons,
     hosts,
@@ -681,6 +730,11 @@ export function pluginPermissionInfo(
  *  or isn't registered (never loaded this session, or unregistered). */
 export function pluginSettingsDefs(pluginId: string): readonly PluginSettingDef[] {
   return plugins.get(pluginId)?.settings ?? [];
+}
+
+/** The secrets a registered plugin declared ([] when none / unknown). */
+export function pluginSecretDefs(pluginId: string): readonly PluginSecretDef[] {
+  return plugins.get(pluginId)?.secrets ?? [];
 }
 
 /** Fired after any registration OR unregistration changes the command

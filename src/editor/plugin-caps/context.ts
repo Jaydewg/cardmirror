@@ -38,6 +38,12 @@ export interface PluginApiDeps {
    *  and focus it; resolves its session uid, or null where this build
    *  can't open another document. Absent (tests, legacy callers): null. */
   createDoc?(title: string, doc: PMNode): Promise<{ docUid: string } | null>;
+  /** `files.open`: open a document from the picker (`path` null) or a
+   *  path; resolves the doc's uid when it opened in this window. Absent
+   *  (tests, legacy callers): `unavailable`. */
+  openFile?(
+    path: string | null,
+  ): Promise<{ docUid: string | null } | 'cancelled' | 'unavailable' | 'not-found' | 'unsupported-format'>;
   /** `collab.*` host bridge; absent where co-editing isn't available. */
   collab?: PluginCollabBridge;
   /** Whether the plugin holds `permission` RIGHT NOW (the registry's

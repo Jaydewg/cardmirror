@@ -5,6 +5,111 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
+## Unreleased
+
+### Experimental: plugin API beta 2
+
+Details are in PLUGINS.md. Permission ids are permanent, and none of
+beta 1's changed.
+
+- **Text addresses.** `PluginTextRange` (`{ headingId, part, index?,
+  match?, occurrence? }`) is the shape annotations already used. It
+  moved to `plugin-caps/text-range.ts` and is now shared by
+  annotations, `replace`, `remove` and `selection`. `resolveAnchor`
+  tells a missing anchor (`not-found`) apart from one whose text
+  differs from `match` (`changed`).
+- **`doc.modify`** (high) → `api.doc.replace({ docUid?, edits })`.
+  - Every edit's range must carry `match`, and empty replacement text
+    is `bad-request`, because deleting needs `doc.delete`.
+  - All edits apply in one transaction (all or nothing, applied back
+    to front, overlapping edits refused), as one undo step. On co-edited
+    docs that step is also isolated in Loro's undo.
+  - Without `formatting`, the new text keeps the marks at the start of
+    the range.
+  - `doc.edit` stays add-only.
+- **`doc.delete`** → `api.doc.remove({ docUid?, targets })`.
+  - Uses a new `critical` sensitivity, which gets a red "Critical"
+    badge and starts unticked in the install and update dialogs.
+  - A target is a range (`match` required) or `{ headingId }`, which
+    removes a whole card or analytic unit. Other headings are refused.
+  - If removing empties the doc, an empty paragraph is put back.
+- **Guards against using `replace` to wipe a doc** (constants in
+  `doc-change.ts`):
+  - *Shrinking counts as deleting.* An edit that removes more than 20
+    characters and more than half of its `match` needs `doc.delete`;
+    otherwise it gets `needs-delete`.
+  - *Volume budget.* 50 edits or 5,000 characters, both per call and
+    per plugin, doc and rolling 10 s window. Past it, the call needs
+    the user-action window, otherwise it gets `needs-user-action`.
+  - *Undo notice.* At 20 or more edits, or 2,000 or more characters,
+    a status-bar notice appears with an Undo action. That action
+    only undoes the change while the doc is unchanged since; otherwise
+    it shows a toast pointing to Ctrl+Z.
+- **`api.doc.selection(docUid?)`** (`doc.read`) returns
+  `PluginSelection { docUid, empty, text, from, to }`.
+  - `from` and `to` are `PluginTextPoint`s
+    (`{ headingId, part, index, offset }`), so a selection can be fed
+    back into `replace` or `annotate`.
+  - `text` is capped at 10,000 characters, with `truncated` set when
+    cut.
+- **`files.open`** (high) → `api.files.open({ path? })`.
+  - With no path it shows the system picker; with an absolute path
+    (POSIX, drive letter or UNC) it opens that file directly.
+  - It needs the user-action window and accepts `.cmir`,
+    `.cmir-journal` and `.docx`. Files go through `routeOpenedFile`,
+    and the new doc's uid comes from diffing the open-doc registry
+    before and after.
+  - The `files` namespace now exists with either `files.data` or
+    `files.open`. The data methods keep their required types and throw
+    without `files.data`, so existing plugins still compile.
+- **Secrets.** A new definition field `secrets: [{ key, label,
+  description? }]` (up to 8), plus `api.secrets.get(key)`, feature id
+  `plugin.secrets`.
+  - It's a separate field, not a `secret` setting type, because older
+    builds reject a registration with an unknown setting type but
+    ignore unknown fields. Declarations are sanitized leniently:
+    entries in the wrong shape are dropped without failing.
+  - In the main process, `PluginSecretStore`
+    (`apps/desktop/src/plugin-keychain.ts`) keeps one file per plugin,
+    `userData/plugin-keychain/<id>.bin`. Each file is a JSON map
+    encrypted whole with `safeStorage`, written atomically with mode
+    0600, holding at most 16 keys with values up to 8,192 characters.
+  - With no keychain, `set` fails `unavailable` and nothing is
+    written. Secrets are never stored as plaintext.
+  - IPC channels: `host:plugin-keychain-{status,get,set}`.
+    `host:plugin-uninstall` deletes a plugin's file, and
+    `host:plugin-list` prunes files left by plugins that are no longer
+    installed.
+  - The renderer only passes declared keys. The settings modal shows
+    masked Save/Clear rows and never displays a stored value.
+  - This protects secrets at rest on disk only, not from other
+    plugins, which run in the same main world.
+  - The files are named "keychain" rather than "secret" so the
+    maintainer's tooling rules don't block reading them.
+- **Grouped consent rows.**
+  - Grouping is UI-only and set by `PLUGIN_PERMISSION_GROUPS`
+    (read / change / ui / collab / data), laid out by
+    `layoutPermissions`.
+  - Each group has a tri-state checkbox and a `<details>` list of its
+    members. The list opens by itself when the group is mixed or has
+    reasons to show.
+  - A group with one declared member renders as that permission's own
+    row.
+  - Subset labels name the declared combination: `doc.create` +
+    `files.open` is "Create and open documents", `doc.edit` +
+    `doc.modify` is "Add and change text in your documents",
+    `doc.read` + `doc.events` is "Read your documents and notice
+    changes", and `doc.read` + `doc.annotate` is "Read and mark text
+    in your documents".
+  - `doc.delete` stays its own row. Grants are still reported in the
+    order declared.
+- **SDK.** The new types are exported (`PluginTextRange`,
+  `PluginTextEdit`, `PluginTextPoint`, `PluginSelection`,
+  `PluginReplaceRequest`, `PluginRemoveRequest`/`Target`,
+  `PluginChange*`, `PluginOpenRequest`/`Result`, `PluginSecretDef`,
+  `PluginSecretsApi`). The fake api in `testing.ts` gains defaults for
+  the new methods and a `secrets` option.
+
 ## 1.18.30 — 2026-11-30
 
 Fork release. It includes upstream v1.18.0, v1.18.1 and v1.18.2,

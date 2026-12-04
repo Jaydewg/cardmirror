@@ -42,6 +42,7 @@ export const CALL_TIME_PERMISSIONS: {
     onOpen: sync('files.data'),
     get: sync('files.data'),
     focusedDoc: sync('files.data'),
+    open: async('files.open'),
   },
   collab: {
     current: sync('collab.read'),
@@ -57,7 +58,15 @@ export const CALL_TIME_PERMISSIONS: {
     viewAddress: sync('collab.viewCode'),
     join: async('collab.join'),
   },
-  doc: { read: sync('doc.read'), insert: async('doc.edit'), jumpTo: async('doc.read'), create: async('doc.create') },
+  doc: {
+    read: sync('doc.read'),
+    insert: async('doc.edit'),
+    jumpTo: async('doc.read'),
+    create: async('doc.create'),
+    selection: sync('doc.read'),
+    replace: async('doc.modify'),
+    remove: async('doc.delete'),
+  },
   events: {
     onDocChange: sync('doc.events'),
     onSelectionChange: sync('doc.events'),

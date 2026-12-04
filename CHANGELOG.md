@@ -5,6 +5,37 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
+## Unreleased
+
+### Experimental
+
+- **Plugins can edit documents in place (plugin API beta 2).** New
+  permissions, each one you approve:
+  - changing existing text, but only text the plugin names exactly,
+    so it never overwrites something that changed under it;
+  - deleting text or whole cards. This one is marked **Critical** and
+    starts unticked, so a plugin can only delete content if you tick
+    it yourself;
+  - opening files from your computer, only right after you use the
+    plugin;
+  - reading what you have selected.
+
+  A plugin without the delete permission can't cut a passage down to
+  almost nothing. A plugin that tries to change a lot at once in the
+  background has to wait until you next use it. Each change is one
+  Undo step. After a large change, a status-bar notice says what
+  happened and has an **Undo** button.
+- **Secret settings for plugins.** A plugin can ask for an API key or
+  token. You enter it in the plugin's gear dialog. It's stored
+  encrypted with your computer's keychain, never shown again, and
+  deleted when you uninstall the plugin. On a computer without a
+  keychain, nothing is saved.
+- **Simpler permission prompts.** Related permissions now share one
+  row, such as "Read your documents" or "Change your documents", with
+  a **Details** dropdown for choosing items one by one. A row names
+  only what the plugin actually asks for, such as "Create and open
+  documents".
+
 ## 1.18.30 — 2026-11-30
 
 > Permissions and Branding

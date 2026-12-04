@@ -44,6 +44,7 @@ import {
   utilityProcess,
   session,
   nativeImage,
+  safeStorage,
 } from 'electron';
 import { decideNavigation, decideWindowOpen } from './navigation-guard.js';
 import { existsSync } from 'node:fs';
@@ -103,6 +104,7 @@ import {
   checkPluginUpdate,
 } from './plugin-manager.js';
 import { pluginFetch } from './plugin-net.js';
+import { PluginSecretStore } from './plugin-keychain.js';
 import {
   grantReadPath,
   grantReadDir,
@@ -1098,7 +1100,24 @@ ipcMain.handle('host:plugin-install-discard', async (_e, token: string) => {
 ipcMain.handle('host:plugin-community-installs', async (_e, on: boolean) => {
   setCommunityInstallsUnlocked(on === true);
 });
-ipcMain.handle('host:plugin-list', async () => listInstalled());
+// Plugin secrets (`api.secrets`): OS-keychain encrypted, see plugin-keychain.ts.
+const pluginSecrets = new PluginSecretStore(() => path.join(app.getPath('userData'), 'plugin-keychain'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+ipcMain.handle('host:plugin-keychain-status', async (_e, id: unknown) => pluginSecrets.status(id));
+ipcMain.handle('host:plugin-keychain-get', async (_e, id: unknown, key: unknown) => pluginSecrets.get(id, key));
+ipcMain.handle('host:plugin-keychain-set', async (_e, id: unknown, key: unknown, value: unknown) =>
+  pluginSecrets.set(id, key, value),
+);
+ipcMain.handle('host:plugin-list', async () => {
+  const installed = await listInstalled();
+  // Secrets of plugins whose install is gone (removed by hand, or an
+  // uninstall that didn't finish) go with them.
+  void pluginSecrets.prune(installed.map((p) => p.id)).catch(() => {});
+  return installed;
+});
 ipcMain.handle('host:plugin-read', async (_e, id: string) => {
   const source = await readPluginSource(String(id));
   return source === null ? { error: 'not found' } : { source };
@@ -1112,7 +1131,10 @@ ipcMain.handle('host:plugin-read-file', async (_e, filePath: string) => {
     return { error: (err as Error).message };
   }
 });
-ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => uninstallPlugin(String(id)));
+ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => {
+  await uninstallPlugin(String(id));
+  await pluginSecrets.removeAll(String(id));
+});
 ipcMain.handle('host:plugin-check-update', async (_e, id: string, repoRef: string) =>
   checkPluginUpdate(String(id), String(repoRef)),
 );

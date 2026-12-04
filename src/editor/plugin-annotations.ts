@@ -28,11 +28,12 @@ import { registerOpenContextMenu, clearOpenContextMenu } from './context-menu-re
 import { isRightClickContextMenu } from './context-menu-gate.js';
 import { notePluginActivation } from './plugin-permission-requests.js';
 import { onPluginGrantsChanged, pluginHasPermission } from './plugin-registry.js';
+import { resolveRange, type PluginTextPart } from './plugin-caps/text-range.js';
 
 export const ANNOTATE_PERMISSION = 'doc.annotate';
 
 export type PluginAnnotationSeverity = 'error' | 'warning' | 'info';
-export type PluginAnnotationPart = 'heading' | 'cite' | 'body' | 'undertag';
+export type PluginAnnotationPart = PluginTextPart;
 export type PluginAnnotationStyle = 'squiggle' | 'underline' | 'dotted' | 'tint' | 'box';
 export type PluginAnnotationColor = 'red' | 'amber' | 'blue' | 'green' | 'purple' | 'gray';
 
@@ -48,11 +49,6 @@ const SEVERITY_DEFAULTS: Record<PluginAnnotationSeverity, { style: PluginAnnotat
   info: { style: 'dotted', color: 'blue' },
 };
 
-const PART_NODE: Record<Exclude<PluginAnnotationPart, 'heading'>, string> = {
-  cite: 'cite_paragraph',
-  body: 'card_body',
-  undertag: 'undertag',
-};
 
 export const ANNOTATION_MAX_ITEMS = 2000;
 export const ANNOTATION_MAX_ACTIONS = 2;
@@ -132,86 +128,6 @@ function pick<T extends string>(value: unknown, allowed: readonly T[]): T | unde
 
 function nonNegInt(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
-}
-
-/** Find the textblock with heading id `id` outside mirrored content. */
-function findHeading(doc: PMNode, id: string): number {
-  let found = -1;
-  doc.descendants((node, pos) => {
-    if (found >= 0) return false;
-    const t = node.type.name;
-    if (t === 'self_ref' || t === 'transclusion_ref') return false;
-    if (node.isTextblock) {
-      if (node.attrs['id'] === id) found = pos;
-      return false;
-    }
-    return true;
-  });
-  return found;
-}
-
-/** The doc position of text offset `offset` inside the textblock at
- *  `blockPos` (offsets count text the way `textContent` does). */
-function textOffsetToPos(block: PMNode, blockPos: number, offset: number): number {
-  let acc = 0;
-  let out = blockPos + 1 + block.content.size;
-  let done = false;
-  block.forEach((child, childOffset) => {
-    if (done) return;
-    const len = child.isText ? child.text!.length : child.textContent.length;
-    if (offset <= acc + len) {
-      const start = blockPos + 1 + childOffset;
-      out = child.isText ? start + (offset - acc) : start;
-      done = true;
-      return;
-    }
-    acc += len;
-  });
-  return out;
-}
-
-/** Resolve one anchor to a doc range, or null when it doesn't land. */
-function resolveRange(
-  doc: PMNode,
-  headingPositions: Map<string, number>,
-  a: { headingId: string; part: PluginAnnotationPart; index: number; match: string | null; occurrence: number },
-): { from: number; to: number } | null {
-  let headPos = headingPositions.get(a.headingId);
-  if (headPos === undefined) {
-    headPos = findHeading(doc, a.headingId);
-    headingPositions.set(a.headingId, headPos);
-  }
-  if (headPos < 0) return null;
-  let blockPos = headPos;
-  if (a.part !== 'heading') {
-    const $head = doc.resolve(headPos);
-    const unit = $head.parent;
-    if (unit.type.name !== 'card' && unit.type.name !== 'analytic_unit') return null;
-    const want = PART_NODE[a.part];
-    let seen = 0;
-    blockPos = -1;
-    unit.forEach((child, offset, i) => {
-      if (blockPos >= 0 || i === 0 || child.type.name !== want) return;
-      if (seen++ === a.index) blockPos = $head.start() + offset;
-    });
-    if (blockPos < 0) return null;
-  }
-  const block = doc.nodeAt(blockPos);
-  if (!block || !block.isTextblock) return null;
-  const text = block.textContent;
-  if (a.match === null) {
-    if (!text.trim()) return null;
-    return { from: blockPos + 1, to: blockPos + 1 + block.content.size };
-  }
-  let at = -1;
-  for (let n = 0, from = 0; n <= a.occurrence; n++) {
-    at = text.indexOf(a.match, from);
-    if (at < 0) return null;
-    from = at + 1;
-  }
-  const from = textOffsetToPos(block, blockPos, at);
-  const to = textOffsetToPos(block, blockPos, at + a.match.length);
-  return to > from ? { from, to } : null;
 }
 
 /** Validate a plugin's list and build its decorations against `view`'s

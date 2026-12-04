@@ -9,10 +9,13 @@
  */
 import { isTopOverlay, popOverlay, pushOverlay } from './overlay-stack.js';
 import {
+  pluginSecretDefs,
   pluginSettingsDefs,
+  type PluginSecretDef,
   type PluginSettingDef,
   type PluginSettingValue,
 } from './plugin-registry.js';
+import { pluginSecretStatus, writePluginSecret } from './plugin-keychain.js';
 import { getPluginSettingValue, setPluginSettingValue } from './plugin-settings.js';
 import { captureFocusForDialog } from './text-prompt.js';
 import { isBackdropClick } from './backdrop-click.js';
@@ -25,7 +28,8 @@ function currentValue(pluginId: string, def: PluginSettingDef): PluginSettingVal
 
 export function openPluginSettingsModal(pluginId: string, pluginName: string): void {
   const defs = pluginSettingsDefs(pluginId);
-  if (defs.length === 0) return;
+  const secrets = pluginSecretDefs(pluginId);
+  if (defs.length === 0 && secrets.length === 0) return;
 
   const restoreFocus = captureFocusForDialog();
   const overlayToken = pushOverlay();
@@ -42,6 +46,7 @@ export function openPluginSettingsModal(pluginId: string, pluginName: string): v
   const rows = document.createElement('div');
   rows.className = 'pmd-plugin-settings-rows';
   for (const def of defs) rows.appendChild(buildRow(pluginId, def));
+  if (secrets.length > 0) rows.appendChild(buildSecretRows(pluginId, secrets));
   dialog.appendChild(rows);
 
   const buttons = document.createElement('div');
@@ -169,4 +174,101 @@ function buildControl(pluginId: string, def: PluginSettingDef): HTMLElement {
       return select;
     }
   }
+}
+
+/** The declared secrets: a masked field per key that is never filled
+ *  with the stored value, a Save button, and Clear once one is stored.
+ *  Values go straight to the OS keychain (plugin-keychain.ts). Without a
+ *  keychain the fields are disabled and say why. */
+function buildSecretRows(pluginId: string, secrets: readonly PluginSecretDef[]): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-plugin-secrets';
+  const note = document.createElement('p');
+  note.className = 'pmd-settings-row-desc pmd-plugin-secrets-note';
+  note.textContent = 'Stored encrypted with your computer’s keychain. Saved values are never shown again.';
+  wrap.appendChild(note);
+  const rows = secrets.map((def) => {
+    const row = document.createElement('div');
+    row.className = 'pmd-plugin-settings-row pmd-plugin-secret-row';
+    row.dataset.secret = def.key;
+    const label = document.createElement('label');
+    label.className = 'pmd-plugin-settings-label';
+    const title = document.createElement('span');
+    title.className = 'pmd-plugin-settings-title';
+    title.textContent = def.label;
+    const state = document.createElement('span');
+    state.className = 'pmd-plugin-secret-state';
+    state.textContent = '…';
+    title.append(' ', state);
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.className = 'pmd-settings-text';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = 'Enter a new value';
+    input.disabled = true;
+    label.append(title, input);
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'pmd-route-cancel pmd-plugin-secret-save';
+    save.textContent = 'Save';
+    save.disabled = true;
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'pmd-route-cancel pmd-plugin-secret-clear';
+    clear.textContent = 'Clear';
+    clear.hidden = true;
+    const buttons = document.createElement('div');
+    buttons.className = 'pmd-plugin-secret-buttons';
+    buttons.append(save, clear);
+    row.append(label, buttons);
+    if (def.description) {
+      const desc = document.createElement('p');
+      desc.className = 'pmd-settings-row-desc';
+      desc.textContent = def.description;
+      row.appendChild(desc);
+    }
+    const show = (isSet: boolean): void => {
+      state.textContent = isSet ? '(saved)' : '(not set)';
+      clear.hidden = !isSet;
+    };
+    const write = async (value: string): Promise<void> => {
+      save.disabled = true;
+      const r = await writePluginSecret(pluginId, def.key, value);
+      if (r.ok) {
+        input.value = '';
+        show(value !== '');
+      } else {
+        state.textContent = r.error === 'unavailable' ? '(no keychain: not saved)' : '(not saved)';
+      }
+      save.disabled = input.value === '';
+    };
+    input.addEventListener('input', () => {
+      save.disabled = input.value === '';
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && input.value) {
+        e.preventDefault();
+        void write(input.value);
+      }
+    });
+    save.addEventListener('click', () => void write(input.value));
+    clear.addEventListener('click', () => void write(''));
+    return { row, input, show, state };
+  });
+  for (const r of rows) wrap.appendChild(r.row);
+  void pluginSecretStatus(pluginId).then((status) => {
+    if (!status.available) {
+      note.textContent =
+        'Secrets need your computer’s keychain, which isn’t available here, so they can’t be saved. ' +
+        '(On Linux, a keyring such as GNOME Keyring or KWallet provides it.)';
+      for (const r of rows) r.state.textContent = '(unavailable)';
+      return;
+    }
+    for (const r of rows) {
+      r.input.disabled = false;
+      r.show(status.set.includes(r.row.dataset.secret ?? ''));
+    }
+  });
+  return wrap;
 }

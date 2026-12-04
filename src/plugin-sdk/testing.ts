@@ -73,6 +73,8 @@ export interface FakePluginApiOptions {
   appVersion?: string;
   /** Values for `api.settings.get` (declared defaults included). */
   settings?: Record<string, PluginSettingValue>;
+  /** Values for `api.secrets.get` (absent keys read as null). */
+  secrets?: Record<string, string>;
   /** Implementations, per namespace. A granted method you don't pass is
    *  a harmless stub (null / 'unknown' / no-op; see the defaults below). */
   ui?: Partial<PluginUiApi>;
@@ -165,6 +167,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       onOpen: record('files.onOpen'),
       get: () => null,
       focusedDoc: () => null,
+      open: async () => ({ ok: false, error: 'cancelled' }),
     },
     collab: {
       current: () => null,
@@ -185,6 +188,9 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       insert: async () => ({ ok: false, error: 'no-doc' }),
       jumpTo: async () => ({ ok: false, error: 'doc-not-open' }),
       create: async () => ({ ok: false, error: 'unavailable' }),
+      selection: () => null,
+      replace: async () => ({ ok: false, error: 'no-doc' }),
+      remove: async () => ({ ok: false, error: 'no-doc' }),
     },
     events: {
       onDocChange: record('events.onDocChange'),
@@ -226,8 +232,12 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       const rules = CALL_TIME_PERMISSIONS[key];
       const impls = (opts[key] ?? {}) as Record<string, AnyFn | undefined>;
       const ns: Record<string, unknown> = {};
+      // Like the host: `api.files` keeps its `files.data` methods (which
+      // throw without it) whenever either files permission is granted.
+      const filesNs = key === 'files' && (minted.has('files.data') || minted.has('files.open'));
       for (const [method, rule] of Object.entries(rules)) {
-        if (!minted.has(rule.permission) || omit.has(`${key}.${method}`)) continue;
+        if (omit.has(`${key}.${method}`)) continue;
+        if (!minted.has(rule.permission) && !(filesNs && rule.permission === 'files.data')) continue;
         const fn = impls[method] ?? defaults[key][method];
         if (!fn) continue;
         ns[method] = (...args: never[]): unknown => {
@@ -264,6 +274,13 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
           storage.set(key, value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
         },
       },
+      // Absent when simulating a build without `plugin.secrets`.
+      secrets: unsupported.has('plugin.secrets')
+        ? undefined
+        : Object.freeze({
+            get: async (key: string) =>
+              Object.prototype.hasOwnProperty.call(opts.secrets ?? {}, key) ? opts.secrets![key]! : null,
+          }),
       settings: {
         get: (key: string) => settings.get(key),
         onChanged: (cb: (key: string, value: PluginSettingValue) => void) => {

@@ -3803,6 +3803,34 @@ listed integration is the companion plugin for the
 self-hosted relay, its operator curates the list; see the relay
 README.)
 
+**Permissions.** A plugin lists what it wants to do, and the install
+prompt (and the prompt for an update that asks for more) shows each
+item with a checkbox. Untick anything you don't want; the plugin
+works without it, or tells you it can't. Related permissions share
+one row, such as **Read your documents** or **Change your
+documents**, with a checkbox that turns the whole row on or off. Click
+**Details** under a row to choose its items one at a time; the row
+then shows a partly-filled box. When a plugin asks for only part of a
+row, the row says just that part (for example, **Create and open
+documents**). Items marked **Sensitive** can change your documents or
+read private data. **Delete content from your documents** is marked
+**Critical** and is always its own row. It starts unticked, so a
+plugin can only delete content if you tick it yourself. You can
+review and change a plugin's permissions later with the shield button
+on its row in the Plugins tab.
+
+**When a plugin changes your text.** A plugin with permission to
+change text can only change text it names exactly, so it can't
+rewrite something that has changed since it last looked. Without the
+delete permission it can't cut a passage down to almost nothing
+either. A plugin that tries to change a lot at once in the
+background is stopped until you next use it. Each change is one step
+you can undo with Undo (Ctrl+Z). After a large change, the status bar
+says what happened (for example, "*Plugin* changed text in 12
+places") with an **Undo** button. That button only works while
+nothing else has changed in the document; after that, use Undo
+(Ctrl+Z) to step back.
+
 **Using.** A plugin's commands appear in the command palette and the
 printed shortcut reference, can be rebound in Settings → Keyboard like
 any built-in command, and can be bound to
@@ -3813,8 +3841,19 @@ gear on its row while it's enabled. Clicking it opens a small dialog
 of the plugin's settings; changes apply immediately, and Done just
 closes.
 
+Some plugins also ask for a secret, such as an API key for a service
+they connect to. The gear dialog shows these as hidden fields: type
+the value and click **Save**, or **Clear** to remove it. Each field
+says whether a value is **(saved)** or **(not set)**. A saved value is
+never shown again. Secrets are stored encrypted with your computer's
+keychain, never in your settings or a settings export. If your
+computer has no keychain (some Linux desktops run without a keyring),
+the fields are turned off and nothing is saved. CardReflex gives a
+secret only to the plugin that asked for it. As with everything
+plugins do, that still relies on trusting the plugins you install.
+
 **Uninstalling.** The Uninstall button removes the plugin, its
-settings, its shortcuts, and any custom ribbon buttons bound to its
+settings, its saved secrets, its shortcuts, and any custom ribbon buttons bound to its
 commands immediately; any background code it was running stops on the
 next launch. Note that a companion *app* (like ebb itself) connects
 to CardMirror separately from its plugin — uninstalling the plugin
