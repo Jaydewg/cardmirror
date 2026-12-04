@@ -9,6 +9,8 @@ import type { PluginPermissionRequestResult } from '../plugin-api.js';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorView } from 'prosemirror-view';
 import type { PluginCollabBridge } from './collab.js';
+import type { PluginFilePickResult, PluginFileSaveResult } from './files.js';
+import type { PrintPagesReply, PrintPagesRequest } from './print.js';
 
 /** What the editor hands the plugin API (wired in index.ts initPlugins). */
 export interface PluginApiDeps {
@@ -44,6 +46,29 @@ export interface PluginApiDeps {
   openFile?(
     path: string | null,
   ): Promise<{ docUid: string | null } | 'cancelled' | 'unavailable' | 'not-found' | 'unsupported-format'>;
+  /** `files.pick`: show the picker and read the picked file (the request
+   *  is already validated). Absent (tests, legacy callers): `unavailable`. */
+  pickFileBytes?(req: {
+    title: string;
+    extensions: string[];
+    description?: string;
+    maxBytes: number;
+  }): Promise<PluginFilePickResult>;
+  /** `files.save`: show the save dialog and write (validated request;
+   *  the host re-checks the name the user chose). */
+  saveFileBytes?(req: {
+    title: string;
+    name: string;
+    bytes: Uint8Array;
+    extensions: string[];
+  }): Promise<PluginFileSaveResult>;
+  /** `print.pages`: render finished HTML (`op`), in an isolated window.
+   *  Absent (tests, the web edition): `unavailable`. */
+  printPages?(req: PrintPagesRequest): Promise<PrintPagesReply>;
+  /** `print.pages` with a document source: the range `[from, to)` of a
+   *  view as a printable HTML page (CardMirror's copy serializer, the
+   *  user's look). Absent (tests): `unavailable`. */
+  rangeHtml?(view: EditorView, from: number, to: number, title: string): string;
   /** `collab.*` host bridge; absent where co-editing isn't available. */
   collab?: PluginCollabBridge;
   /** Whether the plugin holds `permission` RIGHT NOW (the registry's

@@ -35,6 +35,17 @@ see `DETAILED_CHANGELOG.md`.
   a **Details** dropdown for choosing items one by one. A row names
   only what the plugin actually asks for, such as "Create and open
   documents".
+- **Plugins can read, save and print files (plugin API beta 3).** New
+  permissions, each one you approve:
+  - reading a file you pick in a file picker;
+  - saving a file where you choose in a save dialog. Plugins can
+    never save programs, scripts or installers (such as `.exe`,
+    `.sh`, `.deb`, `.rpm` or `.AppImage`), even if you rename the file
+    in the dialog;
+  - turning pages, or part of a document, into a PDF or an image, or
+    printing them. These pages can't reach the internet or your files.
+
+  The file dialogs only open right after you use the plugin.
 
 ## 1.18.30 — 2026-11-30
 

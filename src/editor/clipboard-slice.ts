@@ -81,3 +81,15 @@ export function serializeNodesForClipboard(view: EditorView, nodes: readonly PMN
   clearLinkedCopy();
   return { html: tmp.innerHTML, text: flat.content.textBetween(0, flat.content.size, '\n', '\n') };
 }
+
+/** HTML for printing `[from, to]` (plugin `print.pages`): the same
+ *  serializer, live-view materialization and frozen look as a copy, but
+ *  with NO effect on the linked-copy memory, since nothing is put on the
+ *  clipboard. */
+export function serializeRangeForPrint(view: EditorView, range: DocRange): string {
+  const serializer = view.someProp('clipboardSerializer') ?? DOMSerializer.fromSchema(view.state.schema);
+  const flat = flattenSelfRefsInSlice(rangeSlice(view, range), view.state.doc, newHeadingId);
+  const tmp = document.createElement('div');
+  tmp.appendChild(serializer.serializeFragment(flat.content));
+  return tmp.innerHTML;
+}

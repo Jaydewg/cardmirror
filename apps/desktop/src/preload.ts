@@ -1029,6 +1029,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('host:flow-post', appId, route, body),
   /** `api.net.fetch` (plugin-caps/net.ts): run in main, see plugin-net.ts. */
   pluginFetch: (req: unknown): Promise<Record<string, unknown>> => ipcRenderer.invoke('host:plugin-fetch', req),
+  /** `api.files.pick` / `api.files.save` / `api.print.*`: see plugin-files.ts, plugin-print.ts. */
+  pluginPickBytes: (req: unknown): Promise<Record<string, unknown>> => ipcRenderer.invoke('host:plugin-pick-bytes', req),
+  pluginSaveBytes: (req: unknown): Promise<Record<string, unknown>> => ipcRenderer.invoke('host:plugin-save-bytes', req),
+  pluginPrint: (req: unknown): Promise<Record<string, unknown>> => ipcRenderer.invoke('host:plugin-print', req),
   /** Plugin secrets (`api.secrets`, the settings modal): see plugin-keychain.ts. */
   pluginSecretStatus: (id: string): Promise<{ available: boolean; set: string[] }> =>
     ipcRenderer.invoke('host:plugin-keychain-status', id),

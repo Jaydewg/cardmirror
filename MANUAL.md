@@ -3831,6 +3831,18 @@ places") with an **Undo** button. That button only works while
 nothing else has changed in the document; after that, use Undo
 (Ctrl+Z) to step back.
 
+**When a plugin reads, saves or prints files.** These permissions
+share the **Work with files you choose** row. A plugin can read only
+a file you pick in a file picker, and save only where you choose in a
+save dialog. Both dialogs show the plugin's name, and they only open
+right after you use the plugin (run its command, click its button, or
+answer its question), never on their own. A plugin can never save a
+program, script or installer (such as `.exe`, `.sh`, `.deb`, `.rpm`
+or `.AppImage`), even if you rename the file in the save dialog.
+Pages a plugin turns into a PDF or an image, or prints, can't reach
+the internet or the files on your computer. A plugin can print part
+of a document only if it also has permission to read your documents.
+
 **Using.** A plugin's commands appear in the command palette and the
 printed shortcut reference, can be rebound in Settings → Keyboard like
 any built-in command, and can be bound to

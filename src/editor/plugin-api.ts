@@ -29,6 +29,7 @@ import { buildMenuApi, type PluginMenuApi } from './plugin-caps/menu.js';
 import { buildNoticesApi, type PluginNoticesApi } from './plugin-caps/notices.js';
 import { buildAnnotationsApi, type PluginAnnotationsApi } from './plugin-caps/annotations.js';
 import { buildNetApi, type PluginNetApi } from './plugin-caps/net.js';
+import { buildPrintApi, type PluginPrintApi } from './plugin-caps/print.js';
 import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey } from './plugin-call-rules.js';
 
 export type { PluginApiDeps } from './plugin-caps/context.js';
@@ -39,6 +40,10 @@ export type {
   PluginOpenHook,
   PluginOpenRequest,
   PluginOpenResult,
+  PluginFilePickRequest,
+  PluginFilePickResult,
+  PluginFileSaveRequest,
+  PluginFileSaveResult,
   PluginSaveHook,
   PluginSaveResult,
 } from './plugin-caps/files.js';
@@ -114,6 +119,17 @@ export type {
   PluginAnnotationsApi,
 } from './plugin-caps/annotations.js';
 export type { PluginFetchInit, PluginFetchResult, PluginNetApi } from './plugin-caps/net.js';
+export type {
+  PluginPrintApi,
+  PluginPrintBytesResult,
+  PluginPrintError,
+  PluginPrintImageRequest,
+  PluginPrintPageOptions,
+  PluginPrintPdfRequest,
+  PluginPrintShowResult,
+  PluginPrintSource,
+} from './plugin-caps/print.js';
+export type { PrintMargins, PrintPageSize } from './plugin-file-rules.js';
 
 export type ExtractedKind =
   | 'pocket'
@@ -266,7 +282,7 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data`. */
+  /** `files.data` / `files.open` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
@@ -286,6 +302,8 @@ export interface CardMirrorPluginApi {
   readonly annotations?: PluginAnnotationsApi;
   /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
   readonly net?: PluginNetApi;
+  /** `print.pages`. */
+  readonly print?: PluginPrintApi;
 }
 
 /** What the registry hands `createPluginApi` for one plugin. */
@@ -308,7 +326,7 @@ export { PluginPermissionError };
  *  returns undefined when none of its permissions is granted). */
 type OptionalNamespaces = Pick<
   CardMirrorPluginApi,
-  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net'
+  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net' | 'print'
 >;
 const NAMESPACES: {
   [K in keyof OptionalNamespaces]-?: (ctx: CapabilityContext) => OptionalNamespaces[K] | undefined;
@@ -323,6 +341,7 @@ const NAMESPACES: {
   notices: buildNoticesApi,
   annotations: buildAnnotationsApi,
   net: buildNetApi,
+  print: buildPrintApi,
 };
 
 // Which permission each namespace method needs (checked on every call):

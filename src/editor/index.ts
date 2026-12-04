@@ -96,6 +96,7 @@ import {
   type PluginCollabBridge,
   type PluginJoinOutcome,
 } from './plugin-api.js';
+import { pickFileBytes, printPages, rangeHtml, saveFileBytes } from './plugin-file-bridge.js';
 import { permissionConsentDialog, permissionRequestDialog } from './plugin-permission-dialog.js';
 import {
   adoptPluginFileData,
@@ -10969,6 +10970,11 @@ async function initPlugins(): Promise<void> {
       collab: pluginCollabBridge,
       createDoc: (title, doc) => createPluginDoc(title, doc),
       openFile: (path) => openPluginFile(path),
+      // `files.pick` / `files.save` / `print.pages`: plugin-file-bridge.ts.
+      pickFileBytes,
+      saveFileBytes,
+      printPages,
+      rangeHtml,
       // Single-doc has one visible doc, so only the workspace can raise.
       raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {

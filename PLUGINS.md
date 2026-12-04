@@ -601,7 +601,7 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data`. */
+  /** `files.data` / `files.open` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
@@ -621,6 +621,8 @@ export interface CardMirrorPluginApi {
   readonly annotations?: PluginAnnotationsApi;
   /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
   readonly net?: PluginNetApi;
+  /** `print.pages`. */
+  readonly print?: PluginPrintApi;
 }
 ```
 
@@ -807,6 +809,8 @@ const ok = await api.ui?.confirm('Replace your local copy?', { okLabel: 'Replace
 ```
 
 `choose` shows up to 9 two-line buttons, and the number keys 1 to 9 pick them. Each `value` is unique and at most 64 characters. Every dialog is labeled with your plugin's name.
+
+Answering one of your dialogs (any choice, or OK) counts as using your plugin, so a call that needs the 10-second window, such as `files.pick` or `doc.create`, still works right after it, however long the user took to answer.
 
 #### Notices (`ui.notices` → `api.notices`)
 
@@ -1021,9 +1025,70 @@ const r2 = await api.files?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); //
   `.docx`. The web version has no paths (`unavailable`).
 - Like `doc.create`, only within 10 seconds of a trigger for your
   plugin; otherwise `needs-user-action`.
-- `files.open` and `files.data` share `api.files`. With only
-  `files.open`, the `files.data` methods are still there but throw a
-  `PluginPermissionError`: check `api.permissions?.has('files.data')`.
+- `files.open`, `files.pick`, `files.save` and `files.data` share
+  `api.files`. Without `files.data`, its methods are still there but
+  throw a `PluginPermissionError`: check
+  `api.permissions?.has('files.data')`.
+
+#### Reading a file the user picks (`files.pick` → `api.files.pick`)
+
+```ts
+const r = await api.files?.pick?.({
+  extensions: ['pdf'],          // optional: offered in the picker, without the dot
+  description: 'PDF documents', // optional: the filter's label
+  maxBytes: 20 * 1024 * 1024,   // optional: at most (and by default) 64 MB
+});
+// { ok: true, name, bytes: Uint8Array }
+// | { ok: false, error: 'cancelled'|'needs-user-action'|'too-large'|'unavailable'|'bad-request' }
+```
+
+- It always shows the system file picker, titled with your plugin's name. There is no `path`: you get only the file the user picks. For documents (`.cmir`, `.docx`) that should open as documents, use `files.open`.
+- `name` is the file's name, never its path. The extension filter is a convenience, not a guarantee (the user can pick another file), so check what you got.
+- Only within 10 seconds of the user using your plugin: running a command, clicking its menu item, notice button or panel, or answering its dialog. An event reaching your plugin (a document opening, the focus moving) doesn't count. Otherwise `needs-user-action`, without a dialog.
+- Picking a file counts as using your plugin, so `doc.create` or `files.save` can follow even after a long browse.
+- The web version uses the browser's own picker (no title).
+
+#### Saving a file (`files.save` → `api.files.save`)
+
+```ts
+const r = await api.files?.save?.({
+  name: '1AC.pdf',           // the suggested name, not a path
+  bytes,                     // Uint8Array, at most 64 MB
+  extensions: ['pdf'],       // optional: the only extensions the saved file may have
+});
+// { ok: true, name } | { ok: false, error: 'cancelled'|'needs-user-action'|'too-large'|'refused-type'|'unavailable'|'bad-request' }
+```
+
+- It always shows the system save dialog, starting at `name`; the user decides where the file goes and what it is called (`name` in the result, never the path). The system dialog asks before replacing a file.
+- `refused-type`: programs, scripts, launchers, libraries and package or installer formats are never written (`.exe`, `.bat`, `.ps1`, `.msi`, `.sh`, `.desktop`, `.app`, `.dmg`, `.pkg`, `.deb`, `.rpm`, `.pkg.tar.zst`, `.flatpak`, `.snap`, `.AppImage`, `.jar`, `.lnk`, `.dll`, … the full list is `REFUSED_SAVE_SUFFIXES` in `src/editor/plugin-file-rules.ts`), nor hidden names (`.bashrc`). With `extensions`, any other extension is refused too. This is checked on your suggestion **and** on the name the user types in the dialog, so a file can't be renamed into one of these.
+- Same 10-second window as `files.pick`; a successful save renews it.
+- Desktop only: the web version answers `unavailable`, because a browser download is written before its final name could be checked.
+
+#### Printing and rendering pages (`print.pages` → `api.print`)
+
+```ts
+// A PDF of the whole document, as the user sees it, with bookmarks and page numbers:
+const pdf = await api.print?.toPdf({
+  source: { doc: 'all' },                 // or 'selection', or { headingId }; + docUid?
+  page: 'Letter',                         // 'A4' | 'Legal' | { widthIn, heightIn }
+  outline: true,                          // pockets/hats/blocks/tags become PDF bookmarks
+  footer: '{title} · {page} of {pages}',
+});
+// Your own page as an image:
+const png = await api.print?.toImage({ source: { html: '<div style="…">…</div>' }, width: 800, scale: 2 });
+// The system print dialog:
+const shown = await api.print?.show({ source: { doc: { headingId } } });
+// toPdf / toImage: { ok: true, bytes: Uint8Array }; show: { ok: true, printed: boolean }
+// | { ok: false, error: 'busy'|'too-large'|'failed'|'no-doc'|'needs-permission'|'needs-user-action'|'unavailable'|'bad-request' }
+```
+
+- **Sources.** `{ html }` is your own page. `{ doc }` is part of an open document (the focused one unless `docUid` names another), rendered by CardMirror the way Copy renders it: the user's sizes, colors and font, on white. `'selection'` (an empty selection is `bad-request`), `'all'`, or `{ headingId }` for the section a heading starts: a card, an analytic unit, or a pocket, hat or block with everything under it (`no-doc` when there is no such heading). A document source also needs `doc.read` (`needs-permission` otherwise), since the result carries the document's text, and its `title` defaults to the document's name.
+- **Your HTML is sealed.** It renders with JavaScript off, and nothing outside the page loads: no web requests, no local files. Inline your styles, and use `data:` URLs for images and fonts. At most 32 MB of HTML.
+- **Options.** `page` (default Letter), `landscape`, `margins` (`{ top, bottom, left, right }` in inches, 0 to 4, default 0.75), `header` / `footer` (one line of plain text; `{page}`, `{pages}` and `{title}` are filled in, and the margin grows to fit), `title` (the PDF's title). `toPdf` also takes `outline` (bookmarks from h1 to h4) and `tagged` (an accessible PDF). `toImage` takes `width` (16 to 4096 CSS pixels), `height` (default: the page's full height, at most 16384), `format` (`'png'` or `'jpeg'`) and `scale` (1 to 4). Invalid options are `bad-request`; unknown ones are ignored.
+- `show` opens the system print dialog and needs the 10-second user window (`needs-user-action`). `printed` is false when the user cancelled. The dialog does page numbers itself, so `{page}` and `{pages}` are dropped from its header and footer.
+- One render per plugin at a time (`busy`), at most 60 seconds (`failed`), and results of at most 64 MB (`too-large`).
+- Desktop only: the web version answers `unavailable`.
+- To save a PDF, pass its bytes to `files.save`.
 
 #### Opening new documents (`doc.create` → `api.doc.create`)
 
@@ -1039,7 +1104,7 @@ const r = await api.doc?.create?.({
 - In the three-pane workspace it opens as a new tab in the focused slot, and `docUid` works with every other method. In single-document mode on desktop it opens in a **new window**: `docUid` names it, but methods in this window can't reach it. The web version's single-document mode can't open another document, so it returns `unavailable`.
 - Like `doc.jumpTo`, it only works within 10 seconds of a trigger for your plugin, and otherwise returns `needs-user-action`.
 - `title` is at most 120 characters. Path separators and control characters become spaces.
-- `paragraphs` follows the `doc.insert` rules. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
+- `paragraphs` follows the `doc.insert` rules, with larger limits: up to 50,000 paragraphs and 2,000,000 characters. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
 - `doc.create` needs neither `doc.read` nor `doc.edit`. It never touches a document that is already open.
 
 #### Events (`doc.events` → `api.events`)
@@ -1151,7 +1216,10 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 | `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo`, `doc.selection` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
 | `files.open` | high | Open files from your computer | `files.open` |
+| `files.pick` | medium | Read files you pick | `files.pick` |
+| `files.save` | medium | Save files where you choose | `files.save` |
 | `net.fetch` | high | Connect to websites | `net.fetch` |
+| `print.pages` | low | Print and render pages | `print.toPdf`, `print.toImage`, `print.show` |
 | `ui.contextMenu` | low | Add right-click menu items | `menu.add` |
 | `ui.dialogs` | low | Show dialogs | `ui.choose`, `ui.confirm` |
 | `ui.notices` | low | Post notices in the status bar | `notices.post` |

@@ -104,6 +104,8 @@ import {
   checkPluginUpdate,
 } from './plugin-manager.js';
 import { pluginFetch } from './plugin-net.js';
+import { nodeFileDeps, pluginPickFile, pluginSaveFile } from './plugin-files.js';
+import { pluginPrint } from './plugin-print.js';
 import { PluginSecretStore } from './plugin-keychain.js';
 import {
   grantReadPath,
@@ -1094,6 +1096,15 @@ ipcMain.handle('host:plugin-set-permissions', async (_e, id: string, granted: un
 );
 // `api.net.fetch` — see plugin-net.ts (Lite refuses inside).
 ipcMain.handle('host:plugin-fetch', async (_e, req: unknown) => pluginFetch(req));
+// `api.files.pick` / `api.files.save` — see plugin-files.ts (always a dialog).
+ipcMain.handle('host:plugin-pick-bytes', async (e, req: unknown) =>
+  pluginPickFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+ipcMain.handle('host:plugin-save-bytes', async (e, req: unknown) =>
+  pluginSaveFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+// `api.print.*` — see plugin-print.ts (isolated hidden window).
+ipcMain.handle('host:plugin-print', async (_e, req: unknown) => pluginPrint(req));
 ipcMain.handle('host:plugin-install-discard', async (_e, token: string) => {
   discardPendingInstall(String(token));
 });

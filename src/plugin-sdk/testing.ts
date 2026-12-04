@@ -34,6 +34,7 @@ import type {
   PluginAnnotationsApi,
   PluginMenuApi,
   PluginNetApi,
+  PluginPrintApi,
   PluginNoticeOptions,
   PluginNoticesApi,
   PluginPanelApi,
@@ -87,6 +88,7 @@ export interface FakePluginApiOptions {
   notices?: Partial<PluginNoticesApi>;
   annotations?: Partial<PluginAnnotationsApi>;
   net?: Partial<PluginNetApi>;
+  print?: Partial<PluginPrintApi>;
   /** How the fake user answers `api.permissions.request` prompts
    *  (default `'not-now'`). The fake prompts only for a declared,
    *  supported permission that isn't granted, like the host; it has no
@@ -168,6 +170,8 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       get: () => null,
       focusedDoc: () => null,
       open: async () => ({ ok: false, error: 'cancelled' }),
+      pick: async () => ({ ok: false, error: 'cancelled' }),
+      save: async () => ({ ok: false, error: 'cancelled' }),
     },
     collab: {
       current: () => null,
@@ -220,6 +224,11 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       clear: (o?: { docUid?: string }) => void annotations.delete(docKey(o)),
     },
     net: { fetch: async () => ({ ok: false, error: 'offline' }) },
+    print: {
+      toPdf: async () => ({ ok: false, error: 'unavailable' }),
+      toImage: async () => ({ ok: false, error: 'unavailable' }),
+      show: async () => ({ ok: false, error: 'unavailable' }),
+    },
   };
 
   const blocked = new Set<string>();
@@ -233,8 +242,9 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       const impls = (opts[key] ?? {}) as Record<string, AnyFn | undefined>;
       const ns: Record<string, unknown> = {};
       // Like the host: `api.files` keeps its `files.data` methods (which
-      // throw without it) whenever either files permission is granted.
-      const filesNs = key === 'files' && (minted.has('files.data') || minted.has('files.open'));
+      // throw without it) whenever any files permission is granted.
+      const filesNs =
+        key === 'files' && ['files.data', 'files.open', 'files.pick', 'files.save'].some((p) => minted.has(p));
       for (const [method, rule] of Object.entries(rules)) {
         if (omit.has(`${key}.${method}`)) continue;
         if (!minted.has(rule.permission) && !(filesNs && rule.permission === 'files.data')) continue;

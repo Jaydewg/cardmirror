@@ -70,6 +70,10 @@ export type {
 } from '../editor/plugin-api.js';
 export type {
   PluginDocContext,
+  PluginFilePickRequest,
+  PluginFilePickResult,
+  PluginFileSaveRequest,
+  PluginFileSaveResult,
   PluginFilesApi,
   PluginOpenHook,
   PluginOpenRequest,
@@ -141,6 +145,18 @@ export type {
   PluginAnnotationsApi,
 } from '../editor/plugin-api.js';
 export type { PluginFetchInit, PluginFetchResult, PluginNetApi } from '../editor/plugin-api.js';
+export type {
+  PluginPrintApi,
+  PluginPrintBytesResult,
+  PluginPrintError,
+  PluginPrintImageRequest,
+  PluginPrintPageOptions,
+  PluginPrintPdfRequest,
+  PluginPrintShowResult,
+  PluginPrintSource,
+  PrintMargins,
+  PrintPageSize,
+} from '../editor/plugin-api.js';
 
 // The one global a bundle calls to register (the desktop host installs
 // it before loading plugins; feature-detect with `?.`). The registry

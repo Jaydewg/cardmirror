@@ -141,6 +141,24 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
       'Open documents from your computer, from a file picker or a file it names, right after you use the plugin. It can then work with them like your other open documents.',
     sensitivity: 'high',
   },
+  'files.pick': {
+    label: 'Read files you pick',
+    description:
+      'Ask you to pick a file, and read the one you pick, right after you use the plugin. It never sees files you don\u2019t pick.',
+    sensitivity: 'medium',
+  },
+  'files.save': {
+    label: 'Save files where you choose',
+    description:
+      'Save a file it made (such as a PDF) where you choose in a save dialog, right after you use the plugin. It can\u2019t save programs or installers.',
+    sensitivity: 'medium',
+  },
+  'print.pages': {
+    label: 'Print and render pages',
+    description:
+      'Turn pages it makes, or part of an open document it can read, into a PDF or an image, or open the print dialog for them. The pages can\u2019t reach the internet or your files.',
+    sensitivity: 'low',
+  },
   'doc.events': {
     label: 'Notice when you edit or switch documents',
     description:
@@ -214,6 +232,16 @@ export const PLUGIN_PERMISSION_GROUPS: readonly PluginPermissionGroup[] = Object
     id: 'collab',
     label: 'Use your co-editing sessions',
     members: ['collab.read', 'collab.server', 'collab.probe', 'collab.viewCode', 'collab.shareCode', 'collab.join'],
+  },
+  {
+    id: 'files',
+    label: 'Work with files you choose',
+    members: ['files.pick', 'files.save', 'print.pages'],
+    subsets: {
+      'files.pick+files.save': 'Open and save files you choose',
+      'files.pick+print.pages': 'Read files you pick, and print pages',
+      'files.save+print.pages': 'Print pages, and save files where you choose',
+    },
   },
   {
     id: 'data',

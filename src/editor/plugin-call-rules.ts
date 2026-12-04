@@ -31,7 +31,8 @@ export type PluginNamespaceKey =
   | 'menu'
   | 'notices'
   | 'annotations'
-  | 'net';
+  | 'net'
+  | 'print';
 
 export const CALL_TIME_PERMISSIONS: {
   readonly [K in PluginNamespaceKey]: Readonly<Record<string, CallRule>>;
@@ -43,6 +44,8 @@ export const CALL_TIME_PERMISSIONS: {
     get: sync('files.data'),
     focusedDoc: sync('files.data'),
     open: async('files.open'),
+    pick: async('files.pick'),
+    save: async('files.save'),
   },
   collab: {
     current: sync('collab.read'),
@@ -79,6 +82,7 @@ export const CALL_TIME_PERMISSIONS: {
   notices: { post: sync('ui.notices') },
   annotations: { set: sync('doc.annotate'), clear: sync('doc.annotate') },
   net: { fetch: async('net.fetch') },
+  print: { toPdf: async('print.pages'), toImage: async('print.pages'), show: async('print.pages') },
 };
 
 /** The error a refused call throws (sync) or rejects with (async). */

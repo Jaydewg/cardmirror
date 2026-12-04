@@ -605,6 +605,11 @@ interface ElectronAPI {
     timeoutMs?: number;
     hosts: string[];
   }): Promise<Record<string, unknown>>;
+  /** `api.files.pick` / `api.files.save` / `api.print.*`, run in main
+   *  (apps/desktop/src/plugin-files.ts, plugin-print.ts). */
+  pluginPickBytes?(req: unknown): Promise<Record<string, unknown>>;
+  pluginSaveBytes?(req: unknown): Promise<Record<string, unknown>>;
+  pluginPrint?(req: unknown): Promise<Record<string, unknown>>;
   /** Plugin secrets, OS-keychain encrypted in main (plugin-keychain.ts). */
   pluginSecretStatus?(id: string): Promise<{ available: boolean; set: string[] }>;
   pluginSecretGet?(id: string, key: string): Promise<string | null>;
@@ -787,6 +792,9 @@ export class ElectronHost implements Host {
   readonly flowApps? = api().flowApps?.bind(api());
   readonly flowPost? = api().flowPost?.bind(api());
   readonly pluginFetch? = api().pluginFetch?.bind(api());
+  readonly pluginPickBytes? = api().pluginPickBytes?.bind(api());
+  readonly pluginSaveBytes? = api().pluginSaveBytes?.bind(api());
+  readonly pluginPrint? = api().pluginPrint?.bind(api());
   readonly pluginSecretStatus? = api().pluginSecretStatus?.bind(api());
   readonly pluginSecretGet? = api().pluginSecretGet?.bind(api());
   readonly pluginSecretSet? = api().pluginSecretSet?.bind(api());

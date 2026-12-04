@@ -80,7 +80,8 @@ export interface PluginCreateRequest {
   /** The new document's name until the user saves it (default
    *  `Untitled`; at most 120 characters, no path separators). */
   title?: string;
-  /** Content, as in `doc.insert({ paragraphs })`. Default: a blank doc. */
+  /** Content, as in `doc.insert({ paragraphs })`, but up to 50,000
+   *  paragraphs and 2,000,000 characters. Default: a blank doc. */
   paragraphs?: PluginInsertParagraph[];
 }
 

@@ -110,6 +110,76 @@ beta 1's changed.
   `PluginSecretsApi`). The fake api in `testing.ts` gains defaults for
   the new methods and a `secrets` option.
 
+### Experimental: plugin API beta 3 (files and printing)
+
+The point: the PDF Export & Import plugin no longer needs a companion
+app. Every one of its jobs (picking a PDF, saving one, printing a doc)
+now has a permission. Ids and method names are permanent. Details are
+in PLUGINS.md.
+
+- **`files.pick`** (medium) → `api.files.pick({ extensions?,
+  description?, maxBytes? })` → `{ ok, name, bytes }`.
+  - Always a picker, never a path. The dialog title names the plugin.
+  - At most 64 MB (or `maxBytes`).
+  - No read scope is granted, and the file doesn't join recents.
+- **`files.save`** (medium) → `api.files.save({ name, bytes,
+  extensions? })` → `{ ok, name }`.
+  - Always a save dialog.
+  - `refused-type` for programs, scripts, launchers, libraries and
+    package/installer formats (`REFUSED_SAVE_SUFFIXES`, including
+    `.deb`, `.rpm`, `.pkg.tar.zst`, `.flatpak`, `.snap` and
+    `.AppImage`), for hidden names, and, with `extensions`, for any
+    other extension.
+  - Main checks the name the user finally chose, not only the
+    suggestion. Trailing dots and spaces are ignored, as Windows
+    ignores them.
+  - Unavailable on the web, where a download is written before its
+    name could be checked.
+- **`print.pages`** (low) → `api.print.toPdf / toImage / show`.
+  - The source is plugin HTML (`{ html }`), or a document range
+    (`{ doc: 'selection' | 'all' | { headingId }, docUid? }`), which
+    also needs `doc.read`.
+  - The document range is serialized by `serializeRangeForPrint`, which
+    is Copy's serializer and frozen look without the clipboard
+    linked-copy side effects, and then wrapped in a plain print page.
+  - Rendering is in main (`apps/desktop/src/plugin-print.ts`): a hidden
+    window with JavaScript off, sandboxed, on its own in-memory session.
+  - On that session, `https` serves only the page (served from a
+    made-up `print.cardmirror.invalid` origin) and `http`/`file` get a
+    403. A webRequest allow-list (the page and `data:` URLs) is the
+    second layer.
+  - This closes a hole the old companion had: it blocked only
+    http/ws, so `<iframe src=file:///…>` could pull local files into
+    the PDF bytes handed back to the plugin.
+  - `toPdf` passes `generateDocumentOutline` (bookmarks) and
+    `generateTaggedPDF`. Headers and footers are plain-text templates
+    (`{page}`, `{pages}`, `{title}`) turned into escaped Chromium
+    templates; plugins never supply template HTML.
+  - `toImage` uses an offscreen window and `capturePage`. The default
+    height comes from `enablePreferredSizeMode`, since there's no
+    JavaScript to measure with.
+  - `show` opens the system print dialog.
+  - One render per plugin at a time, at most 3 overall, 60 s, and
+    64 MB results.
+- **User-only trigger.** `files.pick`, `files.save` and `print.show`
+  need `userActivationOpen`, which is new: an event reaching the plugin
+  never opens a dialog. A successful pick or save, and an answered
+  `ui.choose`/`ui.confirm`, now count as a user action, so
+  choose → browse → `doc.create` doesn't run out the 10-second window.
+- **`doc.create` limits.** `doc.create` takes up to 50,000 paragraphs
+  and 2,000,000 characters (insert stays at 2,000 and 100,000). In
+  single-document mode a new doc opens in another window, so a large
+  import can't be added to it in pieces.
+- **Shared rules.** `src/editor/plugin-file-rules.ts` is
+  dependency-free. Main keeps a copy
+  (`apps/desktop/src/plugin-file-rules.ts`, because its rootDir can't
+  reach `src/`), and a parity test keeps the two bodies identical.
+- **Consent.** A new display group, "Work with files you choose", with
+  subset labels such as "Open and save files you choose".
+- **SDK.** Exports `PluginFilePick*`, `PluginFileSave*`,
+  `PluginPrint*`, `PrintPageSize` and `PrintMargins`. The fake api has
+  defaults and a `print` option.
+
 ## 1.18.30 — 2026-11-30
 
 Fork release. It includes upstream v1.18.0, v1.18.1 and v1.18.2,

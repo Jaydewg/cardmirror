@@ -35,6 +35,18 @@ was found while building desktop features. It's primarily to blame for limited a
   - **Why it's not fixed:** the fork has no web edition of its own: GitHub Pages serves `web-redirect/`, which points at upstream's site.
   - **Fix:** once the fork hosts a web edition, point `JOIN_LINK_ORIGIN` at it (ideally from the brand profile), and have a browser joiner get the host's relay URL from the link; or hide the link commands in desktop builds until then.
 
+## Plugin API beta 3 (files and printing)
+
+- **`files.save` is unavailable on the web.**
+  - **What happens:** `saveFileBytes` in `src/editor/plugin-file-bridge.ts` answers `unavailable` without the desktop host.
+  - **Why:** the refused-type rule (no programs or installers) must hold for the name the user finally picks. A browser download, or `showSaveFilePicker`, writes before anything could check that name.
+  - **Fix:** with the File System Access API, call `showSaveFilePicker`, check `handle.name` with `refusedSaveName`, and write only after it passes (removing the empty file otherwise). Where that API is missing, offer a download only under a name that already passed and has an allowed extension.
+- **`print.pages` is unavailable on the web.**
+  - **What happens:** `printPages` answers `unavailable` without the desktop host.
+  - **Why:** rendering depends on a sealed main-process window (no scripts, no network, no files). A browser can't make one, and `window.print()` returns no bytes.
+  - **Fix:** `show` could print a sandboxed `srcdoc` iframe (`sandbox=""` with only `allow-modals`, plus CSP `default-src data:`); `toPdf`/`toImage` would need a JS PDF/canvas renderer in the plugin.
+- **`files.pick` on the web** uses the browser's own input (no title, advisory filter). It works, but plugins don't load on the web yet.
+
 ## Better Parity
 
 - The issue: web currently has a couple of parity problems. These include:

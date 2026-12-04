@@ -30,6 +30,11 @@ export const PLUGIN_EDIT_META = 'cm-plugin-edit';
 export const PLUGIN_INSERT_MAX_CHARS = 100_000;
 /** Most `paragraphs` one call may carry. */
 export const PLUGIN_INSERT_MAX_PARAGRAPHS = 2_000;
+/** `doc.create`'s own, larger limits: a new document has no undo history
+ *  to swamp, and in single-document mode it opens in another window, so a
+ *  big import can't be added to it in pieces afterwards. */
+export const PLUGIN_CREATE_MAX_CHARS = 2_000_000;
+export const PLUGIN_CREATE_MAX_PARAGRAPHS = 50_000;
 
 export type PluginInsertRole = ExternalInsertRole;
 const ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic', 'body', 'card', 'cite', 'inline']);
@@ -105,8 +110,12 @@ interface CleanParagraph {
 function cleanParagraphs(
   raw: unknown,
   ignored: Set<string>,
+  limits: { chars: number; paragraphs: number } = {
+    chars: PLUGIN_INSERT_MAX_CHARS,
+    paragraphs: PLUGIN_INSERT_MAX_PARAGRAPHS,
+  },
 ): CleanParagraph[] | null {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > PLUGIN_INSERT_MAX_PARAGRAPHS) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > limits.paragraphs) return null;
   const out: CleanParagraph[] = [];
   let chars = 0;
   for (const p of raw as unknown[]) {
@@ -115,7 +124,7 @@ function cleanParagraphs(
     if (typeof role !== 'string' || !PARAGRAPH_ROLES.has(role)) return null;
     if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
     chars += text.length;
-    if (chars > PLUGIN_INSERT_MAX_CHARS) return null;
+    if (chars > limits.chars) return null;
     const spans = cleanSpans(formatting, text.length, ignored);
     if (!spans) return null;
     out.push({ role: role as PluginParagraphRole, text, spans });
@@ -231,7 +240,10 @@ export function buildPluginDocNode(
   const ignored = new Set<string>();
   let blocks: PMNode[] = [];
   if (raw !== undefined) {
-    const paras = cleanParagraphs(raw, ignored);
+    const paras = cleanParagraphs(raw, ignored, {
+      chars: PLUGIN_CREATE_MAX_CHARS,
+      paragraphs: PLUGIN_CREATE_MAX_PARAGRAPHS,
+    });
     if (!paras) return null;
     const built = buildBlocks(schema, paras);
     if (!built) return null;

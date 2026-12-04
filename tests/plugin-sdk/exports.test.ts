@@ -36,6 +36,8 @@ const HOST_ONLY = new Set([
   'PluginNamespaceKey',
   'PluginPermissionGroup',
   'PluginPermissionInfo',
+  'PrintPagesReply',
+  'PrintPagesRequest',
   'ResolvedAnchor',
   'ResolveOutcome',
 ]);
