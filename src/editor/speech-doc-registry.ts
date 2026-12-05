@@ -79,6 +79,9 @@ export interface SpeechDocResolver {
   /** Subscribe to changes. Fires whenever the speech uid changes or
    *  the local view cache changes. */
   subscribe(fn: () => void): () => void;
+  /** Uids of every doc registered in THIS renderer (the open docs of
+   *  this window), in registration order. */
+  localUids(): string[];
 }
 
 interface ViewEntry {
@@ -166,6 +169,10 @@ class DefaultSpeechDocResolver implements SpeechDocResolver {
     } catch (err) {
       console.error('onSliceLanded error', err);
     }
+  }
+
+  localUids(): string[] {
+    return [...this.views.keys()];
   }
 
   subscribe(fn: () => void): () => void {

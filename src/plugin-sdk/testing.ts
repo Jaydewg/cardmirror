@@ -21,7 +21,7 @@
  *   const results = fake.save({ docUid: 'u1', docId: 'd1', title: 'a.cmir' });
  */
 import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey } from '../editor/plugin-call-rules.js';
-import { isKnownPermission } from '../editor/plugin-permissions.js';
+import { isKnownPermission, supportsId } from '../editor/plugin-permissions.js';
 import type {
   CardMirrorPluginApi,
   PermissionStatus,
@@ -34,6 +34,7 @@ import type {
   PluginAnnotationsApi,
   PluginMenuApi,
   PluginNetApi,
+  PluginPrintApi,
   PluginNoticeOptions,
   PluginNoticesApi,
   PluginPanelApi,
@@ -52,6 +53,8 @@ export interface FakeHookMap {
   'events.onDocChange': Parameters<PluginEventsApi['onDocChange']>[0];
   'events.onSelectionChange': Parameters<PluginEventsApi['onSelectionChange']>[0];
   'events.onFocusChange': Parameters<PluginEventsApi['onFocusChange']>[0];
+  'events.onDocOpen': Parameters<PluginEventsApi['onDocOpen']>[0];
+  'events.onDocClose': Parameters<PluginEventsApi['onDocClose']>[0];
   'menu.add': Parameters<PluginMenuApi['add']>[0];
 }
 
@@ -61,8 +64,9 @@ export interface FakePluginApiOptions {
   /** Permissions the plugin declared (default: `granted`). Drives
    *  `permissions.status` (`undeclared` for anything not listed). */
   declared?: readonly string[];
-  /** Simulate an older CardMirror that doesn't know these permissions:
-   *  `status()` says `unsupported` and their methods are absent. */
+  /** Simulate an older CardMirror that doesn't know these permissions
+   *  or feature ids: `status()` says `unsupported`, their methods are
+   *  absent, and `supports()` says false. */
   unsupported?: readonly string[];
   /** Simulate an older CardMirror that lacks individual methods, as
    *  `'namespace.method'` (e.g. `'collab.shareAddress'`). */
@@ -70,6 +74,8 @@ export interface FakePluginApiOptions {
   appVersion?: string;
   /** Values for `api.settings.get` (declared defaults included). */
   settings?: Record<string, PluginSettingValue>;
+  /** Values for `api.secrets.get` (absent keys read as null). */
+  secrets?: Record<string, string>;
   /** Implementations, per namespace. A granted method you don't pass is
    *  a harmless stub (null / 'unknown' / no-op; see the defaults below). */
   ui?: Partial<PluginUiApi>;
@@ -82,6 +88,7 @@ export interface FakePluginApiOptions {
   notices?: Partial<PluginNoticesApi>;
   annotations?: Partial<PluginAnnotationsApi>;
   net?: Partial<PluginNetApi>;
+  print?: Partial<PluginPrintApi>;
   /** How the fake user answers `api.permissions.request` prompts
    *  (default `'not-now'`). The fake prompts only for a declared,
    *  supported permission that isn't granted, like the host; it has no
@@ -162,6 +169,9 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       onOpen: record('files.onOpen'),
       get: () => null,
       focusedDoc: () => null,
+      open: async () => ({ ok: false, error: 'cancelled' }),
+      pick: async () => ({ ok: false, error: 'cancelled' }),
+      save: async () => ({ ok: false, error: 'cancelled' }),
     },
     collab: {
       current: () => null,
@@ -181,11 +191,17 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       read: () => null,
       insert: async () => ({ ok: false, error: 'no-doc' }),
       jumpTo: async () => ({ ok: false, error: 'doc-not-open' }),
+      create: async () => ({ ok: false, error: 'unavailable' }),
+      selection: () => null,
+      replace: async () => ({ ok: false, error: 'no-doc' }),
+      remove: async () => ({ ok: false, error: 'no-doc' }),
     },
     events: {
       onDocChange: record('events.onDocChange'),
       onSelectionChange: record('events.onSelectionChange'),
       onFocusChange: record('events.onFocusChange'),
+      onDocOpen: record('events.onDocOpen'),
+      onDocClose: record('events.onDocClose'),
     },
     panel: {
       get: () => {
@@ -208,6 +224,11 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       clear: (o?: { docUid?: string }) => void annotations.delete(docKey(o)),
     },
     net: { fetch: async () => ({ ok: false, error: 'offline' }) },
+    print: {
+      toPdf: async () => ({ ok: false, error: 'unavailable' }),
+      toImage: async () => ({ ok: false, error: 'unavailable' }),
+      show: async () => ({ ok: false, error: 'unavailable' }),
+    },
   };
 
   const blocked = new Set<string>();
@@ -220,8 +241,13 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       const rules = CALL_TIME_PERMISSIONS[key];
       const impls = (opts[key] ?? {}) as Record<string, AnyFn | undefined>;
       const ns: Record<string, unknown> = {};
+      // Like the host: `api.files` keeps its `files.data` methods (which
+      // throw without it) whenever any files permission is granted.
+      const filesNs =
+        key === 'files' && ['files.data', 'files.open', 'files.pick', 'files.save'].some((p) => minted.has(p));
       for (const [method, rule] of Object.entries(rules)) {
-        if (!minted.has(rule.permission) || omit.has(`${key}.${method}`)) continue;
+        if (omit.has(`${key}.${method}`)) continue;
+        if (!minted.has(rule.permission) && !(filesNs && rule.permission === 'files.data')) continue;
         const fn = impls[method] ?? defaults[key][method];
         if (!fn) continue;
         ns[method] = (...args: never[]): unknown => {
@@ -245,6 +271,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
     const api = {
       ...namespaces,
       appVersion: opts.appVersion ?? 'test',
+      supports: (id: string) => supportsId(id) && !unsupported.has(id),
       extractSelection: opts.core?.extractSelection ?? (() => ({ ok: false, error: 'no-active-doc' })),
       jumpToSource: opts.core?.jumpToSource ?? (async () => ({ ok: false, error: 'doc-not-open' })),
       flowApps: opts.core?.flowApps ?? (async () => []),
@@ -257,6 +284,13 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
           storage.set(key, value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
         },
       },
+      // Absent when simulating a build without `plugin.secrets`.
+      secrets: unsupported.has('plugin.secrets')
+        ? undefined
+        : Object.freeze({
+            get: async (key: string) =>
+              Object.prototype.hasOwnProperty.call(opts.secrets ?? {}, key) ? opts.secrets![key]! : null,
+          }),
       settings: {
         get: (key: string) => settings.get(key),
         onChanged: (cb: (key: string, value: PluginSettingValue) => void) => {

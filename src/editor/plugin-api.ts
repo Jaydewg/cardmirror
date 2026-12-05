@@ -15,8 +15,9 @@ import { showToast } from './toast.js';
 import { extractSelection } from './plugin-extract.js';
 import { jumpToTokenInView } from './plugin-jump.js';
 import { getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
+import { buildSecretsApi, type PluginSecretsApi } from './plugin-keychain.js';
 import { parseSourceToken } from './plugin-source-token.js';
-import { permissionStatus, type PermissionStatus } from './plugin-permissions.js';
+import { permissionStatus, supportsId, type PermissionStatus } from './plugin-permissions.js';
 import type { CapabilityContext, PluginApiDeps } from './plugin-caps/context.js';
 import { buildUiApi, type PluginUiApi } from './plugin-caps/ui.js';
 import { buildFilesApi, type PluginFilesApi } from './plugin-caps/files.js';
@@ -28,11 +29,24 @@ import { buildMenuApi, type PluginMenuApi } from './plugin-caps/menu.js';
 import { buildNoticesApi, type PluginNoticesApi } from './plugin-caps/notices.js';
 import { buildAnnotationsApi, type PluginAnnotationsApi } from './plugin-caps/annotations.js';
 import { buildNetApi, type PluginNetApi } from './plugin-caps/net.js';
+import { buildPrintApi, type PluginPrintApi } from './plugin-caps/print.js';
 import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey } from './plugin-call-rules.js';
 
 export type { PluginApiDeps } from './plugin-caps/context.js';
 export type { PluginChoiceOption, PluginUiApi } from './plugin-caps/ui.js';
-export type { PluginDocContext, PluginFilesApi, PluginSaveResult } from './plugin-caps/files.js';
+export type {
+  PluginDocContext,
+  PluginFilesApi,
+  PluginOpenHook,
+  PluginOpenRequest,
+  PluginOpenResult,
+  PluginFilePickRequest,
+  PluginFilePickResult,
+  PluginFileSaveRequest,
+  PluginFileSaveResult,
+  PluginSaveHook,
+  PluginSaveResult,
+} from './plugin-caps/files.js';
 export type {
   PluginCollabApi,
   PluginCrossServer,
@@ -49,22 +63,39 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginChangeError,
+  PluginChangeResult,
+  PluginCreateRequest,
+  PluginCreateResult,
   PluginDocApi,
   PluginDocSnapshot,
   PluginDocStats,
+  PluginDocStructure,
   PluginEditError,
   PluginEditResult,
   PluginHeadingType,
+  PluginInsertParagraph,
   PluginInsertRequest,
   PluginInsertRole,
   PluginJumpTarget,
   PluginOutlineItem,
+  PluginParagraphRole,
   PluginReadOptions,
+  PluginRemoveRequest,
+  PluginRemoveTarget,
+  PluginReplaceRequest,
+  PluginSelection,
+  PluginTextEdit,
+  PluginTextPart,
+  PluginTextPoint,
+  PluginTextRange,
   PluginTextSpan,
   PluginTextStyle,
 } from './plugin-caps/doc.js';
+export type { PluginSecretsApi } from './plugin-keychain.js';
 export type {
   PluginDocChangeEvent,
+  PluginDocLifecycleEvent,
   PluginEventsApi,
   PluginFocusEvent,
   PluginSelectionEvent,
@@ -88,6 +119,17 @@ export type {
   PluginAnnotationsApi,
 } from './plugin-caps/annotations.js';
 export type { PluginFetchInit, PluginFetchResult, PluginNetApi } from './plugin-caps/net.js';
+export type {
+  PluginPrintApi,
+  PluginPrintBytesResult,
+  PluginPrintError,
+  PluginPrintImageRequest,
+  PluginPrintPageOptions,
+  PluginPrintPdfRequest,
+  PluginPrintShowResult,
+  PluginPrintSource,
+} from './plugin-caps/print.js';
+export type { PrintMargins, PrintPageSize } from './plugin-file-rules.js';
 
 export type ExtractedKind =
   | 'pocket'
@@ -226,12 +268,21 @@ export interface CardMirrorPluginApi {
   showToast(message: string): void;
   storage: PluginStorage;
   settings: PluginSettingsApi;
+  /** Secrets the definition declared in `secrets` (feature id
+   *  `plugin.secrets`), kept in the OS keychain. No permission: declaring
+   *  a secret and the user entering it is the consent. Builds before it
+   *  lack it: `api.secrets?.get(key)`. */
+  readonly secrets?: PluginSecretsApi;
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
+  /** Whether this build implements a permission id (`'doc.create'`) or a
+   *  feature id (`'doc.read.formatting'`), granted or not. Builds before
+   *  it lack it: `api.supports?.(id) === true` is the check. */
+  supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data`. */
+  /** `files.data` / `files.open` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
@@ -251,6 +302,8 @@ export interface CardMirrorPluginApi {
   readonly annotations?: PluginAnnotationsApi;
   /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
   readonly net?: PluginNetApi;
+  /** `print.pages`. */
+  readonly print?: PluginPrintApi;
 }
 
 /** What the registry hands `createPluginApi` for one plugin. */
@@ -273,7 +326,7 @@ export { PluginPermissionError };
  *  returns undefined when none of its permissions is granted). */
 type OptionalNamespaces = Pick<
   CardMirrorPluginApi,
-  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net'
+  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net' | 'print'
 >;
 const NAMESPACES: {
   [K in keyof OptionalNamespaces]-?: (ctx: CapabilityContext) => OptionalNamespaces[K] | undefined;
@@ -288,6 +341,7 @@ const NAMESPACES: {
   notices: buildNoticesApi,
   annotations: buildAnnotationsApi,
   net: buildNetApi,
+  print: buildPrintApi,
 };
 
 // Which permission each namespace method needs (checked on every call):
@@ -383,6 +437,7 @@ export function createPluginApi(
   });
   self = {
     permissions,
+    supports: (id: string) => supportsId(id),
     ...buildNamespaces({ pluginId, name: displayName, granted: grantSet, deps }, live),
     appVersion: deps.appVersion,
     extractSelection() {
@@ -407,7 +462,7 @@ export function createPluginApi(
     async jumpToSource(token) {
       const payload = parseSourceToken(token);
       if (!payload) return { ok: false, error: 'bad-request' };
-      const view = deps.findViewForDocId(payload.docId);
+      const view = deps.findViewForDocId(payload.docId, { raise: true });
       // A matched view always carries payload.docId, so the local jump is
       // authoritative — jumpToTokenInView can't answer 'not-mine' here.
       if (view) {
@@ -468,6 +523,7 @@ export function createPluginApi(
         return subscribePluginSettings(pluginId, cb);
       },
     },
+    secrets: buildSecretsApi(pluginId),
   };
   return self;
 }

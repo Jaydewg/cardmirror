@@ -26,6 +26,7 @@ import {
   quietEventPrompts,
   withPromptSlot,
 } from './plugin-permission-requests.js';
+import { BRAND } from '../brand-build.js';
 
 export const PLUGIN_API_VERSION = 1;
 
@@ -59,12 +60,28 @@ export interface PluginSettingDef {
   description?: string;
 }
 
+/** A secret a plugin declares (an API key or token). The user enters it
+ *  in the plugin's settings modal; it is stored encrypted with the OS
+ *  keychain, never in plain storage, and read with `api.secrets.get`.
+ *  A separate list from `settings` on purpose: builds before it ignore
+ *  an unknown definition field, but reject an unknown setting type. */
+export interface PluginSecretDef {
+  key: string;
+  label: string;
+  /** Muted helper line under the field (where to get the key, say). */
+  description?: string;
+}
+
 export interface PluginDefinition {
   id: string;
   name: string;
   apiVersion: number;
   commands: PluginCommandDef[];
   settings?: PluginSettingDef[];
+  /** Secrets the user can enter (feature id `plugin.secrets`): at most
+   *  8; off-shape entries are dropped, never fatal. Older CardMirror
+   *  builds ignore this field. */
+  secrets?: PluginSecretDef[];
   /** Permissions this bundle wants (see plugin-permissions.ts). Must
    *  also be listed in the manifest — the user consents to the
    *  manifest's list, and the grant is the intersection. Unknown
@@ -90,8 +107,13 @@ export interface PluginDefinition {
    *  long-lived hooks here (`api.files?.onOpen(...)`, `api.events?...`),
    *  feature-detecting each namespace. Return a cleanup function; it runs
    *  before the next activation and when the plugin is unregistered.
+   *  An async `activate` may resolve to the cleanup instead (feature id
+   *  `plugin.activate.asyncCleanup`; older builds ignore a resolved
+   *  cleanup, so return it synchronously when you must support them). If
+   *  the api was re-minted or the plugin unregistered before the promise
+   *  settled, the cleanup runs as soon as it arrives.
    *  Older CardMirror builds ignore this field. */
-  activate?: (api: CardMirrorPluginApi) => void | (() => void);
+  activate?: (api: CardMirrorPluginApi) => void | (() => void) | Promise<void | (() => void)>;
 }
 
 declare global {
@@ -104,6 +126,8 @@ interface RegisteredPlugin {
   def: PluginDefinition;
   api: CardMirrorPluginApi;
   settings: PluginSettingDef[];
+  /** Sanitized `secrets` from the definition. */
+  secrets: PluginSecretDef[];
   /** Sanitized declared permissions (known + unknown). */
   declared: string[];
   /** Sanitized `permissionReasons` from the definition. */
@@ -115,6 +139,9 @@ interface RegisteredPlugin {
   activate: PluginDefinition['activate'] | undefined;
   /** What the last `activate` returned, run before the next one. */
   cleanup: (() => void) | null;
+  /** Bumped by every deactivation: an async `activate` whose generation
+   *  is stale when it settles runs its cleanup at once. */
+  activationGen: number;
 }
 
 export type CreatePluginApi = (pluginId: string, grant: PluginGrantContext) => CardMirrorPluginApi;
@@ -218,6 +245,34 @@ function validateSettings(
   return { ok: true, settings: snapshots };
 }
 
+/** Most secrets one plugin may declare. */
+export const MAX_PLUGIN_SECRETS = 8;
+const SECRET_LABEL_MAX = 80;
+const SECRET_DESCRIPTION_MAX = 300;
+
+/** Normalize an untrusted `secrets` list: valid unique keys with a
+ *  label, capped. Never throws; off-shape entries are dropped (a newer
+ *  plugin may use fields this build doesn't know). */
+export function sanitizeSecretDefs(raw: unknown): PluginSecretDef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PluginSecretDef[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw as unknown[]) {
+    if (out.length >= MAX_PLUGIN_SECRETS) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const { key, label, description } = entry as Record<string, unknown>;
+    if (typeof key !== 'string' || key.length > 64 || !SETTING_KEY_RE.test(key) || seen.has(key)) continue;
+    if (typeof label !== 'string' || !label.trim()) continue;
+    seen.add(key);
+    const def: PluginSecretDef = { key, label: label.trim().slice(0, SECRET_LABEL_MAX) };
+    if (typeof description === 'string' && description.trim()) {
+      def.description = description.trim().slice(0, SECRET_DESCRIPTION_MAX);
+    }
+    out.push(def);
+  }
+  return out;
+}
+
 export function registerPluginDefinition(
   def: PluginDefinition,
 ): { ok: true } | { ok: false; error: string } {
@@ -229,7 +284,7 @@ export function registerPluginDefinition(
   if (def.apiVersion !== PLUGIN_API_VERSION) {
     return {
       ok: false,
-      error: `unsupported apiVersion ${String(def.apiVersion)} (this CardMirror supports ${PLUGIN_API_VERSION})`,
+      error: `unsupported apiVersion ${String(def.apiVersion)} (this ${BRAND.productName} supports ${PLUGIN_API_VERSION})`,
     };
   }
   // Ids this plugin already owns — so a re-registration (e.g. re-enable
@@ -282,6 +337,7 @@ export function registerPluginDefinition(
   const declared = sanitizePermissionList(def.permissions);
   const reasons = sanitizePermissionReasons(def.permissionReasons, declared);
   const hosts = sanitizeNetworkHosts(def.networkHosts);
+  const secrets = sanitizeSecretDefs(def.secrets);
   const activate = def.activate;
   if (activate !== undefined && typeof activate !== 'function') {
     return { ok: false, error: 'activate must be a function' };
@@ -297,6 +353,7 @@ export function registerPluginDefinition(
     if (same) {
       const p = plugins.get(def.id)!;
       p.settings = settingsRes.settings;
+      p.secrets = secrets;
       p.declared = declared;
       p.reasons = reasons;
       p.hosts = hosts;
@@ -313,12 +370,14 @@ export function registerPluginDefinition(
     def,
     api: null as unknown as CardMirrorPluginApi, // minted just below
     settings: settingsRes.settings,
+    secrets,
     declared,
     reasons,
     hosts,
     granted: new Set(),
     activate,
     cleanup: null,
+    activationGen: 0,
   };
   mintApi(entry);
   plugins.set(def.id, entry);
@@ -346,9 +405,13 @@ function mintApi(p: RegisteredPlugin): void {
 
 /** Run the previous activation's cleanup, if any. */
 function deactivatePlugin(p: RegisteredPlugin): void {
+  p.activationGen++;
   const cleanup = p.cleanup;
   p.cleanup = null;
-  if (!cleanup) return;
+  if (cleanup) runCleanup(p, cleanup);
+}
+
+function runCleanup(p: RegisteredPlugin, cleanup: () => void): void {
   try {
     cleanup();
   } catch (err) {
@@ -363,12 +426,19 @@ function activatePlugin(p: RegisteredPlugin): void {
   const activate = p.activate;
   if (!activate) return;
   const report = (err: unknown): void => console.error(`[plugins] ${p.def.id} activate failed:`, err);
+  const gen = p.activationGen;
   try {
     const result: unknown = activate(p.api);
     if (typeof result === 'function') {
       p.cleanup = result as () => void;
     } else if (result && typeof (result as Promise<unknown>).then === 'function') {
-      (result as Promise<unknown>).then(undefined, report);
+      (result as Promise<unknown>).then((cleanup) => {
+        if (typeof cleanup !== 'function') return;
+        // Still the current activation: keep it for the next one.
+        // Superseded (re-minted, unregistered): undo it now.
+        if (p.activationGen === gen && p.cleanup === null) p.cleanup = cleanup as () => void;
+        else runCleanup(p, cleanup as () => void);
+      }, report);
     }
   } catch (err) {
     report(err);
@@ -660,6 +730,11 @@ export function pluginPermissionInfo(
  *  or isn't registered (never loaded this session, or unregistered). */
 export function pluginSettingsDefs(pluginId: string): readonly PluginSettingDef[] {
   return plugins.get(pluginId)?.settings ?? [];
+}
+
+/** The secrets a registered plugin declared ([] when none / unknown). */
+export function pluginSecretDefs(pluginId: string): readonly PluginSecretDef[] {
+  return plugins.get(pluginId)?.secrets ?? [];
 }
 
 /** Fired after any registration OR unregistration changes the command

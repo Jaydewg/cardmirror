@@ -22,7 +22,10 @@ export interface Harness {
 }
 
 /** Docs open in the fake window: uid → view (first one is focused). */
-export function makeHarness(views: Record<string, EditorView | null> = {}): Harness {
+export function makeHarness(
+  views: Record<string, EditorView | null> = {},
+  extraDeps: Partial<PluginApiDeps> = {},
+): Harness {
   resetPluginRegistryForTests();
   const apis = new Map<string, CardMirrorPluginApi>();
   const focused = (): string | null => Object.keys(views)[0] ?? null;
@@ -38,6 +41,7 @@ export function makeHarness(views: Record<string, EditorView | null> = {}): Harn
     getFocusedDocUid: focused,
     viewForUid: (uid) => views[uid] ?? null,
     docIdentityForUid: (uid) => (views[uid] ? { docId: `id-${uid}`, docTitle: `${uid}.cmir` } : null),
+    ...extraDeps,
   };
   installPluginRegistry((pluginId, grant) => {
     const api = createPluginApi(pluginId, deps, grant);

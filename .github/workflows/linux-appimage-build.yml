@@ -5,9 +5,8 @@ name: Linux AppImage build
 # run page. Unlike the tag-triggered `release.yml`, this one does NOT
 # cut a GitHub Release or publish anything; it's a fast iteration path
 # for verifying Linux-specific fixes on a real Linux build without going
-# through a versioned release cycle. Only the AppImage target is built —
-# the `.pacman` package that release.yml also produces is skipped (and
-# with it the libarchive-tools install that fpm needs).
+# through a versioned release cycle. It builds the same AppImage the
+# release ships (Linux releases are AppImage-only since 1.18.30).
 #
 # Run from the Actions tab → "Linux AppImage build" → "Run workflow",
 # or via `gh workflow run linux-appimage-build.yml --ref <branch>`.

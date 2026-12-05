@@ -39,7 +39,6 @@ import * as os from 'node:os';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createPairingKeystore, routingId, type PairingKeystore, type SealedBundle } from './pairing-crypto.js';
-import { BUILT_IN_RELAY_TOKEN } from './pairing-build.js';
 import { RelayStream } from './relay-stream.js';
 import {
   entitlementIfValid,
@@ -61,24 +60,18 @@ const RELAY_CLIENT_VERSION_HEADER = 'X-CardMirror-Version';
 const RELAY_CLIENT_ROUTING_HEADER = 'X-CardMirror-Routing';
 
 /** Relay endpoint defaults. Resolution order (see relayUrl()/relayToken()):
- *  user settings (self-hosted relay) → env override → baked default. Env
- *  overrides point dev at the local mock, e.g.:
+ *  user settings (Custom relay URL / token) → env override. Env overrides
+ *  point dev at the local mock, e.g.:
  *    PAIRING_RELAY_URL=http://127.0.0.1:3200 PAIRING_TOKEN=dev-pairing-token \
  *      npm run desktop:dev
  *
- *  The URL is not secret and is baked in. The TOKEN is NOT hard-coded here:
- *  this is a PUBLIC repo, so the real relay token is injected at build/run
- *  time via PAIRING_TOKEN (a packaged installer is built with that env set).
- *  It's only light gating anyway — the card payload is end-to-end encrypted,
- *  so the relay host can't read it.
- *
- *  NOTE: a double-clicked packaged app does not inherit shell env, so a
- *  distributed build must have PAIRING_TOKEN present in its BUILD env to bake
- *  the token into the artifact. For `desktop:dev` (launched from a shell) the
- *  env var is read directly at runtime. */
-const DEFAULT_RELAY_URL =
-  process.env.PAIRING_RELAY_URL || 'https://scouting-assistant.up.railway.app/relay';
-const DEFAULT_RELAY_TOKEN = process.env.PAIRING_TOKEN || BUILT_IN_RELAY_TOKEN || 'dev-pairing-token';
+ *  This fork bakes NO relay in: no default URL, and the CI-injected
+ *  BUILT_IN_RELAY_TOKEN (upstream's shared token) is deliberately not
+ *  used — with no default URL it could only ever be sent to whatever
+ *  relay a user typed in. With nothing configured, card sharing stays
+ *  idle and sends fail with the set-up-a-relay message. */
+const DEFAULT_RELAY_URL = process.env.PAIRING_RELAY_URL || '';
+const DEFAULT_RELAY_TOKEN = process.env.PAIRING_TOKEN || 'dev-pairing-token';
 
 interface PairingConfig {
   enabled: boolean;
@@ -88,9 +81,9 @@ interface PairingConfig {
    *  receiver version that can read them. Blank = any version may receive. */
   minReceiverVersion: string;
   pollSeconds: number;
-  /** Self-hosted relay base URL ('' = the official relay). */
+  /** Relay base URL ('' = none configured). */
   relayUrl: string;
-  /** Bearer for a self-hosted relay ('' = the baked official token). */
+  /** Bearer for that relay. */
   relayToken: string;
 }
 
@@ -135,7 +128,18 @@ interface InnerPayload {
   senderCode?: string;
   senderName?: string;
   via?: string;
+  /** Optional subject of the send. Older receivers ignore the field. */
+  subject?: string;
   item?: SendItem;
+}
+
+/** Same rule as src/editor/pairing/send-subject.ts (which this build
+ *  root cannot import): one line, trimmed, capped. Parity is pinned by
+ *  tests/desktop/pairing-subject-parity.test.ts. */
+const SUBJECT_MAX_LENGTH = 120;
+export function cleanSubject(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\s+/g, ' ').trim().slice(0, SUBJECT_MAX_LENGTH);
 }
 
 interface InboxItem {
@@ -146,6 +150,13 @@ interface InboxItem {
   senderName: string;
   senderCode: string;
   via?: string;
+  subject?: string;
+  /** The user's private note on this item (the Inbox). Local only. */
+  note?: string;
+  /** Moved to the Archive: kept, but out of the inbox and the pill. */
+  archived?: boolean;
+  /** The user's own tags on this item (the Inbox). Local only. */
+  tags?: string[];
   receivedAt: number;
   read: boolean;
 }
@@ -366,7 +377,7 @@ async function releaseSeat(entitlement: string, routingCode = ks().ownRoutingId(
  *  expired). Code-less renewal — the relay refreshes active bindings
  *  freely; a 409 here means this machine's seat was taken. */
 async function maybeRenewEntitlement(): Promise<void> {
-  if (renewing || config.relayUrl.trim()) return;
+  if (renewing || config.relayUrl.trim() || !DEFAULT_RELAY_URL) return;
   await ensureEntitlementLoaded();
   if (entitlementState === null) return;
   if (!renewalDue(entitlementState, Date.now())) return;
@@ -519,6 +530,7 @@ function authHeaders(extra?: Record<string, string>): Record<string, string> {
 }
 
 function deleteMessage(msgId: string): void {
+  if (!relayUrl()) return;
   const url = `${relayUrl()}/messages/${encodeURIComponent(msgId)}`;
   fetch(url, { method: 'DELETE', headers: authHeaders() }).catch((err) => {
     console.warn(`[pairing] DELETE ${msgId} failed:`, err);
@@ -531,7 +543,7 @@ let lastPollTag = '';
 
 /** One catch-up/poll cycle: pull our mailbox and process it. */
 async function pollOnce(): Promise<void> {
-  if (polling || !config.enabled) return;
+  if (polling || !config.enabled || !relayUrl()) return;
   void maybeRenewEntitlement();
   polling = true;
   try {
@@ -618,6 +630,7 @@ async function processMessages(messages: RelayMessage[]): Promise<void> {
             senderName: typeof inner.senderName === 'string' ? inner.senderName : '',
             senderCode: typeof inner.senderCode === 'string' ? inner.senderCode : '',
             via: typeof inner.via === 'string' && inner.via ? inner.via : undefined,
+            ...(cleanSubject(inner.subject) ? { subject: cleanSubject(inner.subject) } : {}),
             receivedAt: Date.now(),
             read: false,
           },
@@ -667,6 +680,10 @@ function applyDelivery(): void {
   stopDelivery();
   if (!config.enabled) {
     console.log('[pairing] delivery off');
+    return;
+  }
+  if (!relayUrl()) {
+    console.log('[pairing] no relay configured; delivery idle');
     return;
   }
   if (streamUnsupportedUrl !== null && streamUnsupportedUrl === relayUrl()) {
@@ -863,14 +880,16 @@ export function registerPairingIpc(): void {
         item: SendItem;
         via?: string;
         minReceiverVersion?: string;
+        subject?: string;
       },
-    ): Promise<{ ok: number; fail: number; authFail: number }> => {
+    ): Promise<{ ok: number; fail: number; authFail: number; noRelay?: true }> => {
       const targets = Array.isArray(payload?.recipientCodes)
         ? Array.from(new Set(payload.recipientCodes.filter((c) => typeof c === 'string' && c)))
         : [];
       if (targets.length === 0 || !payload?.item) {
         return { ok: 0, fail: targets.length, authFail: 0 };
       }
+      if (!relayUrl()) return { ok: 0, fail: targets.length, authFail: 0, noRelay: true };
       const senderCode = ks().ownPublicCode();
       let ok = 0;
       let fail = 0;
@@ -896,6 +915,9 @@ export function registerPairingIpc(): void {
               senderCode,
               senderName: config.displayName,
               via: payload.via,
+              // Omitted when blank: a send with no subject is byte-for-byte
+              // what it was before subjects existed.
+              subject: cleanSubject(payload.subject) || undefined,
               item: {
                 label: payload.item.label,
                 type: payload.item.type,
@@ -949,10 +971,52 @@ export function registerPairingIpc(): void {
     await persistInbox();
   });
 
+  // Clear empties the INBOX; archived items stay (that is what the
+  // Archive is for).
   ipcMain.handle('host:pairing-inbox-clear', async () => {
     await ensureInboxLoaded();
-    if (inbox.length === 0) return;
-    inbox = [];
+    const kept = inbox.filter((it) => it.archived === true);
+    if (kept.length === inbox.length) return;
+    inbox = kept;
+    broadcastInbox();
+    await persistInbox();
+  });
+
+  // The user's tags on one item (the Inbox). The renderer cleans them
+  // (inbox-store.ts `cleanInboxTags`); this keeps only sane strings so a
+  // bad call cannot bloat the file. An empty list removes them.
+  ipcMain.handle('host:pairing-inbox-set-tags', async (_event, id: string, raw: unknown) => {
+    if (typeof id !== 'string' || !id) return;
+    await ensureInboxLoaded();
+    const tags = Array.isArray(raw)
+      ? raw
+          .filter((t): t is string => typeof t === 'string' && t.trim() !== '')
+          .map((t) => t.slice(0, 40))
+          .slice(0, 30)
+      : [];
+    const item = inbox.find((it) => it.id === id);
+    if (!item || JSON.stringify(item.tags ?? []) === JSON.stringify(tags)) return;
+    inbox = inbox.map((it) => {
+      if (it.id !== id) return it;
+      const { tags: _old, ...rest } = it;
+      return tags.length > 0 ? { ...rest, tags } : rest;
+    });
+    broadcastInbox();
+    await persistInbox();
+  });
+
+  // Move one item to the Archive (also marks it read) or back.
+  ipcMain.handle('host:pairing-inbox-set-archived', async (_event, id: string, archived: unknown) => {
+    if (typeof id !== 'string' || !id) return;
+    await ensureInboxLoaded();
+    const to = archived === true;
+    const item = inbox.find((it) => it.id === id);
+    if (!item || (item.archived === true) === to) return;
+    inbox = inbox.map((it) => {
+      if (it.id !== id) return it;
+      const { archived: _old, ...rest } = it;
+      return to ? { ...rest, archived: true, read: true } : rest;
+    });
     broadcastInbox();
     await persistInbox();
   });
@@ -972,6 +1036,40 @@ export function registerPairingIpc(): void {
     await ensureInboxLoaded();
     if (!inbox.some((it) => it.id === id && !it.read)) return;
     inbox = inbox.map((it) => (it.id === id ? { ...it, read: true } : it));
+    broadcastInbox();
+    await persistInbox();
+  });
+
+  // The user's own name for one item (the Inbox's subject field): it
+  // replaces the sender's subject on this machine. Empty removes it.
+  ipcMain.handle('host:pairing-inbox-set-subject', async (_event, id: string, raw: unknown) => {
+    if (typeof id !== 'string' || !id) return;
+    await ensureInboxLoaded();
+    const subject = cleanSubject(raw);
+    const item = inbox.find((it) => it.id === id);
+    if (!item || (item.subject ?? '') === subject) return;
+    inbox = inbox.map((it) => {
+      if (it.id !== id) return it;
+      const { subject: _old, ...rest } = it;
+      return subject ? { ...rest, subject } : rest;
+    });
+    broadcastInbox();
+    await persistInbox();
+  });
+
+  // The user's private note on one item (the Inbox). Empty removes it.
+  // Same shape as the others: no change → no broadcast, no write.
+  ipcMain.handle('host:pairing-inbox-set-note', async (_event, id: string, raw: unknown) => {
+    if (typeof id !== 'string' || !id) return;
+    await ensureInboxLoaded();
+    const note = typeof raw === 'string' ? raw.replace(/\s+$/, '').slice(0, 4000) : '';
+    const item = inbox.find((it) => it.id === id);
+    if (!item || (item.note ?? '') === note) return;
+    inbox = inbox.map((it) => {
+      if (it.id !== id) return it;
+      const { note: _old, ...rest } = it;
+      return note ? { ...rest, note } : rest;
+    });
     broadcastInbox();
     await persistInbox();
   });

@@ -24,7 +24,7 @@ import { surfaceError } from '../error-surface.js';
 import { warmCausalMarkIndex } from './causal-mark-heal.js';
 import { RELAY_FIX_PATH } from '../relay-decline.js';
 import { clearNotice, postNotice } from '../status-notices.js';
-import { promptForText, promptForRouteChoice, confirmDialog } from '../text-prompt.js';
+import { promptForText, promptForRouteChoice, confirmDialog, alertDialog } from '../text-prompt.js';
 import { markSyncOrigin } from '../sync-origin.js';
 import { readModePlugin } from '../read-mode-plugin.js';
 import {
@@ -88,10 +88,17 @@ import { canonRelayUrl, parseSessionAddress, relayHost, type ParsedSessionAddres
 import { CollabSession } from './collab-session.js';
 import { compareAppVersions } from '../relay-protocol.js';
 import { appVersion } from '../install-info.js';
+import { BRAND } from '../../brand-build.js';
 
 export interface CollabUiDeps {
   getView(): EditorView | null;
   refreshPlugins(): void;
+  /** Why a session cannot be started on the focused document right
+   *  now, or null when it can. Checked by `startSessionFlow`, the one
+   *  entry every route passes through (the command, the session
+   *  starter, and the Send pill's invite, which starts a session
+   *  first). */
+  startBlocked?(): string | null;
   /** The `DocRecord.uid` of the document this session is being started/joined
    *  for — captured at install so the binding plugins only ever attach to that
    *  one doc's view (multi-pane fusion guard). */
@@ -1139,6 +1146,11 @@ const startsInFlight = new Set<string>();
 
 export async function startSessionFlow(deps: CollabUiDeps): Promise<void> {
   if (!collabEnabled()) return; // desktop-only; inert on the web edition
+  const blocked = deps.startBlocked?.() ?? null;
+  if (blocked) {
+    await alertDialog(blocked, { title: 'Co-editing' });
+    return;
+  }
   const view = guardReady(deps);
   if (!view) return;
   const ownerUid = deps.getOwnerUid?.() ?? '';
@@ -1302,7 +1314,7 @@ function noteWriterFailure(key: string, what: string, consecutive: number): void
     severity: 'warning',
     title: `Session ${what} isn\u2019t being saved`,
     body:
-      `CardMirror could not write the ${what} ${consecutive} times in a row (disk full or ` +
+      `${BRAND.productName} could not write the ${what} ${consecutive} times in a row (disk full or ` +
       'storage denied?). Your live session still works; save the document to be safe.',
     key,
   });
@@ -1413,7 +1425,7 @@ async function joinSessionWithCodeInner(
   // is for FUTURE floors above the running version.)
   if (decoded.minVersion && compareAppVersions(appVersion, decoded.minVersion) < 0) {
     showToast(
-      `This session needs CardMirror ${decoded.minVersion} or newer — update to join.`,
+      `This session needs ${BRAND.productName} ${decoded.minVersion} or newer — update to join.`,
     );
     report('needs-update');
     return false;
@@ -1594,7 +1606,7 @@ async function resumeSessionFlowInner(
   // synthetic key in the duplicate-open registry; probing it also focuses
   // that window (so the user lands on the live session, not an error).
   if (await roomLiveElsewhere(roomId)) {
-    showToast('That session is already open in another CardMirror window.');
+    showToast(`That session is already open in another ${BRAND.productName} window.`);
     return true; // live elsewhere — an invite/row for it is redundant here
   }
   const record = await loadSessionRecord(roomId);
@@ -1794,9 +1806,9 @@ function sessionDocTitle(ownerUid: string | null | undefined): string {
   const byUid = ownerUid ? docTitleResolver?.(ownerUid) : null;
   if (byUid != null) return byUid.trim();
   const t = document.title;
-  const cut = t.lastIndexOf(' — CardMirror');
+  const cut = t.lastIndexOf(` — ${BRAND.productName}`);
   if (cut > 0) return t.slice(0, cut);
-  return t === 'CardMirror' ? '' : t;
+  return t === `${BRAND.productName}` ? '' : t;
 }
 
 /** Shared invite-send tail: sealed pairing message, version-floored so

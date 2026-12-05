@@ -199,3 +199,53 @@ describe('permissionRequestDialog', () => {
     await p;
   });
 });
+
+describe('grouped permissions', () => {
+  const box = (perm: string) =>
+    dialog().querySelector<HTMLInputElement>(`[data-permission="${perm}"] input[type="checkbox"]`)!;
+  const groupBox = () => dialog().querySelector<HTMLInputElement>('.pmd-plugin-perm-group-row input[type="checkbox"]')!;
+
+  it('bundles related permissions under one row with a Details dropdown', async () => {
+    const p = permissionConsentDialog({
+      mode: 'install',
+      name: 'X',
+      known: ['collab.read', 'collab.join', 'ui.dialogs'],
+      unknown: [],
+    });
+    expect(dialog().querySelectorAll('.pmd-plugin-perm-group')).toHaveLength(1);
+    expect(dialog().querySelector('.pmd-plugin-perm-group-row')!.textContent).toContain('Use your co-editing sessions');
+    expect(dialog().querySelector('summary')!.textContent).toBe('Details');
+    // A lone permission from a group is its own row.
+    expect(box('ui.dialogs').closest('.pmd-plugin-perm-group')).toBeNull();
+    // The group box sets every member; a member makes it mixed.
+    groupBox().click();
+    expect(box('collab.read').checked).toBe(false);
+    expect(box('collab.join').checked).toBe(false);
+    box('collab.read').click();
+    expect(groupBox().indeterminate).toBe(true);
+    button('Install').click();
+    await expect(p).resolves.toEqual(['collab.read', 'ui.dialogs']);
+  });
+
+  it('names a group by the subset declared', () => {
+    void permissionConsentDialog({ mode: 'install', name: 'X', known: ['doc.create', 'files.open'], unknown: [] });
+    expect(dialog().querySelector('.pmd-plugin-perm-group-row')!.textContent).toContain('Create and open documents');
+  });
+
+  it('critical permissions stand alone, badged, and start unticked', async () => {
+    const p = permissionConsentDialog({
+      mode: 'install',
+      name: 'X',
+      known: ['doc.edit', 'doc.modify', 'doc.delete'],
+      unknown: [],
+    });
+    expect(box('doc.delete').closest('.pmd-plugin-perm-group')).toBeNull();
+    expect(box('doc.delete').checked).toBe(false);
+    expect(dialog().querySelector('[data-permission="doc.delete"] .pmd-plugin-perm-badge-critical')!.textContent).toBe(
+      'Critical',
+    );
+    expect(box('doc.modify').checked).toBe(true);
+    button('Install').click();
+    await expect(p).resolves.toEqual(['doc.edit', 'doc.modify']);
+  });
+});

@@ -15,7 +15,20 @@
  *     journals, and auto-update.
  */
 
+// FIRST: pins userData before any other module can read it.
+import './user-data-pin.js';
 import { arrangementRects, type ArrangeOptions } from './arrange-windows.js';
+import {
+  fallbackRestoreRect,
+  isWindowPlaceRequest,
+  matchPlacement,
+  moveStateFor,
+  nextMove,
+  placementRect,
+  rectVisibleIn,
+  type MoveOutcome,
+  type Rect as PlacementRect,
+} from './window-placement.js';
 import {
   app,
   BrowserWindow,
@@ -31,6 +44,7 @@ import {
   utilityProcess,
   session,
   nativeImage,
+  safeStorage,
 } from 'electron';
 import { decideNavigation, decideWindowOpen } from './navigation-guard.js';
 import { existsSync } from 'node:fs';
@@ -45,6 +59,7 @@ import {
   writeAccessibilityTreeEnabled,
 } from './accessibility-pref.js';
 import { installMacAccessibilitySuppression } from './ax-suppress-mac.js';
+import { assistiveProcessesIn, describeAxState } from './ax-diagnostics.js';
 import { resolveCmirCandidates, isWithin } from './transclusion-path.js';
 import {
   storeHistorySnapshot,
@@ -61,6 +76,8 @@ import {
   recordDiskStateFromDisk,
   refreshOwnedBaseline,
   claimBaseline,
+  transferBaseline,
+  contentStillMatchesBaseline,
   releaseBaseline,
   releaseBaselinesForWindow,
   baselineFor,
@@ -87,6 +104,9 @@ import {
   checkPluginUpdate,
 } from './plugin-manager.js';
 import { pluginFetch } from './plugin-net.js';
+import { nodeFileDeps, pluginPickFile, pluginSaveFile } from './plugin-files.js';
+import { pluginPrint } from './plugin-print.js';
+import { PluginSecretStore } from './plugin-keychain.js';
 import {
   grantReadPath,
   grantReadDir,
@@ -104,6 +124,7 @@ import {
   type HistoryHeader,
 } from './session-history-file.js';
 import * as path from 'node:path';
+import { execFile } from 'node:child_process';
 import { gzip as zlibGzip, gunzip as zlibGunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import {
@@ -120,6 +141,14 @@ import {
   flowPost,
 } from './bridge-handshake.js';
 import { hardenStdio } from './stdio-harden.js';
+import { BRAND } from './brand-build.js';
+
+/** Running from a Microsoft Store (AppX/MSIX) package. Electron sets
+ *  `process.windowsStore` at runtime, so one build serves both channels:
+ *  the Store delivers updates itself, so this build never runs
+ *  electron-updater (which would also fail: the package directory is
+ *  read-only). */
+const STORE_BUILD = process.windowsStore === true;
 
 // FIRST executable statement: once stdio's far end can be a closed
 // pipe (Linux launches), any console call — ours or Electron's own
@@ -191,8 +220,8 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // pull the dump from there manually and attach it to a bug report.
 // No telemetry, no remote endpoint, no third-party SDK.
 crashReporter.start({
-  productName: 'CardMirror',
-  companyName: 'CardMirror',
+  productName: `${BRAND.productName}`,
+  companyName: `${BRAND.productName}`,
   submitURL: '',
   uploadToServer: false,
 });
@@ -223,6 +252,41 @@ if (!rendererAccessibilityEnabled) {
   app.commandLine.appendSwitch('disable-renderer-accessibility');
 }
 
+/** Accessibility bookkeeping for the crash diagnostics (ax-diagnostics.ts). */
+let axLastChange: { enabled: boolean; at: number } | null = null;
+let axSuppressorInstalled = false;
+
+/** Names of running programs (command names only), or null when the
+ *  listing is unavailable. macOS / Linux `ps`; nothing on Windows. */
+function listProcessNames(): Promise<string | null> {
+  if (process.platform === 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile('ps', ['-axco', 'comm'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      resolve(err ? null : stdout);
+    });
+  });
+}
+
+/** Append one line about accessibility state to `renderer-crashes.log`
+ *  (and the console). Best-effort; never throws. */
+async function recordAxState(tag: string): Promise<void> {
+  try {
+    const now = Date.now();
+    const snapshot = {
+      supportActive: app.isAccessibilitySupportEnabled(),
+      lastChange: axLastChange,
+      treeDisabled: !rendererAccessibilityEnabled,
+      suppressorInstalled: axSuppressorInstalled,
+    };
+    const ps = await listProcessNames();
+    const line = `${new Date(now).toISOString()} ${tag} ${describeAxState(snapshot, now, ps === null ? null : assistiveProcessesIn(ps))}`;
+    console.error(`[main:ax] ${line}`);
+    await fs.appendFile(path.join(app.getPath('userData'), 'renderer-crashes.log'), line + '\n');
+  } catch {
+    /* diagnostics only */
+  }
+}
+
 interface FileFilter {
   name: string;
   extensions: string[];
@@ -235,6 +299,10 @@ let mainWindow: BrowserWindow | null = null;
  *  spawning renderer pre-load a file into the new window without
  *  going through the file dialog again. Keyed by `BrowserWindow.id`. */
 interface InitialDocPayload {
+  /** New Window: the spawned window joins a document held by the
+   *  document host. Passed through opaquely. */
+  linkDoc?: string;
+  linkDocId?: string | null;
   filename: string;
   bytes: unknown; // arrives from renderer as Uint8Array / Buffer / ArrayBuffer
   handle: string | null;
@@ -465,7 +533,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     // degradation from there.
     minWidth: 0,
     minHeight: 0,
-    title: 'CardMirror',
+    title: `${BRAND.productName}`,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -517,6 +585,8 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
   // white screen into a blink-and-recover: the reloaded renderer's startup
   // flow restores unsaved work from the crash journal.
   const recentReloads: number[] = [];
+  /** How long after a page process dies before its window is reloaded. */
+  const RENDERER_RELOAD_DELAY_MS = 100;
   win.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return;
     const stamp =
@@ -526,6 +596,9 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     void fs
       .appendFile(path.join(app.getPath('userData'), 'renderer-crashes.log'), stamp + '\n')
       .catch(() => {});
+    // A native crash (not a kill): record what accessibility looked like,
+    // for the AX-tree crash that slips past the suppression (ax-diagnostics.ts).
+    if (details.reason !== 'killed') void recordAxState('at-renderer-crash');
     if (win.isDestroyed()) return;
     // Loop guard: if the doc deterministically re-crashes on load, don't
     // spin — preserve the journal and tell the user to restart.
@@ -534,13 +607,24 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     recentReloads.push(now);
     if (recentReloads.length > 3) {
       dialog.showErrorBox(
-        'CardMirror kept crashing',
+        `${BRAND.productName} kept crashing`,
         'The editor window crashed several times in a row. Your unsaved work is preserved ' +
-          'in the recovery journal — please quit and reopen CardMirror.',
+          `in the recovery journal — please quit and reopen ${BRAND.productName}.`,
       );
       return;
     }
-    win.webContents.reload();
+    // NOT from inside this event. Reloading here, while Chromium is still
+    // tearing the dead process down, restarts the page on a process host
+    // that has not finished being cleaned up, and the browser process
+    // itself then dies on a CHECK in
+    // extensions::RendererStartupHelper::OnRenderProcessLaunched — the
+    // "recovery" took the whole app down every time (symbolicated from
+    // crash dumps, 2026-11-28; in the field since at least 2026-11-01).
+    // Reloading on a later tick is enough: verified by killing the page
+    // process repeatedly, with a 0 ms and a 400 ms delay.
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.webContents.reload();
+    }, RENDERER_RELOAD_DELAY_MS);
   });
 
   // Hung-renderer recovery. A renderer whose main thread is stuck in a
@@ -576,7 +660,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
         type: 'warning',
         message: 'This window has stopped responding.',
         detail:
-          'CardMirror can keep waiting, or restart this window. Restarting reloads the ' +
+          `${BRAND.productName} can keep waiting, or restart this window. Restarting reloads the ` +
           'document and restores unsaved work from the recovery journal. Your other ' +
           'windows are not affected.',
         buttons: ['Wait', 'Restart Window', 'Close Window'],
@@ -754,6 +838,7 @@ ipcMain.handle('host:toggle-devtools', (event) => {
  *  of running; the renderer path returns `'dev'` so the UI can
  *  do the same. */
 ipcMain.handle('host:check-for-updates', async () => {
+  if (STORE_BUILD) return { status: 'store' };
   if (!app.isPackaged) return { status: 'dev' };
   return new Promise<{ status: 'latest' | 'updating' | 'error'; message?: string }>((resolve) => {
     const offNotAvailable = (): void => {
@@ -1011,13 +1096,39 @@ ipcMain.handle('host:plugin-set-permissions', async (_e, id: string, granted: un
 );
 // `api.net.fetch` — see plugin-net.ts (Lite refuses inside).
 ipcMain.handle('host:plugin-fetch', async (_e, req: unknown) => pluginFetch(req));
+// `api.files.pick` / `api.files.save` — see plugin-files.ts (always a dialog).
+ipcMain.handle('host:plugin-pick-bytes', async (e, req: unknown) =>
+  pluginPickFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+ipcMain.handle('host:plugin-save-bytes', async (e, req: unknown) =>
+  pluginSaveFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+// `api.print.*` — see plugin-print.ts (isolated hidden window).
+ipcMain.handle('host:plugin-print', async (_e, req: unknown) => pluginPrint(req));
 ipcMain.handle('host:plugin-install-discard', async (_e, token: string) => {
   discardPendingInstall(String(token));
 });
 ipcMain.handle('host:plugin-community-installs', async (_e, on: boolean) => {
   setCommunityInstallsUnlocked(on === true);
 });
-ipcMain.handle('host:plugin-list', async () => listInstalled());
+// Plugin secrets (`api.secrets`): OS-keychain encrypted, see plugin-keychain.ts.
+const pluginSecrets = new PluginSecretStore(() => path.join(app.getPath('userData'), 'plugin-keychain'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+ipcMain.handle('host:plugin-keychain-status', async (_e, id: unknown) => pluginSecrets.status(id));
+ipcMain.handle('host:plugin-keychain-get', async (_e, id: unknown, key: unknown) => pluginSecrets.get(id, key));
+ipcMain.handle('host:plugin-keychain-set', async (_e, id: unknown, key: unknown, value: unknown) =>
+  pluginSecrets.set(id, key, value),
+);
+ipcMain.handle('host:plugin-list', async () => {
+  const installed = await listInstalled();
+  // Secrets of plugins whose install is gone (removed by hand, or an
+  // uninstall that didn't finish) go with them.
+  void pluginSecrets.prune(installed.map((p) => p.id)).catch(() => {});
+  return installed;
+});
 ipcMain.handle('host:plugin-read', async (_e, id: string) => {
   const source = await readPluginSource(String(id));
   return source === null ? { error: 'not found' } : { source };
@@ -1031,7 +1142,10 @@ ipcMain.handle('host:plugin-read-file', async (_e, filePath: string) => {
     return { error: (err as Error).message };
   }
 });
-ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => uninstallPlugin(String(id)));
+ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => {
+  await uninstallPlugin(String(id));
+  await pluginSecrets.removeAll(String(id));
+});
 ipcMain.handle('host:plugin-check-update', async (_e, id: string, repoRef: string) =>
   checkPluginUpdate(String(id), String(repoRef)),
 );
@@ -1488,6 +1602,34 @@ ipcMain.on('host:file-index-port', (event) => {
   const { port1, port2 } = new MessageChannelMain();
   ensureFileIndexService().postMessage({ type: 'port' }, [port1]);
   event.sender.postMessage('host:file-index-port', null, [port2]);
+});
+
+// ── Document host (documents shown in more than one window) ─────────
+// Same shape as the file-index service: main forks the process and
+// hands out one MessagePort per request, then stays out of the loop.
+// Each port is a VIEW of a document; main names it so the service can
+// tell views apart. Lazy; if the process dies its documents are gone
+// (each window still holds the full document and its own journal).
+let docHostService: Electron.UtilityProcess | null = null;
+let docHostViewCounter = 0;
+
+function ensureDocHostService(): Electron.UtilityProcess {
+  if (docHostService) return docHostService;
+  const svc = utilityProcess.fork(path.join(__dirname, 'doc-host.cjs'), [], {
+    serviceName: 'cardmirror-doc-host',
+  });
+  svc.on('exit', () => {
+    if (docHostService === svc) docHostService = null;
+  });
+  docHostService = svc;
+  return svc;
+}
+
+ipcMain.on('host:doc-host-port', (event) => {
+  const { port1, port2 } = new MessageChannelMain();
+  const view = `w${event.sender.id}-${++docHostViewCounter}`;
+  ensureDocHostService().postMessage({ type: 'port', view }, [port1]);
+  event.sender.postMessage('host:doc-host-port', { view }, [port2]);
 });
 
 ipcMain.handle(
@@ -1981,7 +2123,7 @@ ipcMain.handle('host:pick-history-file', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const result = await dialog.showOpenDialog(win ?? BrowserWindow.getAllWindows()[0]!, {
     defaultPath: journalsDir(),
-    filters: [{ name: 'CardMirror session history', extensions: ['cmir-history'] }],
+    filters: [{ name: `${BRAND.productName} session history`, extensions: ['cmir-history'] }],
     properties: ['openFile'],
   });
   return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;
@@ -2028,6 +2170,19 @@ async function pruneHistoryFiles(): Promise<void> {
 }
 
 void app.whenReady().then(() => {
+  // No camera, ever: the app has no video feature, so refuse any media
+  // request or check that involves video (microphone requests for voice
+  // control still go through). Defense in depth for the Store (MSIX)
+  // build, where Windows treats camera access as a privacy event.
+  // Everything else keeps Electron's default (granted).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
+    callback(!(permission === 'media' && types.includes('video')));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) => {
+    return !(permission === 'media' && (details as { mediaType?: string }).mediaType === 'video');
+  });
+
   // Lite enforcement, desktop edition: the CSP equivalent. Every
   // http(s)/ws request from ANY renderer session is cancelled at the
   // network layer — "does not talk to the internet" as a property of
@@ -2103,6 +2258,12 @@ ipcMain.handle('host:spawn-window', async (_event, payload: InitialDocPayload | 
   // (Stale-owner override handles the rare case where the path
   // was previously owned by a window that died without
   // releasing.)
+  // A New Window view of a document another window already owns: that
+  // window keeps the path claim (it does the file work).
+  if (payload && typeof payload.linkDoc === 'string' && payload.linkDoc) {
+    if (typeof payload.handle === 'string' && payload.handle) grantReadPath(payload.handle);
+    return;
+  }
   if (payload && typeof payload.handle === 'string' && payload.handle) {
     grantReadPath(payload.handle); // doc handed to a new window stays readable there
     const norm = canonicalOpenPath(payload.handle);
@@ -2523,6 +2684,8 @@ interface QuickCardIpc {
   name: string;
   tags: string[];
   contentJson: unknown;
+  /** The user's own note about the card. Stored as given. */
+  note?: string;
   nameLower: string;
   tagsLower: string[];
   textLower: string;
@@ -2685,9 +2848,15 @@ const diskWatch = createDiskWatch({
       .filter((b) => !!cloudProviders.get(b.path))
       .map((b) => ({ path: b.path, owner: b.owner, state: { mtimeMs: b.state.mtimeMs, size: b.state.size } })),
   onChanged: (change) => {
-    const win = BrowserWindow.fromId(change.owner);
-    if (!win || win.isDestroyed()) return;
-    win.webContents.send('host:disk-changed', { path: change.path, mtimeMs: change.mtimeMs, size: change.size });
+    // Stat-only up to here. A sync client touching the timestamp of a
+    // file whose content is still what CardMirror wrote is not a change
+    // worth a notice: compare content before telling the window.
+    void contentStillMatchesBaseline(change.path, change.owner).then((unchanged) => {
+      if (unchanged) return;
+      const win = BrowserWindow.fromId(change.owner);
+      if (!win || win.isDestroyed()) return;
+      win.webContents.send('host:disk-changed', { path: change.path, mtimeMs: change.mtimeMs, size: change.size });
+    });
   },
 });
 
@@ -2706,7 +2875,7 @@ ipcMain.handle(
   async (
     event,
     p: string,
-    opts?: { journaledBase?: DiskState | null },
+    opts?: { journaledBase?: DiskState | null; inherit?: boolean },
   ): Promise<{ claim: ClaimResult; provider: CloudProvider | null } | null> => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || typeof p !== 'string' || !p) return null;
@@ -2724,7 +2893,17 @@ ipcMain.handle(
       }
       set.add(norm);
     }
-    const claim = await claimBaseline(norm, win.id, opts?.journaledBase ?? null);
+    // `inherit`: this window takes over the file work of a document
+    // another window was writing (New Window views): keep that
+    // window's baseline rather than claim a new one.
+    const inherited =
+      opts?.inherit === true &&
+      prevOwner !== undefined &&
+      prevOwner !== win.id &&
+      transferBaseline(norm, prevOwner, win.id);
+    const claim: ClaimResult = inherited
+      ? 'fresh'
+      : await claimBaseline(norm, win.id, opts?.journaledBase ?? null);
     const provider = await cloudProviderFor(norm);
     if (provider) diskWatch.start();
     return { claim, provider };
@@ -3152,7 +3331,7 @@ function buildMenu(): Menu {
       { type: 'separator' },
       // Lite never contacts an update server — the menu item goes
       // rather than clicking into silence.
-      ...(LITE_BUILD
+      ...(LITE_BUILD || STORE_BUILD
         ? []
         : [
             {
@@ -3349,7 +3528,7 @@ function showUpdateAvailableDialog(info: { version: string }): void {
       defaultId: 0,
       cancelId: macManual ? 1 : 0,
       title: 'Update available',
-      message: `CardMirror ${info.version} is available.`,
+      message: `${BRAND.productName} ${info.version} is available.`,
       detail: macManual
         ? "Open the release page to download the new .dmg and reinstall — this install can't update itself automatically."
         : 'Downloading in the background. When it finishes, a chip appears in the status bar — click it to restart into the update.',
@@ -3384,6 +3563,20 @@ interface UpdateCheckOpts {
  *  auto-launch path is a complete no-op in dev. */
 function runUpdateCheck(opts: UpdateCheckOpts): void {
   if (LITE_BUILD) return; // Lite never contacts the update host
+  if (STORE_BUILD) {
+    // The Store delivers updates; the Help item is hidden, but answer a
+    // manual check (e.g. a stale renderer) instead of clicking into silence.
+    if (opts.alertOnLatest) {
+      const win = dialogParentWindow();
+      if (win) {
+        void dialog.showMessageBox(win, {
+          type: 'info',
+          message: 'Updates for this version come from the Microsoft Store.',
+        });
+      }
+    }
+    return;
+  }
   if (!app.isPackaged) {
     if (opts.alertOnLatest) {
       const win = dialogParentWindow();
@@ -3418,7 +3611,7 @@ function runUpdateCheck(opts: UpdateCheckOpts): void {
       type: 'info',
       title: 'No updates',
       message: "You're on the latest version.",
-      detail: `CardMirror ${app.getVersion()}`,
+      detail: `${BRAND.productName} ${app.getVersion()}`,
     });
   };
 
@@ -3525,8 +3718,24 @@ ipcMain.handle('host:arrange-windows', async (event, opts: ArrangeOptions) => {
   }
   const area = screen.getDisplayMatching(sender.getBounds()).workArea;
   const rects = arrangementRects(area, opts);
+  await leaveSpecialWindowStates(windows);
+  for (const w of windows) {
+    if (w.isDestroyed()) continue;
+    w.setBounds(w.id === speechWindowId ? rects.speech : rects.docs, false);
+  }
+  if (!sender.isDestroyed()) sender.focus();
+  return { speechFound: speechWindowId !== null, arranged: windows.length };
+});
+
+/** Take windows out of full-screen / minimized / maximized so a
+ *  following `setBounds` sticks (Linux window managers and macOS both
+ *  ignore it on a window that is not in the normal state). macOS
+ *  animates the exit from full-screen and drops bounds set during the
+ *  animation, so wait a beat when any window needed it. */
+async function leaveSpecialWindowStates(windows: BrowserWindow[]): Promise<void> {
   let leftFullScreen = false;
   for (const w of windows) {
+    if (w.isDestroyed()) continue;
     if (w.isFullScreen()) {
       w.setFullScreen(false);
       leftFullScreen = true;
@@ -3534,15 +3743,68 @@ ipcMain.handle('host:arrange-windows', async (event, opts: ArrangeOptions) => {
     if (w.isMinimized()) w.restore();
     if (w.isMaximized()) w.unmaximize();
   }
-  // macOS animates the exit from full-screen; bounds set during the
-  // animation are dropped. Give it a beat when any window needed it.
   if (leftFullScreen) await new Promise((r) => setTimeout(r, 700));
-  for (const w of windows) {
-    if (w.isDestroyed()) continue;
-    w.setBounds(w.id === speechWindowId ? rects.speech : rects.docs, false);
+}
+
+/** Move / Snap Window: the bounds a window had the last time one of
+ *  these commands took it out of a free (unsnapped) position, so Restore
+ *  can bring it back. Keyed by BrowserWindow id; pruned of closed
+ *  windows on each call. Deliberately not persisted — a fresh launch
+ *  starts with no history, and Restore then centres the window. */
+const freeBoundsByWindow = new Map<number, PlacementRect>();
+
+/** Move / Snap Window (one handler for both sets). `place` applies a
+ *  fixed target; `move` classifies where the window sits now and looks
+ *  the step up in the Win+Arrow-style table (window-placement.ts). A
+ *  move with no transition resolves `done: false` and touches nothing.
+ *  Acts on the invoking window only, on its own display's work area. */
+ipcMain.handle('host:place-window', async (event, req: unknown) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || isTimerWindow(win)) return { done: false };
+  if (!isWindowPlaceRequest(req)) return { done: false };
+  for (const id of freeBoundsByWindow.keys()) {
+    if (!BrowserWindow.fromId(id)) freeBoundsByWindow.delete(id);
   }
-  if (!sender.isDestroyed()) sender.focus();
-  return { speechFound: speechWindowId !== null, arranged: windows.length };
+  const area = screen.getDisplayMatching(win.getBounds()).workArea;
+  const maximized = win.isMaximized() || win.isFullScreen();
+  // Classify on the normal-state bounds so a maximized window still
+  // remembers (and restores to) the rectangle underneath.
+  const current = matchPlacement(win.getNormalBounds(), area);
+  let outcome: MoveOutcome;
+  if (req.kind === 'move') {
+    outcome = nextMove(moveStateFor(current, maximized), req.direction);
+    if (outcome === null) return { done: false };
+  } else {
+    outcome = req.action;
+  }
+  if (outcome === 'minimize') {
+    win.minimize();
+    return { done: true };
+  }
+  // Leaving a free position for a snapped one: remember where we were.
+  if (current === null && !maximized && outcome !== 'restore') {
+    freeBoundsByWindow.set(win.id, win.getNormalBounds());
+  }
+  await leaveSpecialWindowStates([win]);
+  if (win.isDestroyed()) return { done: false };
+  if (outcome === 'maximize') {
+    win.maximize();
+  } else if (outcome === 'restore') {
+    const saved = freeBoundsByWindow.get(win.id);
+    const usable =
+      saved && screen.getAllDisplays().some((d) => rectVisibleIn(saved, d.workArea));
+    if (usable && saved) {
+      win.setBounds(saved, false);
+    } else if (!maximized) {
+      // Snapped by hand or in an earlier session, nothing to go back to.
+      win.setBounds(fallbackRestoreRect(area), false);
+    }
+    // Maximized with nothing saved: unmaximize (above) already returned
+    // the window to the bounds underneath — leave those alone.
+  } else {
+    win.setBounds(placementRect(area, outcome), false);
+  }
+  return { done: true };
 });
 
 /** Close the pop-out when the last DOCUMENT window goes away — a
@@ -3593,7 +3855,7 @@ function openTimerWindow(popoutOpts?: TimerPopoutOpts): void {
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    title: 'Timer — CardMirror',
+    title: `Timer — ${BRAND.productName}`,
     webPreferences: {
       // Minimal dedicated preload: exposes ONLY a resize call (see
       // timer-popout-preload.ts). Everything else the pop-out does
@@ -3785,7 +4047,7 @@ ipcMain.handle('host:update-chip-action', () => {
 });
 
 function startAutoUpdate(): void {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || STORE_BUILD) return;
   // macOS: Squirrel.Mac can't INSTALL into unsigned/self-signed builds,
   // but electron-updater's download path (zip + sha512 verification
   // against the release metadata) works fine — so we stage manually via
@@ -3920,12 +4182,15 @@ void app.whenReady().then(() => {
   // NSApplication to exist; before createWindow so no webContents is exposed
   // to the crash path first. No-op off macOS.
   if (!rendererAccessibilityEnabled) {
-    installMacAccessibilitySuppression();
+    axSuppressorInstalled = installMacAccessibilitySuppression();
   }
   // An assistive-tech client connecting mid-session — another
   // confirmation signal for the AX crash trigger.
   app.on('accessibility-support-changed', (_event, enabled) => {
     console.log(`[cardmirror] ax-support-changed enabled=${enabled}`);
+    axLastChange = { enabled, at: Date.now() };
+    // Persisted too: the console is gone by the time anyone asks.
+    void recordAxState(`support-changed-${enabled ? 'on' : 'off'}`);
   });
   // macOS only — see the note at the other setApplicationMenu call. Windows/Linux
   // get no native menu bar so it can't swallow Alt-key editor shortcuts.

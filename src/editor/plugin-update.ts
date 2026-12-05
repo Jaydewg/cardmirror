@@ -36,6 +36,7 @@ import {
 import { settings } from './settings.js';
 import { clearNotice, postNotice } from './status-notices.js';
 import { showToast } from './toast.js';
+import { BRAND } from '../brand-build.js';
 
 /** The installed-plugin fields the update flow reads. */
 export interface UpdatablePlugin {
@@ -284,7 +285,7 @@ export async function runPluginAutoUpdates(now: () => number = Date.now): Promis
         severity: 'info',
         key: 'plugin-auto-updated',
         title: 'Plugins updated',
-        body: `Updated ${updated.join(', ')}. Restart CardMirror to use the new version.`,
+        body: `Updated ${updated.join(', ')}. Restart ${BRAND.productName} to use the new version.`,
       });
     }
   } catch (err) {
@@ -334,7 +335,7 @@ async function reviewUpdate(noticed: UpdatablePlugin): Promise<void> {
         severity: 'info',
         key: 'plugin-auto-updated',
         title: 'Plugins updated',
-        body: `Updated ${p.name} v${out.version}. Restart CardMirror to use the new version.`,
+        body: `Updated ${p.name} v${out.version}. Restart ${BRAND.productName} to use the new version.`,
       });
     } else if (out.kind === 'error') fail(out.error);
   } catch (err) {
