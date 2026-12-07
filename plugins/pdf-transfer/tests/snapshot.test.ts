@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseSnapshot, snapshotToParas, spansToRuns } from '../src/snapshot.js';
 import { hybridBytes, parseHybrid } from '../src/hybrid.js';
-import { printHtml } from '../src/print-html.js';
 import { SNAP } from './fixtures.js';
 
 describe('spansToRuns', () => {
@@ -79,22 +78,6 @@ describe('snapshotToParas', () => {
       cards: SNAP.cards.map((c) => ({ ...c, headingId: null })),
     })!;
     expect(snapshotToParas(snap).map((p) => p.role)).toEqual(['pocket', 'tag', 'undertag', 'cite', 'body', 'analytic']);
-  });
-});
-
-describe('print HTML', () => {
-  it('escapes text and styles runs', () => {
-    const html = printHtml(
-      [
-        { role: 'tag', runs: [{ text: '<b>&' }] },
-        { role: 'body', runs: [{ text: 'x', highlight: 'darkBlue', emphasis: true }] },
-      ],
-      { title: 'A "doc"', pageSize: 'A4' },
-    );
-    expect(html).toContain('<title>A &#34;doc&#34;</title>');
-    expect(html).toContain('<h4 class="tag">&#60;b&#62;&#38;</h4>');
-    expect(html).toContain('background-color:#000080;color:#ffffff;text-decoration:underline;font-weight:bold');
-    expect(html).toContain('size: A4');
   });
 });
 

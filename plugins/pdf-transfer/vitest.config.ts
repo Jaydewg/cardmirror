@@ -13,5 +13,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // The first PDF read in a file loads pdf.js (a few seconds).
+    testTimeout: 30_000,
   },
 });

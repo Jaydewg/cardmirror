@@ -9,7 +9,6 @@
  * `version` they know and treat a higher one as absent (the page content
  * is still there to reconstruct from). Add fields; never repurpose them.
  */
-import { PDFDocument } from 'pdf-lib';
 import type { PluginDocSnapshot } from '@cardmirror/plugin-api';
 import { parseSnapshot } from './snapshot.js';
 
@@ -62,6 +61,8 @@ export function parseHybrid(bytes: Uint8Array): HybridRead {
 
 /** Attach the document to a rendered PDF and set its title. */
 export async function makeHybrid(pdf: Uint8Array, title: string, doc: PluginDocSnapshot): Promise<Uint8Array> {
+  // Loaded only when a Hybrid PDF is made, so it costs nothing at startup.
+  const { PDFDocument } = await import('pdf-lib');
   const out = await PDFDocument.load(pdf);
   await out.attach(hybridBytes(title, doc), HYBRID_FILENAME, {
     mimeType: 'application/json',

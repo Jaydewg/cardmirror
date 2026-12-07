@@ -133,3 +133,51 @@ describe('reconstruct', () => {
     if (env.kind === 'ok') expect(snapshotToParas(env.doc)).toEqual(snapshotToParas(SNAP));
   });
 });
+
+describe('size ladder', () => {
+  const roles = async (lines: { segs: Seg[]; gapBefore?: number }[]) =>
+    reconstruct((await readPdf(new Uint8Array(await makePdf(lines)))).pages).map((p) => [p.role, paraText(p)]);
+
+  it('reads a document printed at bigger, non-Verbatim sizes', async () => {
+    // body 12, tag 15, block 19, hat 25, pocket 30 (a user's own display sizes)
+    expect(
+      await roles([
+        { segs: [{ text: 'Neg', size: 30, bold: true }] },
+        { segs: [{ text: 'Off case', size: 25, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'Politics DA', size: 19, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'PC is key', size: 15, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'Jones 25', size: 15, bold: true }, { text: ' (reporter)', size: 12 }], gapBefore: 6 },
+        { segs: [{ text: 'Capital is finite and the bill needs it.', size: 12 }], gapBefore: 6 },
+        { segs: [{ text: 'More capital text here.', size: 12 }], gapBefore: 6 },
+      ]),
+    ).toEqual([
+      ['pocket', 'Neg'],
+      ['hat', 'Off case'],
+      ['block', 'Politics DA'],
+      ['tag', 'PC is key'],
+      ['cite', 'Jones 25 (reporter)'],
+      ['body', 'Capital is finite and the bill needs it.'],
+      ['body', 'More capital text here.'],
+    ]);
+  });
+
+  it('keeps blocks as blocks when a document has no pockets or hats', async () => {
+    expect(
+      await roles([
+        { segs: [{ text: 'Advantage', size: 16, bold: true }] },
+        { segs: [{ text: 'Warming bad', size: 13, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'Text of the card.', size: 11 }], gapBefore: 6 },
+        { segs: [{ text: 'Second block', size: 16, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'Another tag', size: 13, bold: true }], gapBefore: 10 },
+        { segs: [{ text: 'More card text.', size: 11 }], gapBefore: 6 },
+      ]),
+    ).toEqual([
+      ['block', 'Advantage'],
+      ['tag', 'Warming bad'],
+      ['body', 'Text of the card.'],
+      ['block', 'Second block'],
+      ['tag', 'Another tag'],
+      ['body', 'More card text.'],
+    ]);
+  });
+});

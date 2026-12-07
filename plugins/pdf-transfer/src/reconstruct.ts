@@ -8,12 +8,15 @@
  *   2. Group glyphs into lines (shared baseline), lines into paragraphs
  *      (extra vertical space, a short previous line, or a change between
  *      heading-like and text-like lines).
- *   3. Give each paragraph a role from its size and boldness, at
- *      Verbatim's sizes (the export prints at the same ones, see
- *      print-html.ts): 26pt pocket, 22pt hat, 16pt block, 13pt bold
- *      tag/analytic, a cite paragraph led by 13pt bold, body text.
+ *   3. Give each paragraph a role from its size and boldness, on a size
+ *      ladder read from the document itself (`readLadder`), because
+ *      exports print at the user's own display sizes: the commonest
+ *      size is body text, the commonest bold size above it is a
+ *      tag/analytic, and the bigger sizes are pockets, hats and blocks.
+ *      Verbatim's sizes (11 body, 13 tag, 16 block, 22 hat, 26 pocket,
+ *      also CardMirror's defaults) are one case of this.
  */
-import { WORD_HIGHLIGHT_COLORS } from '../../../../src/editor/color-palette.js';
+import { WORD_HIGHLIGHT_COLORS } from './highlight-colors.js';
 import type { Glyph, PageGeometry, Shape } from './geometry.js';
 import { normalizeRuns, type Para, type ParaRole, type Run } from './model.js';
 
@@ -30,7 +33,7 @@ interface Char {
   shading?: string;
 }
 
-interface Line {
+export interface Line {
   chars: Char[];
   y: number;
   x0: number;
@@ -42,11 +45,28 @@ interface Line {
   pageRight: number;
 }
 
-const POCKET_PT = 23;
-const HAT_PT = 19;
-const BLOCK_PT = 14.5;
-const TAG_PT = 12.4;
-const UNDERTAG_MIN_PT = 11.6;
+/** The document's size ladder, in points. */
+export interface Ladder {
+  body: number;
+  tag: number;
+  /** At or above: a pocket, hat or block (`level`). */
+  bigCut: number;
+  /** At or above, all bold: a tag or analytic. */
+  tagCut: number;
+  /** Leading bold characters at or above: a cite. */
+  citeCut: number;
+  /** At or above (and under `tagCut`): an undertag. */
+  undertagCut: number;
+  /** The big-heading sizes found, each with its role. */
+  levels: { size: number; role: 'pocket' | 'hat' | 'block' }[];
+}
+
+/** Verbatim's pocket / hat / block sizes over its tag size (26, 22, 16 over 13). */
+const LEVEL_RATIOS = [
+  { role: 'pocket', ratio: 26 / 13 },
+  { role: 'hat', ratio: 22 / 13 },
+  { role: 'block', ratio: 16 / 13 },
+] as const;
 
 const WS = /\s/;
 
@@ -217,11 +237,92 @@ function buildLines(chars: Char[], page: number): Line[] {
 }
 
 const allBold = (chars: Char[]): boolean => chars.every((c) => WS.test(c.ch) || c.bold);
-const headingLike = (l: Line): boolean => l.size >= BLOCK_PT || (l.size >= TAG_PT && allBold(l.chars));
 
-function startsParagraph(prev: Line, cur: Line): boolean {
-  if (headingLike(prev) !== headingLike(cur)) return true;
-  if (Math.abs(prev.size - cur.size) >= 2 && (prev.size >= BLOCK_PT || cur.size >= BLOCK_PT)) return true;
+/** The most frequent value (ties: the smallest), or null. */
+function mode(values: number[]): number | null {
+  const counts = new Map<number, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  let best: number | null = null;
+  let n = 0;
+  for (const [v, c] of counts) if (c > n || (c === n && best !== null && v < best)) [best, n] = [v, c];
+  return best;
+}
+
+/** Group sizes within 0.75pt of each other; each group is named by its
+ *  commonest size. Largest first. */
+function clusterSizes(sizes: number[]): number[] {
+  const sorted = [...sizes].sort((a, b) => b - a);
+  const groups: number[][] = [];
+  for (const s of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && g[g.length - 1]! - s <= 0.75) g.push(s);
+    else groups.push([s]);
+  }
+  return groups.map((g) => mode(g)!);
+}
+
+/** Give each big size a level. Up to three sizes take the ordered set of
+ *  levels whose Verbatim ratios to the tag size fit best (so a document
+ *  with only blocks and tags doesn't read its blocks as pockets); more
+ *  than three go by rank, extras becoming blocks. */
+function assignLevels(big: number[], tag: number): Ladder['levels'] {
+  if (big.length === 0) return [];
+  if (big.length > 3) {
+    return big.map((size, i) => ({ size, role: i === 0 ? 'pocket' : i === 1 ? 'hat' : 'block' }));
+  }
+  const cost = (size: number, ratio: number): number => Math.abs(Math.log(size / tag) - Math.log(ratio));
+  let best: { total: number; roles: Ladder['levels'] } | null = null;
+  const pick = (from: number, chosen: number[]): void => {
+    if (chosen.length === big.length) {
+      const total = chosen.reduce((sum, li, i) => sum + cost(big[i]!, LEVEL_RATIOS[li]!.ratio), 0);
+      if (!best || total < best.total) {
+        best = { total, roles: chosen.map((li, i) => ({ size: big[i]!, role: LEVEL_RATIOS[li]!.role })) };
+      }
+      return;
+    }
+    for (let li = from; li < LEVEL_RATIOS.length; li++) pick(li + 1, [...chosen, li]);
+  };
+  pick(0, []);
+  return best!.roles;
+}
+
+/** Read the size ladder from every line of the document. */
+export function readLadder(lines: Line[]): Ladder {
+  // Body text is the commonest size of the plain (non-bold) text: in a
+  // short document the bold headings can outnumber it.
+  const all = lines.flatMap((l) => l.chars);
+  const body = dominantSize(all.filter((c) => !c.bold)) || dominantSize(all) || 11;
+  const boldSizes = lines.filter((l) => l.size >= body + 0.75 && allBold(l.chars)).map((l) => l.size);
+  // The tag size: the commonest bold size above body, among sizes that
+  // aren't far bigger than body (pockets and hats can be bold too).
+  const tag = mode(boldSizes.filter((s) => s <= body * 1.5)) ?? Math.round(((body * 13) / 11) * 2) / 2;
+  const bigCut = tag + 1;
+  const levels = assignLevels(clusterSizes(lines.map((l) => l.size).filter((s) => s >= bigCut)), tag);
+  const tagCut = tag - 0.6;
+  return {
+    body,
+    tag,
+    bigCut,
+    tagCut,
+    citeCut: Math.min(tagCut, body + 1),
+    undertagCut: body + 0.6,
+    levels,
+  };
+}
+
+/** A big heading's role: the level of the nearest big size found. */
+function levelOf(size: number, ladder: Ladder): 'pocket' | 'hat' | 'block' {
+  let best: Ladder['levels'][number] | null = null;
+  for (const l of ladder.levels) if (!best || Math.abs(l.size - size) < Math.abs(best.size - size)) best = l;
+  return best?.role ?? 'block';
+}
+
+const headingLike = (l: Line, ladder: Ladder): boolean =>
+  l.size >= ladder.bigCut || (l.size >= ladder.tagCut && allBold(l.chars));
+
+function startsParagraph(prev: Line, cur: Line, ladder: Ladder): boolean {
+  if (headingLike(prev, ladder) !== headingLike(cur, ladder)) return true;
+  if (Math.abs(prev.size - cur.size) >= 2 && (prev.size >= ladder.bigCut || cur.size >= ladder.bigCut)) return true;
   const short = prev.x1 < prev.pageRight - Math.max(3 * prev.size, 0.12 * (prev.pageRight - prev.pageLeft));
   if (prev.page !== cur.page) return short;
   const pitch = Math.max(prev.size, cur.size) * 1.15;
@@ -257,7 +358,7 @@ interface Block {
   citeLen: number;
 }
 
-function leadingCiteLength(chars: Char[]): number {
+function leadingCiteLength(chars: Char[], ladder: Ladder): number {
   let n = 0;
   let solid = 0;
   for (const c of chars) {
@@ -265,7 +366,7 @@ function leadingCiteLength(chars: Char[]): number {
       n++;
       continue;
     }
-    if (!c.bold || c.size < TAG_PT) break;
+    if (!c.bold || c.size < ladder.citeCut) break;
     n++;
     solid++;
   }
@@ -274,16 +375,14 @@ function leadingCiteLength(chars: Char[]): number {
   return solid >= 2 ? n : 0;
 }
 
-function candidate(chars: Char[]): Block {
+function candidate(chars: Char[], ladder: Ladder): Block {
   const size = dominantSize(chars);
   let cand: Candidate = 'text';
   let citeLen = 0;
-  if (size >= POCKET_PT) cand = 'pocket';
-  else if (size >= HAT_PT) cand = 'hat';
-  else if (size >= BLOCK_PT) cand = 'block';
-  else if (size >= TAG_PT && allBold(chars)) cand = 'heading';
-  else if ((citeLen = leadingCiteLength(chars)) > 0) cand = 'cite';
-  else if (size >= UNDERTAG_MIN_PT && size < TAG_PT) cand = 'undertag';
+  if (size >= ladder.bigCut) cand = levelOf(size, ladder);
+  else if (size >= ladder.tagCut && allBold(chars)) cand = 'heading';
+  else if ((citeLen = leadingCiteLength(chars, ladder)) > 0) cand = 'cite';
+  else if (size >= ladder.undertagCut && size < ladder.tagCut) cand = 'undertag';
   return { chars, size, cand, citeLen };
 }
 
@@ -327,13 +426,14 @@ function runsFor(role: ParaRole, b: Block, bodySize: number): Run[] {
 export function reconstruct(pages: PageGeometry[]): Para[] {
   const lines: Line[] = [];
   pages.forEach((p, i) => lines.push(...buildLines(styleGlyphs(p), i)));
+  const ladder = readLadder(lines);
   const groups: Line[][] = [];
   for (const l of lines) {
     const last = groups[groups.length - 1];
-    if (last && !startsParagraph(last[last.length - 1]!, l)) last.push(l);
+    if (last && !startsParagraph(last[last.length - 1]!, l, ladder)) last.push(l);
     else groups.push([l]);
   }
-  const blocks = groups.map((g) => candidate(joinLines(g))).filter((b) => b.chars.length > 0);
+  const blocks = groups.map((g) => candidate(joinLines(g), ladder)).filter((b) => b.chars.length > 0);
   const bodySize = bodySizeOf(blocks);
 
   const paras: Para[] = [];

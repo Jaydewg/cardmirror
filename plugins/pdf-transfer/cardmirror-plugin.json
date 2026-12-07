@@ -1,16 +1,28 @@
 {
   "id": "pdf-transfer",
   "name": "PDF Export & Import",
-  "version": "0.1.0",
-  "description": "Export documents to PDF with their highlighting, and import PDFs as cards. Works with the CardMirror PDF companion app.",
+  "version": "0.2.0",
+  "description": "Export documents to PDF with their highlighting, and import PDFs as cards. No extra app needed.",
   "author": "Jaydewg",
   "apiVersion": 1,
   "permissions": [
     "doc.read",
-    "ui.dialogs"
+    "doc.edit",
+    "doc.create",
+    "files.pick",
+    "files.save",
+    "print.pages",
+    "ui.dialogs",
+    "ui.notices"
   ],
   "permissionReasons": {
-    "doc.read": "To read the document, with its highlighting, when you export it to PDF.",
-    "ui.dialogs": "To ask whether an imported PDF goes into this document or a new one."
+    "doc.read": "To print your document to PDF, and to embed it in a Hybrid PDF.",
+    "doc.edit": "To add the cards from a PDF to the open document.",
+    "doc.create": "To open the cards from a PDF as a new document.",
+    "files.pick": "To read the PDF you pick to import.",
+    "files.save": "To save the PDF where you choose.",
+    "print.pages": "To turn your document into a PDF.",
+    "ui.dialogs": "To ask whether an imported PDF goes into this document or a new one.",
+    "ui.notices": "To offer a button to finish a long import or export."
   }
 }

@@ -1,223 +1,245 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { createFakePluginApi, type FakePluginApiOptions } from '@cardmirror/plugin-api/testing';
-import type { CardMirrorPluginApi, FlowAppInfo, FlowPostResult, PluginDocSnapshot } from '@cardmirror/plugin-api';
+import type {
+  PluginChoiceOption,
+  PluginCreateRequest,
+  PluginDocSnapshot,
+  PluginFileSaveRequest,
+  PluginInsertParagraph,
+  PluginPrintPdfRequest,
+} from '@cardmirror/plugin-api';
 import manifest from '../cardmirror-plugin.json';
 import {
   createPlugin,
   exportPdf,
+  fileStem,
   importPdf,
+  PERMISSION_REASONS,
   PLUGIN_PERMISSIONS,
   SETTING_HYBRID,
   SETTING_PAGE_SIZE,
-  type PluginTiming,
 } from '../src/plugin.js';
-import { COMPANION_APP_ID, type JobState } from '../src/protocol.js';
+import { makeHybrid } from '../src/hybrid.js';
+import { readPdf } from '../src/pdf-read.js';
+import { SNAP } from './fixtures.js';
 
-const timing: PluginTiming = { sleep: async () => {}, now: () => 0 };
+const snapshot = (over: Partial<PluginDocSnapshot> = {}): PluginDocSnapshot => ({ ...SNAP, docUid: 'u-1', ...over });
 
-const snapshot = (over: Partial<PluginDocSnapshot> = {}): PluginDocSnapshot => ({
-  docUid: 'u-1',
-  docId: 'd-1',
-  title: '1AC.cmir',
-  outline: [{ id: 't', type: 'tag', level: 4, text: 'Tag', formatting: [] }],
-  cards: [
-    {
-      headingId: 't',
-      kind: 'card',
-      heading: 'Tag',
-      cite: 'Smith 24',
-      citeParagraphs: ['Smith 24'],
-      body: ['Body'],
-      bodyRead: [[]],
-      undertags: [],
-      formatting: { heading: [], citeParagraphs: [[]], body: [[]], undertags: [] },
-    },
-  ],
-  stats: { cards: 1, readAloudWords: { body: 0, other: 0 } },
-  ...over,
-});
-
-const app = (running = true): FlowAppInfo => ({
-  id: COMPANION_APP_ID,
-  app: 'CardMirror PDF',
-  appVersion: '0.1.0',
-  schema: 1,
-  kind: 'flow',
-  running,
-});
-
-/** A fake companion: records posts, answers starts with a job and
- *  `/status` with the scripted states, in order. */
-function companion(states: { state: JobState; message?: string }[], start?: unknown) {
-  const posts: { route: string; body: unknown }[] = [];
-  let i = 0;
-  const flowPost = async (_id: string, route: string, body: unknown): Promise<FlowPostResult> => {
-    posts.push({ route, body });
-    if (route === '/status') return { ok: true, status: 200, body: { ok: true, ...states[Math.min(i++, states.length - 1)] } };
-    return { ok: true, status: 200, body: start ?? { ok: true, job: 'j1' } };
-  };
-  return { posts, flowPost };
+async function plainPdf(lines: { text: string; size: number; bold?: boolean }[]): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const reg = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const page = doc.addPage([612, 792]);
+  let y = 720;
+  for (const l of lines) {
+    y -= l.size * 1.15 + 8;
+    page.drawText(l.text, { x: 72, y, size: l.size, font: l.bold ? bold : reg });
+  }
+  return doc.save();
 }
 
-function fake(
-  opts: FakePluginApiOptions & {
-    snap?: PluginDocSnapshot | null;
-    apps?: FlowAppInfo[];
-    flowPost?: CardMirrorPluginApi['flowPost'];
-  },
-) {
-  const reads: unknown[] = [];
-  return {
-    reads,
-    ...createFakePluginApi({
-      granted: PLUGIN_PERMISSIONS,
-      ...opts,
-      doc: {
-        read: (_uid?: string, o?: { formatting?: boolean }) => {
-          reads.push(o);
-          return opts.snap === undefined ? snapshot() : opts.snap;
-        },
-        ...opts.doc,
-      },
-      core: { flowApps: async () => opts.apps ?? [app()], flowPost: opts.flowPost, ...opts.core },
-    }),
-  };
+function fake(opts: FakePluginApiOptions = {}) {
+  return createFakePluginApi({
+    granted: PLUGIN_PERMISSIONS,
+    settings: { [SETTING_HYBRID]: false, [SETTING_PAGE_SIZE]: 'Letter' },
+    core: { docInfo: () => ({ docId: 'd-1', docTitle: '1AC.cmir' }) },
+    ...opts,
+  });
 }
 
-describe('manifest and definition agree', () => {
-  it('same id, name and permissions', () => {
+describe('definition', () => {
+  it('matches the manifest', () => {
     const def = createPlugin();
-    expect(manifest.id).toBe(def.id);
-    expect(manifest.name).toBe(def.name);
-    expect([...manifest.permissions].sort()).toEqual([...PLUGIN_PERMISSIONS].sort());
-    expect([...(def.permissions ?? [])].sort()).toEqual([...PLUGIN_PERMISSIONS].sort());
-    expect(manifest.permissionReasons).toEqual(def.permissionReasons);
+    expect(def.id).toBe(manifest.id);
+    expect(def.permissions).toEqual(manifest.permissions);
+    expect(def.permissionReasons).toEqual(manifest.permissionReasons);
+    expect(Object.keys(PERMISSION_REASONS).sort()).toEqual([...PLUGIN_PERMISSIONS].sort());
+    expect(def.commands.map((c) => c.id)).toEqual([
+      'pdf-transfer.export',
+      'pdf-transfer.exportSelection',
+      'pdf-transfer.import',
+    ]);
   });
 
-  it('command ids are prefixed and settings declared', () => {
-    const def = createPlugin();
-    expect(def.commands.map((c) => c.id)).toEqual(['pdf-transfer.export', 'pdf-transfer.import']);
-    expect(def.settings?.map((s) => s.key)).toEqual([SETTING_HYBRID, SETTING_PAGE_SIZE]);
+  it('makes file names from titles', () => {
+    expect(fileStem('1AC.cmir')).toBe('1AC');
+    expect(fileStem('a/b:c.docx')).toBe('a b c');
+    expect(fileStem('')).toBe('Untitled');
   });
 });
 
-describe('export', () => {
-  it('reads with formatting, starts a job and reports the result', async () => {
-    const c = companion([{ state: 'choosing' }, { state: 'working' }, { state: 'done', message: 'Saved 1AC.pdf' }]);
-    const f = fake({ flowPost: c.flowPost, settings: { [SETTING_HYBRID]: true, [SETTING_PAGE_SIZE]: 'A4' } });
-    await exportPdf(f.api, timing);
-    expect(f.reads).toEqual([{ formatting: true }]);
-    expect(c.posts[0]).toMatchObject({
-      route: '/export',
-      body: { v: 1, title: '1AC.cmir', pageSize: 'A4', hybrid: true, snapshot: { docUid: 'u-1' } },
+describe('Export to PDF', () => {
+  it('prints the whole document and saves it', async () => {
+    const PDF = new Uint8Array([1, 2, 3]);
+    const toPdf = vi.fn(async (_req: PluginPrintPdfRequest) => ({ ok: true as const, bytes: PDF }));
+    const save = vi.fn(async (_req: PluginFileSaveRequest) => ({ ok: true as const, name: 'Out.pdf' }));
+    const f = fake({ doc: { read: () => snapshot() }, print: { toPdf }, files: { save }, settings: { [SETTING_PAGE_SIZE]: 'A4' } });
+    await exportPdf(f.api, 'all');
+    expect(toPdf).toHaveBeenCalledWith({
+      source: { doc: 'all' },
+      page: 'A4',
+      outline: true,
+      footer: '{page} / {pages}',
+      title: '1AC',
     });
-    expect(c.posts.slice(1).every((p) => p.route === '/status')).toBe(true);
-    expect(f.toasts).toEqual(['Saved 1AC.pdf']);
+    expect(save).toHaveBeenCalledWith({ name: '1AC.pdf', bytes: PDF, extensions: ['pdf'] });
+    expect(f.toasts).toEqual(['Saved Out.pdf.']);
   });
 
-  it('says nothing when the user cancels the save dialog', async () => {
-    const c = companion([{ state: 'cancelled' }]);
-    const f = fake({ flowPost: c.flowPost });
-    await exportPdf(f.api, timing);
-    expect(f.toasts).toEqual([]);
+  it('embeds the document in a Hybrid PDF, read back exactly', async () => {
+    const base = await plainPdf([{ text: 'printed', size: 11 }]);
+    let saved: Uint8Array | null = null;
+    const f = fake({
+      settings: { [SETTING_HYBRID]: true },
+      doc: { read: () => snapshot() },
+      print: { toPdf: async () => ({ ok: true, bytes: base }) },
+      files: {
+        save: async (req) => {
+          saved = req.bytes;
+          return { ok: true, name: req.name };
+        },
+      },
+    });
+    await exportPdf(f.api, 'all');
+    expect(saved).not.toBeNull();
+    expect((await readPdf(saved!, { pages: false })).hybrid).not.toBeNull();
   });
 
-  it('asks for the companion when it is missing or closed', async () => {
-    const missing = fake({ apps: [] });
-    await exportPdf(missing.api, timing);
-    expect(missing.toasts[0]).toMatch(/needs the CardMirror PDF app/);
-    const closed = fake({ apps: [app(false)] });
-    await exportPdf(closed.api, timing);
-    expect(closed.toasts[0]).toMatch(/Start the CardMirror PDF app/);
+  it('exports a selection, never as a Hybrid PDF', async () => {
+    const toPdf = vi.fn(async (_req: PluginPrintPdfRequest) => ({ ok: true as const, bytes: new Uint8Array([9]) }));
+    const save = vi.fn(async (_req: PluginFileSaveRequest) => ({ ok: true as const, name: 'x.pdf' }));
+    const read = vi.fn(() => snapshot());
+    const f = fake({ settings: { [SETTING_HYBRID]: true }, doc: { read }, print: { toPdf }, files: { save } });
+    await exportPdf(f.api, 'selection');
+    expect(toPdf.mock.calls[0]![0]).toMatchObject({ source: { doc: 'selection' } });
+    expect(read).toHaveBeenCalledTimes(1); // no formatted read for a hybrid
+    expect(save.mock.calls[0]![0]).toMatchObject({ name: '1AC (selection).pdf', bytes: new Uint8Array([9]) });
   });
 
-  it('refuses an empty or missing document without contacting the companion', async () => {
-    const c = companion([{ state: 'done' }]);
-    const none = fake({ snap: null, flowPost: c.flowPost });
-    await exportPdf(none.api, timing);
+  it('explains failures', async () => {
+    const f = fake({
+      doc: { read: () => snapshot() },
+      print: { toPdf: async () => ({ ok: false, error: 'bad-request' }) },
+    });
+    await exportPdf(f.api, 'selection');
+    expect(f.toasts).toEqual(['Select what to export first.']);
+
+    const none = fake({ doc: { read: () => null } });
+    await exportPdf(none.api, 'all');
     expect(none.toasts).toEqual(['Open a document to export it.']);
-    const empty = fake({ snap: snapshot({ outline: [], cards: [] }), flowPost: c.flowPost });
-    await exportPdf(empty.api, timing);
-    expect(empty.toasts[0]).toMatch(/no headings or cards/);
-    expect(c.posts).toEqual([]);
+
+    const old = fake({ unsupported: ['print.pages'] });
+    await exportPdf(old.api, 'all');
+    expect(old.toasts).toEqual(['PDF Export & Import needs a newer CardMirror.']);
+
+    const off = fake({ granted: PLUGIN_PERMISSIONS.filter((p) => p !== 'files.save'), declared: PLUGIN_PERMISSIONS });
+    await exportPdf(off.api, 'all');
+    expect(off.toasts[0]).toMatch(/Allow it in Settings/);
   });
 
-  it('warns but still exports on a build without formatting', async () => {
-    const c = companion([{ state: 'done', message: 'ok' }]);
-    const s = snapshot();
-    delete s.cards[0]!.formatting;
-    const f = fake({ snap: s, flowPost: c.flowPost });
-    await exportPdf(f.api, timing);
-    expect(f.toasts).toEqual([expect.stringMatching(/too old to export highlighting/), 'ok']);
-  });
-
-  it('explains a denied doc.read', async () => {
-    const f = createFakePluginApi({ declared: PLUGIN_PERMISSIONS, granted: ['ui.dialogs'] });
-    await exportPdf(f.api, timing);
-    expect(f.toasts[0]).toMatch(/Settings → Plugins/);
-  });
-
-  it('maps a busy companion and transport failures to messages', async () => {
-    const busy = fake({ flowPost: companion([], { ok: false, error: 'busy' }).flowPost });
-    await exportPdf(busy.api, timing);
-    expect(busy.toasts[0]).toMatch(/still busy/);
-    const down = fake({ flowPost: async () => ({ ok: false, error: 'timeout' }) });
-    await exportPdf(down.api, timing);
-    expect(down.toasts[0]).toMatch(/didn't answer \(timeout\)/);
+  it('offers a Save button when the PDF took too long to make', async () => {
+    const save = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: 'needs-user-action' })
+      .mockResolvedValueOnce({ ok: true, name: 'Later.pdf' });
+    const f = fake({
+      doc: { read: () => snapshot() },
+      print: { toPdf: async () => ({ ok: true, bytes: new Uint8Array([1]) }) },
+      files: { save },
+    });
+    await exportPdf(f.api, 'all');
+    expect(f.notices).toHaveLength(1);
+    expect(f.notices[0]!.actions![0]!.label).toBe('Save PDF');
+    f.notices[0]!.actions![0]!.run();
+    await vi.waitFor(() => expect(f.toasts).toEqual(['Saved Later.pdf.']));
   });
 });
 
-describe('import', () => {
-  it('offers a new document first when the open one has content', async () => {
-    const seen: string[][] = [];
-    const c = companion([{ state: 'done', message: 'Imported' }]);
+describe('Import PDF', () => {
+  const picked = (bytes: Uint8Array, name = 'cards.pdf') => async () => ({ ok: true as const, name, bytes });
+
+  it('reads a Hybrid PDF exactly into a new document', async () => {
+    const bytes = await makeHybrid(await plainPdf([{ text: 'anything', size: 11 }]), 'Neg', SNAP);
+    const create = vi.fn(async (_req?: PluginCreateRequest) => ({ ok: true as const, docUid: 'new-1' }));
+    const f = fake({ doc: { read: () => null, create }, files: { pick: picked(bytes) } });
+    await importPdf(f.api);
+    const req = create.mock.calls[0]![0] as { title: string; paragraphs: PluginInsertParagraph[] };
+    expect(req.title).toBe('Neg');
+    expect(req.paragraphs.map((p) => p.role)).toEqual(['pocket', 'tag', 'undertag', 'cite', 'body', 'analytic']);
+    const body = req.paragraphs[4]!;
+    expect(body.text).toBe('The planet is warming fast');
+    expect(body.formatting).toContainEqual({ from: 4, to: 10, style: 'highlight', color: 'cyan' });
+    expect(f.toasts).toEqual(['Opened Neg (6 paragraphs).']);
+  });
+
+  it('rebuilds a plain PDF and inserts it at the cursor when chosen', async () => {
+    const bytes = await plainPdf([
+      { text: 'Warming is real', size: 13, bold: true },
+      { text: 'The planet is warming.', size: 11 },
+    ]);
+    const insert = vi.fn(async () => ({ ok: true as const }));
+    const choose = vi.fn(async (_o: { message: string; choices: PluginChoiceOption[] }) => 'insert');
     const f = fake({
-      flowPost: c.flowPost,
-      ui: {
-        choose: async (o) => {
-          seen.push(o.choices.map((x) => x.value));
-          return 'insert';
-        },
-      },
+      doc: { read: () => snapshot({ outline: [], cards: [] }), insert },
+      ui: { choose },
+      files: { pick: picked(bytes) },
     });
-    await importPdf(f.api, timing);
-    expect(seen).toEqual([['new', 'insert']]);
-    expect(c.posts[0]).toEqual({ route: '/import', body: { v: 1, mode: 'insert', target: 'u-1' } });
-  });
-
-  it('offers this document first when it is empty', async () => {
-    const seen: string[][] = [];
-    const c = companion([{ state: 'done' }]);
-    const f = fake({
-      snap: snapshot({ outline: [], cards: [] }),
-      flowPost: c.flowPost,
-      ui: {
-        choose: async (o) => {
-          seen.push(o.choices.map((x) => x.value));
-          return 'new';
-        },
-      },
+    await importPdf(f.api);
+    // Empty document: inserting comes first.
+    expect(choose.mock.calls[0]![0].choices.map((c) => c.value)).toEqual([
+      'insert',
+      'new',
+    ]);
+    expect(insert).toHaveBeenCalledWith({
+      docUid: 'u-1',
+      paragraphs: [
+        { role: 'tag', text: 'Warming is real' },
+        { role: 'body', text: 'The planet is warming.' },
+      ],
     });
-    await importPdf(f.api, timing);
-    expect(seen).toEqual([['insert', 'new']]);
-    expect(c.posts[0]!.body).toEqual({ v: 1, mode: 'new' });
+    expect(f.toasts).toEqual(['Added 2 paragraphs from cards.pdf.']);
   });
 
-  it('goes to a new document with no open doc, and does nothing on cancel', async () => {
-    const c = companion([{ state: 'done' }]);
-    const none = fake({ snap: null, flowPost: c.flowPost });
-    await importPdf(none.api, timing);
-    expect(c.posts[0]!.body).toEqual({ v: 1, mode: 'new' });
-    const c2 = companion([{ state: 'done' }]);
-    const cancel = fake({ flowPost: c2.flowPost, ui: { choose: async () => null } });
-    await importPdf(cancel.api, timing);
-    expect(c2.posts).toEqual([]);
+  it('puts New document first when the open one has content', async () => {
+    const choose = vi.fn(async (_o: { message: string; choices: PluginChoiceOption[] }): Promise<string | null> => null);
+    const pick = vi.fn();
+    const f = fake({ doc: { read: () => snapshot() }, ui: { choose }, files: { pick } });
+    await importPdf(f.api);
+    expect(choose.mock.calls[0]![0].choices[0]!.value).toBe('new');
+    expect(pick).not.toHaveBeenCalled(); // cancelled before the picker
   });
 
-  it('never inserts into an open document without asking', async () => {
-    const c = companion([{ state: 'done' }]);
-    const f = fake({ granted: ['doc.read'], declared: PLUGIN_PERMISSIONS, flowPost: c.flowPost });
-    await importPdf(f.api, timing);
-    expect(c.posts[0]!.body).toEqual({ v: 1, mode: 'new' });
+  it('reports a PDF without text, and a file that is not a PDF', async () => {
+    const empty = await PDFDocument.create();
+    empty.addPage();
+    const f = fake({ doc: { read: () => null }, files: { pick: picked(await empty.save(), 'scan.pdf') } });
+    await importPdf(f.api);
+    expect(f.toasts).toEqual(['Found no text in scan.pdf. A scanned PDF needs OCR first.']);
+
+    const junk = fake({ doc: { read: () => null }, files: { pick: picked(new TextEncoder().encode('hello'), 'a.pdf') } });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await importPdf(junk.api);
+    spy.mockRestore();
+    expect(junk.toasts).toEqual(["a.pdf couldn't be read as a PDF."]);
+  });
+
+  it('offers an Open button when reading took too long', async () => {
+    const bytes = await makeHybrid(await plainPdf([{ text: 'x', size: 11 }]), 'Big', SNAP);
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: 'needs-user-action' })
+      .mockResolvedValueOnce({ ok: true, docUid: 'n' });
+    const f = fake({ doc: { read: () => null, create }, files: { pick: picked(bytes) } });
+    await importPdf(f.api);
+    expect(f.notices[0]!.actions![0]!.label).toBe('Open document');
+    f.notices[0]!.actions![0]!.run();
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  });
+
+  it('needs a newer CardMirror without files.pick', async () => {
+    const f = fake({ unsupported: ['files.pick'] });
+    await importPdf(f.api);
+    expect(f.toasts).toEqual(['PDF Export & Import needs a newer CardMirror.']);
   });
 });
