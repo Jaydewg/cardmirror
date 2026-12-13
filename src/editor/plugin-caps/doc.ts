@@ -69,7 +69,7 @@ export interface PluginOpenDoc {
   here: boolean;
 }
 
-const EDIT_ERRORS = new Set(['no-doc', 'read-only', 'spectator', 'not-found', 'mirrored', 'locked', 'bad-request']);
+const EDIT_ERRORS = new Set(['no-doc', 'read-only', 'spectator', 'not-found', 'mirrored', 'locked', 'body-text', 'bad-request']);
 const JUMP_ERRORS = new Set(['doc-not-open', 'not-found', 'bad-request']);
 
 /** A result relayed from another window, checked before a plugin sees it. */

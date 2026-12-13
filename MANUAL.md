@@ -3825,8 +3825,16 @@ on its row in the Plugins tab.
 change text can only change text it names exactly, so it can't
 rewrite something that has changed since it last looked. Without the
 delete permission it can't cut a passage down to almost nothing
-either. A plugin that tries to change a lot at once in the
-background is stopped until you next use it. Each change is one step
+either. A plugin can never change the words or numbers of a card's
+evidence, even in shrunk text you don't read aloud: it can change
+how the evidence looks (highlighting, underlining, spacing), not what
+it says, and it can only remove a card whole. Words a plugin adds to
+a card's evidence always appear in square brackets, the way you'd mark
+your own additions, and a plugin adding content never replaces text you
+have selected. Text you put in brackets yourself, such as `[sic]`,
+isn't treated as evidence. A plugin also can't add invisible characters
+to your documents. A plugin that tries to change
+a lot at once in the background is stopped until you next use it. Each change is one step
 you can undo with Undo (Ctrl+Z). After a large change, the status bar
 says what happened (for example, "*Plugin* changed text in 12
 places") with an **Undo** button. That button only works while

@@ -25,6 +25,7 @@ const HOST_ONLY = new Set([
   'CapabilityContext',
   'ChangeRunContext',
   'CreatePluginApi',
+  'ParagraphEdit',
   'PermissionLayoutEntry',
   'PermissionPromptAnswer',
   'PermissionPromptRequest',

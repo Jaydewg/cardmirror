@@ -120,13 +120,13 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   'doc.modify': {
     label: 'Change text in your documents',
     description:
-      'Replace text that is already in your open documents, such as fixing a cite or rewording a tag. It must name the exact text it replaces, and each change is a single step you can undo. It can\u2019t delete content.',
+      'Replace text that is already in your open documents, such as fixing a cite or rewording a tag. It must name the exact text it replaces, and each change is a single step you can undo. It can\u2019t delete content, and it can\u2019t change the words or numbers of a card\u2019s evidence, only how they look.',
     sensitivity: 'high',
   },
   'doc.delete': {
     label: 'Delete content from your documents',
     description:
-      'Remove text, or whole cards, from your open documents. Each removal is a single step you can undo, and large ones are announced with an Undo button.',
+      'Remove text, or whole cards, from your open documents. It can\u2019t remove words from inside a card\u2019s evidence, only the whole card. Each removal is a single step you can undo, and large ones are announced with an Undo button.',
     sensitivity: 'critical',
   },
   'doc.create': {

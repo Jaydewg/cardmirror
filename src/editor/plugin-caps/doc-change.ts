@@ -18,6 +18,10 @@
  *     after the user used the plugin (`needs-user-action`);
  *   - a large change posts a status-bar notice with an Undo button.
  * They are a consent contract, like every permission, not a sandbox.
+ *
+ * Card bodies are evidence (evidence.ts): a `replace` or a text `remove`
+ * there must leave what the paragraph says unchanged (`body-text`), and
+ * new text loses invisible characters.
  */
 import { closeHistory, undo as historyUndo } from 'prosemirror-history';
 import type { Node as PMNode } from 'prosemirror-model';
@@ -30,6 +34,7 @@ import { postNotice } from '../status-notices.js';
 import { showToast } from '../toast.js';
 import { PLUGIN_EDIT_META, PLUGIN_INSERT_MAX_CHARS, type PluginEditError } from './doc-edit.js';
 import type { PluginTextSpan } from './doc-read.js';
+import { firstEvidenceChange, isCardBody, stripInvisible, type ParagraphEdit } from './evidence.js';
 import { cleanSpans, spansToText } from './text-spans.js';
 import { TEXT_PARTS, findHeading, resolveAnchor, type PluginTextPart, type PluginTextRange } from './text-range.js';
 
@@ -66,6 +71,10 @@ export type PluginChangeError =
   | 'changed'
   /** A `replace` shrinks text so much it is a deletion (`doc.delete`). */
   | 'needs-delete'
+  /** The change would alter the words or numbers of a card's body
+   *  (quoted evidence). Formatting, spacing and punctuation may change;
+   *  what the card says may not. */
+  | 'body-text'
   /** Over the volume budget, outside the window after the user used the
    *  plugin. */
   | 'needs-user-action';
@@ -120,6 +129,35 @@ function cleanRange(raw: unknown): CleanRange | null {
     match,
     occurrence: (occurrence as number | undefined) ?? 0,
   };
+}
+
+/** Card-body edits grouped by paragraph, checked once all are planned. */
+class BodyEdits {
+  private byBlock = new Map<number, { text: string; edits: ParagraphEdit[] }>();
+  add(doc: PMNode, hit: { from: number; to: number; blockPos: number; block: PMNode }, text: string, item: number): void {
+    if (!isCardBody(doc, hit.blockPos)) return;
+    const start = hit.blockPos + 1;
+    let entry = this.byBlock.get(hit.blockPos);
+    if (!entry) {
+      entry = { text: hit.block.textContent, edits: [] };
+      this.byBlock.set(hit.blockPos, entry);
+    }
+    entry.edits.push({
+      from: hit.block.textBetween(0, hit.from - start).length,
+      to: hit.block.textBetween(0, hit.to - start).length,
+      text,
+      item,
+    });
+  }
+  /** The first item that changes what a card body says, or null. */
+  firstViolation(): number | null {
+    let first: number | null = null;
+    for (const { text, edits } of this.byBlock.values()) {
+      const bad = firstEvidenceChange(text, edits);
+      if (bad !== null && (first === null || bad < first)) first = bad;
+    }
+    return first;
+  }
 }
 
 interface Planned {
@@ -186,17 +224,22 @@ export function buildPluginReplace(
   const ignored = new Set<string>();
   const positions = new Map<string, number>();
   const planned: Planned[] = [];
+  const body = new BodyEdits();
   let chars = 0;
   for (let i = 0; i < edits.length; i++) {
     const e = edits[i] as Partial<PluginTextEdit> | null;
     if (!e || typeof e !== 'object') return { error: 'bad-request', editIndex: i };
     const range = cleanRange(e.range);
-    const text = e.text;
-    if (!range || typeof text !== 'string' || !text || /[\r\n]/.test(text) || text.length > PLUGIN_INSERT_MAX_CHARS) {
+    const raw = e.text;
+    if (!range || typeof raw !== 'string' || !raw || /[\r\n]/.test(raw) || raw.length > PLUGIN_INSERT_MAX_CHARS) {
       return { error: 'bad-request', editIndex: i };
     }
-    const spans = e.formatting === undefined ? null : cleanSpans(e.formatting, text.length, ignored);
-    if (e.formatting !== undefined && !spans) return { error: 'bad-request', editIndex: i };
+    const rawSpans = e.formatting === undefined ? null : cleanSpans(e.formatting, raw.length, ignored);
+    if (e.formatting !== undefined && !rawSpans) return { error: 'bad-request', editIndex: i };
+    const stripped = stripInvisible(raw, rawSpans ?? []);
+    const text = stripped.text;
+    if (!text) return { error: 'bad-request', editIndex: i };
+    const spans = rawSpans ? stripped.spans : null;
     const hit = resolveAnchor(state.doc, positions, range);
     if (!hit.ok) return { error: hit.reason === 'missing' ? 'not-found' : 'changed', editIndex: i };
     const removed = range.match.length - text.length;
@@ -207,8 +250,11 @@ export function buildPluginReplace(
       ? spansToText(state.schema, text, spans, STRUCTURAL_NODES.has(hit.block.type.name))
       : [state.schema.text(text, state.doc.nodeAt(hit.from)?.marks ?? [])];
     planned.push({ from: hit.from, to: hit.to, item: i, content });
+    body.add(state.doc, hit, text, i);
     chars += Math.max(range.match.length, text.length);
   }
+  const violation = body.firstViolation();
+  if (violation !== null) return { error: 'body-text', editIndex: violation };
   return finish(state, planned, pluginId, { chars, ignored });
 }
 
@@ -220,6 +266,7 @@ export function buildPluginRemove(state: EditorState, req: PluginRemoveRequest, 
   }
   const positions = new Map<string, number>();
   const planned: Planned[] = [];
+  const body = new BodyEdits();
   let chars = 0;
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i] as Record<string, unknown> | null;
@@ -246,8 +293,11 @@ export function buildPluginRemove(state: EditorState, req: PluginRemoveRequest, 
     const hit = resolveAnchor(state.doc, positions, range);
     if (!hit.ok) return { error: hit.reason === 'missing' ? 'not-found' : 'changed', editIndex: i };
     planned.push({ from: hit.from, to: hit.to, item: i, content: [] });
+    body.add(state.doc, hit, '', i);
     chars += range.match.length;
   }
+  const violation = body.firstViolation();
+  if (violation !== null) return { error: 'body-text', editIndex: violation };
   return finish(state, planned, pluginId, { chars });
 }
 

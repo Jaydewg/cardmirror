@@ -84,7 +84,7 @@ describe('doc.modify: buildPluginReplace', () => {
       {
         edits: [
           { range: { headingId: 'tag-1', part: 'heading', match: 'Warming' }, text: 'Climate change' },
-          { range: { headingId: 'tag-1', part: 'body', index: 1, match: 'Second' }, text: 'Another' },
+          { range: { headingId: 'tag-1', part: 'cite', match: 'professor' }, text: 'prof.' },
         ],
       },
       'p',
@@ -93,7 +93,7 @@ describe('doc.modify: buildPluginReplace', () => {
     if ('error' in ok) throw new Error(ok.error);
     const next = s.apply(ok.tr);
     expect(cardTexts(next.doc, 1)[0]).toBe('Climate change is real');
-    expect(cardTexts(next.doc, 1)[3]).toMatch(/^Another paragraph/);
+    expect(cardTexts(next.doc, 1)[1]).toBe('Smith 24, prof.');
 
     const bad = buildPluginReplace(
       s,
@@ -138,7 +138,9 @@ describe('doc.modify: buildPluginReplace', () => {
     const match = 'Second paragraph of evidence that is long enough.';
     const req = { edits: [{ range: { headingId: 'tag-1', part: 'body' as const, index: 1, match }, text: 'x' }] };
     expect(buildPluginReplace(s, req, 'p', false)).toEqual({ error: 'needs-delete', editIndex: 0 });
-    expect('tr' in buildPluginReplace(s, req, 'p', true)).toBe(true);
+    // With doc.delete it is no longer a deletion problem, but it still
+    // rewrites card evidence.
+    expect(buildPluginReplace(s, req, 'p', true)).toEqual({ error: 'body-text', editIndex: 0 });
     // Small shrinks are fine without it.
     const small = {
       edits: [{ range: { headingId: 'tag-1', part: 'heading' as const, match: 'Warming is real' }, text: 'Warming' }],
@@ -154,7 +156,7 @@ describe('doc.modify: buildPluginReplace', () => {
         edits: [
           {
             range: { headingId: 'tag-1', part: 'body', match: 'not this.' },
-            text: 'now this.',
+            text: 'not this.',
             formatting: [{ from: 0, to: 3, style: 'highlight' }],
           },
         ],
@@ -164,7 +166,14 @@ describe('doc.modify: buildPluginReplace', () => {
     );
     if ('error' in built) throw new Error(built.error);
     const body = s.apply(built.tr).doc.child(1).child(2);
-    expect(body.textContent).toBe('Read this now this.');
+    expect(body.textContent).toBe('Read this not this.');
+    // A restyle of evidence: 'not' is now highlighted (merging with the
+    // highlighted run before it), ' this.' isn't.
+    let highlighted = '';
+    body.forEach((n) => {
+      if (n.marks.some((m) => m.type.name === 'highlight')) highlighted += n.text;
+    });
+    expect(highlighted).toBe('Read this not');
   });
 });
 
@@ -180,9 +189,9 @@ describe('doc.delete: buildPluginRemove', () => {
 
   it('removes matched text; refuses pockets and overlapping targets', () => {
     const s = state();
-    const built = buildPluginRemove(s, { targets: [{ headingId: 'tag-1', part: 'body', match: 'not this.' }] }, 'p');
+    const built = buildPluginRemove(s, { targets: [{ headingId: 'tag-1', part: 'cite', match: ', professor' }] }, 'p');
     if ('error' in built) throw new Error(built.error);
-    expect(cardTexts(s.apply(built.tr).doc, 1)[2]).toBe('Read this ');
+    expect(cardTexts(s.apply(built.tr).doc, 1)[1]).toBe('Smith 24');
     expect(buildPluginRemove(s, { targets: [{ headingId: 'pocket-1' }] }, 'p')).toEqual({
       error: 'bad-request',
       editIndex: 0,
@@ -308,5 +317,152 @@ describe('api.doc.replace / remove / selection through the plugin api', () => {
       from: { headingId: 'tag-1', part: 'heading', offset: 0 },
       to: { headingId: 'tag-1', part: 'heading', offset: 7 },
     });
+  });
+});
+
+describe('card evidence is protected (body-text)', () => {
+  const small = () => marks['font_size']!.create({ halfPoints: 8 });
+  const hl = () => marks['highlight']!.create({ color: 'yellow' });
+  function evidenceState(): EditorState {
+    const doc = nodes['doc']!.createChecked(null, [
+      nodes['card']!.create(null, [
+        nodes['tag']!.create({ id: 'ev' }, schema.text('Tax cuts fail')),
+        nodes['card_body']!.create(null, [
+          schema.text('Studies show ', [small()]),
+          schema.text('cuts do not raise revenue', [hl()]),
+          schema.text(', with 90.5% of economists agreeing in 2019.', [small()]),
+        ]),
+      ]),
+      nodes['analytic_unit']!.create(null, [
+        nodes['analytic']!.create({ id: 'an' }, schema.text('Our analysis')),
+        nodes['card_body']!.create(null, [schema.text('This is my own reasoning.')]),
+      ]),
+    ]);
+    return EditorState.create({ doc, plugins: [history()] });
+  }
+  const body = { headingId: 'ev', part: 'body' as const };
+  const replace = (s: EditorState, match: string, text: string, extra: object = {}) =>
+    buildPluginReplace(s, { edits: [{ range: { ...body, match }, text, ...extra }] }, 'p', true);
+  const refused = { error: 'body-text', editIndex: 0 };
+
+  it('refuses changing words in shrunk, unread text', () => {
+    const s = evidenceState();
+    expect(replace(s, 'Studies show', 'Studies deny')).toEqual(refused);
+    expect(replace(s, 'show ', 'show no ')).toEqual(refused); // an inserted word
+    expect(replace(s, 'economists agreeing', 'agreeing economists')).toEqual(refused); // reordered
+  });
+
+  it('refuses number changes, including through punctuation', () => {
+    const s = evidenceState();
+    expect(replace(s, '90.5%', '9.5%')).toEqual(refused);
+    expect(replace(s, '90.5%', '905%')).toEqual(refused);
+    expect(replace(s, '2019', '2009')).toEqual(refused);
+  });
+
+  it('refuses joining or splitting words', () => {
+    const s = evidenceState();
+    expect(replace(s, 'do not', 'donot')).toEqual(refused);
+    expect(replace(s, 'revenue', 'reven ue')).toEqual(refused);
+  });
+
+  it('refuses removing words from evidence, but removes the whole card', () => {
+    const s = evidenceState();
+    expect(buildPluginRemove(s, { targets: [{ ...body, match: 'not ' }] }, 'p')).toEqual(refused);
+    expect('tr' in buildPluginRemove(s, { targets: [{ headingId: 'ev' }] }, 'p')).toBe(true);
+    // Removing a stray comma changes nothing the card says.
+    expect('tr' in buildPluginRemove(s, { targets: [{ ...body, match: ',' }] }, 'p')).toBe(true);
+  });
+
+  it('allows evidence-preserving cleanups and restyles', () => {
+    const s = evidenceState();
+    expect('tr' in replace(s, 'Studies show ', 'Studies  show ')).toBe(true); // spacing
+    expect('tr' in replace(s, 'revenue', 'revenue', { formatting: [{ from: 0, to: 7, style: 'underline' }] })).toBe(true);
+  });
+
+  it('reads ligatures, quote styles and line-break hyphens as the words they spell', () => {
+    const doc = nodes['doc']!.createChecked(null, [
+      nodes['card']!.create(null, [
+        nodes['tag']!.create({ id: 'lig' }, schema.text('Tag')),
+        nodes['card_body']!.create(null, [schema.text('a ﬁscal eco- nomic “shock”')]),
+      ]),
+    ]);
+    const s = EditorState.create({ doc });
+    const fix = (match: string, text: string) =>
+      buildPluginReplace(s, { edits: [{ range: { headingId: 'lig', part: 'body', match }, text }] }, 'p', true);
+    expect('tr' in fix('ﬁscal', 'fiscal')).toBe(true);
+    expect('tr' in fix('eco- nomic', 'economic')).toBe(true);
+    expect('tr' in fix('“shock”', '"shock"')).toBe(true);
+  });
+
+  it('judges several edits to one paragraph together', () => {
+    const s = evidenceState();
+    // Each swap alone changes the card; together they would too.
+    const r = buildPluginReplace(
+      s,
+      {
+        edits: [
+          { range: { ...body, match: 'Studies' }, text: 'show' },
+          { range: { ...body, match: 'show ' }, text: 'Studies ' },
+        ],
+      },
+      'p',
+      true,
+    );
+    expect(r).toEqual(refused);
+  });
+
+  it('leaves tags, cites and analytic units rewordable', () => {
+    const s = evidenceState();
+    const tag = buildPluginReplace(
+      s,
+      { edits: [{ range: { headingId: 'ev', part: 'heading', match: 'fail' }, text: 'backfire' }] },
+      'p',
+      true,
+    );
+    expect('tr' in tag).toBe(true);
+    const own = buildPluginReplace(
+      s,
+      { edits: [{ range: { headingId: 'an', part: 'body', match: 'my own' }, text: 'our' }] },
+      'p',
+      true,
+    );
+    expect('tr' in own).toBe(true);
+  });
+
+  it('strips invisible characters from new text, moving formatting', () => {
+    const s = evidenceState();
+    const built = buildPluginReplace(
+      s,
+      {
+        edits: [
+          {
+            range: { headingId: 'ev', part: 'heading', match: 'fail' },
+            text: '​back‮fire',
+            formatting: [{ from: 5, to: 10, style: 'emphasis' }],
+          },
+        ],
+      },
+      'p',
+      true,
+    );
+    if ('error' in built) throw new Error(built.error);
+    const tag = s.apply(built.tr).doc.child(0).child(0);
+    expect(tag.textContent).toBe('Tax cuts backfire');
+    let emphasized = '';
+    tag.forEach((n) => {
+      if (n.marks.some((m) => m.type.name === 'emphasis_mark')) emphasized += n.text;
+    });
+    expect(emphasized).toBe('fire');
+    // A zero-width character can't be smuggled into evidence either: it's
+    // stripped, and what's left must still say the same thing.
+    expect('tr' in replace(s, 'not', 'n​ot')).toBe(true);
+    expect(
+      buildPluginReplace(
+        s,
+        { edits: [{ range: { headingId: 'ev', part: 'heading', match: 'fail' }, text: '​‌' }] },
+        'p',
+        true,
+      ),
+    ).toEqual({ error: 'bad-request', editIndex: 0 });
   });
 });

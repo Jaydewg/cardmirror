@@ -916,10 +916,19 @@ const r = await api.doc?.insert?.({
   newParagraph: true,           // default true
   docUid,
 });
-// { ok: true } | { ok: false, error: 'no-doc'|'read-only'|'spectator'|'not-found'|'mirrored'|'locked'|'bad-request' }
+// { ok: true } | { ok: false, error: 'no-doc'|'read-only'|'spectator'|'not-found'|'mirrored'|'locked'|'body-text'|'bad-request' }
 ```
 
 Each call is one undo step, and Repeat (Mod-Y) never replays it. An insert is refused, never silently dropped, in read mode, for spectators, inside live views and linked copies, and in AI-locked regions. `{ after: id }` inserts at the end of that heading's section or card.
+
+`insert` only adds. With `at: 'cursor'` and text selected, it inserts right after the selection; it never replaces it (that takes `doc.modify` or `doc.delete`).
+
+**Adding to a card's evidence.** Words you add to an existing card's body are put in square brackets by CardMirror, the way debaters mark words that aren't the source's:
+
+- inline text (`newParagraph: false`) landing in a card body paragraph: `quoted text[ your words]`;
+- new body paragraphs inside an existing card (text mode, or `paragraphs` entries before the first heading): `[your paragraph]`, one pair per paragraph.
+
+So don't add brackets yourself: text bound for evidence that already contains square brackets, or characters that look like them (full-width `［］`, `⟦⟧`, `【】` and similar), fails with `body-text`. New cards you insert (a `tag` and what follows it), tags, cites, undertags and analytic units are never bracketed.
 
 ##### Formatted paragraphs (`paragraphs`)
 
@@ -982,7 +991,7 @@ const r = await api.doc?.replace?.({
 });
 // { ok: true, ignoredStyles? } | { ok: false, error, editIndex? }
 // error: 'no-doc'|'read-only'|'spectator'|'not-found'|'changed'|'mirrored'|'locked'
-//        |'bad-request'|'needs-delete'|'needs-user-action'
+//        |'bad-request'|'needs-delete'|'needs-user-action'|'body-text'
 ```
 
 - All edits apply as one undo step, or none do. `editIndex` says which
@@ -990,6 +999,25 @@ const r = await api.doc?.replace?.({
 - `text` is one paragraph (no line breaks) and can't be empty. Without
   `formatting` it takes the formatting of the first character it
   replaces; with it, exactly the spans you send.
+- **Card evidence keeps its words.** A card's body paragraphs are
+  quoted evidence, so an edit there may change how the text looks, not
+  what it says. A paragraph's letters and digits must stay the same and
+  in the same order, with word breaks where they were and any
+  punctuation that touches a digit (`90.5%`, `-5`, `1,000`). Formatting,
+  spacing, quote style, other punctuation, ligatures (`ﬁ` → `fi`) and
+  line-break hyphens (`eco- nomic` → `economic`) can change. Anything
+  else fails with `body-text`, the error upstream CardMirror's
+  `/replace` route uses for the same rule. Several edits to one
+  paragraph are judged together. Text inside balanced square brackets
+  doesn't count, since brackets mark words that aren't the source's:
+  you can reword or remove `[sic]`, or words `insert` bracketed, but
+  not move a bracket so it takes in quoted words. Analytic units, tags, cites and
+  undertags aren't evidence and can be reworded freely.
+- **No invisible characters.** Zero-width characters, direction marks
+  and overrides, and the BOM are removed from any text a plugin adds
+  with `replace`, `insert` or `create`, and `formatting` offsets are
+  moved to match. Text that is nothing but those characters is
+  `bad-request`.
 - **Replace isn't delete.** An edit that removes more than 20
   characters *and* more than half of its `match` fails with
   `needs-delete` unless the plugin also holds `doc.delete`.
@@ -1007,10 +1035,10 @@ const r = await api.doc?.replace?.({
 const r = await api.doc?.remove?.({
   targets: [
     { headingId: staleCard.headingId },                          // a whole card / analytic unit
-    { headingId, part: 'body', match: ' (internal note)' },      // a stretch of text
+    { headingId, part: 'undertag', match: ' (internal note)' },  // a stretch of text
   ],
 });
-// same result shape as replace (no 'needs-delete')
+// same result shape as replace (no 'needs-delete'; 'body-text' as below)
 ```
 
 - `doc.delete` is **critical**: it starts unticked at install, so most
@@ -1019,6 +1047,10 @@ const r = await api.doc?.remove?.({
 - A target without `part` removes the card or analytic unit that
   heading starts; pockets, hats and blocks can't be removed whole
   (`bad-request`). Text targets require `match`.
+- Inside a card's body, a text target may remove only what doesn't
+  change what the card says (stray spaces, punctuation away from
+  digits, invisible characters). Removing words fails with
+  `body-text`; remove the whole card by its heading id instead.
 - One undo step, all or nothing, the same volume budget and Undo notice
   as `replace`.
 

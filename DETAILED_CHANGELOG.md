@@ -27,6 +27,37 @@ beta 1's changed.
   - Without `formatting`, the new text keeps the marks at the start of
     the range.
   - `doc.edit` stays add-only.
+  - **Card evidence is protected** (`plugin-caps/evidence.ts`). In a
+    card's body (`card_body` inside a `card`; analytic units are
+    exempt), a `replace` or a text `remove` must leave the paragraph's
+    `evidenceKey` unchanged, or the call fails with `body-text` (same
+    name as upstream's `/replace` error). The key is the letters and
+    digits after NFKC, a break wherever whitespace separated them, and
+    punctuation touching a digit; a line-break hyphen (`eco- nomic`)
+    doesn't count. All edits to one paragraph are applied together
+    before comparing. The threat this closes: rewording shrunk,
+    unread card text, which survives saves and co-editing and surfaces
+    as an evidence-ethics problem when someone reads the full card.
+    Text inside balanced `[…]` (after NFKC; nested pairs go with the
+    outermost) is left out of the key, so `[sic]` and plugin-added
+    words can be reworded or removed, while dropping a `]` so quoted
+    words fall inside a bracket still changes the key.
+  - **Words `insert` adds to evidence are bracketed by the host**
+    (`bracketForEvidence`). Inline text (`newParagraph: false`) whose
+    paragraph is a card body, and new body paragraphs in an existing
+    card (text mode, or `paragraphs` entries before the first heading),
+    get `[ ]` per non-empty line, with `formatting` offsets shifted.
+    Text bound there that carries `[`, `]` or a lookalike (`hasBracket`:
+    full-width forms via NFKC, `⟦⟧`, `【】`, `〔〕` and similar) is
+    refused with `body-text`, now also in `PluginEditError`, so a plugin
+    can't close the bracket early. New cards, tags, cites, undertags
+    and analytic units are untouched. Done in the host, not by plugin
+    convention, so it holds once plugins are sandboxed.
+  - **Invisible characters are stripped** from all plugin-added text
+    (`replace`, `insert` text and paragraphs, `create`): U+200B–200F,
+    U+202A–202E, U+2060–2064, U+2066–2069 and U+FEFF, with
+    `formatting` offsets remapped. A replacement left empty is
+    `bad-request`.
 - **`doc.delete`** → `api.doc.remove({ docUid?, targets })`.
   - Uses a new `critical` sensitivity, which gets a red "Critical"
     badge and starts unticked in the install and update dialogs.
@@ -66,6 +97,12 @@ beta 1's changed.
   (`plugin-doc-relay.ts`). A successful jump raises the owning window.
   Relayed results are validated before the plugin sees them. `read`,
   `selection`, `replace` and `remove` stay this-window only.
+- **Fix: plugin `insert` no longer overwrites the selection.** With
+  `at: 'cursor'` it reused the paste primitive, whose inline mode
+  (`tr.insertText`) replaces a non-empty selection, so `doc.edit` alone
+  could delete or rewrite selected text (card evidence included),
+  getting past `doc.delete` and the evidence rule. The target now
+  collapses to the selection's end first.
 - **Folders plugins can't open** (Settings → Plugins). `files.open`
   with a `path` now reads through `host:plugin-read-file-at-path`,
   which refuses anything inside a listed folder before the usual

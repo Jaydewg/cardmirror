@@ -8,6 +8,10 @@
  *   read mode → `read-only`, spectator seat → `spectator`, a target
  *   inside a live view / linked copy → `mirrored`, an AI-locked region →
  *   `locked`, an unknown heading → `not-found`.
+ *
+ * Text landing in an existing card's body (evidence) is bracketed by
+ * the host (`bracketForEvidence`), and refused as `body-text` when it
+ * brings its own brackets. `insert` never overwrites the selection.
  */
 import { closeHistory } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
@@ -20,6 +24,7 @@ import { collectHeadings, computeHeadingRange } from '../headings.js';
 import { insertAtCursorPos } from '../insert-position.js';
 import { newHeadingId } from '../../schema/ids.js';
 import type { PluginTextSpan } from './doc-read.js';
+import { bracketForEvidence, stripInvisible } from './evidence.js';
 import { cleanSpans, spansToText } from './text-spans.js';
 import { inMirroredContent } from '../plugin-source-range.js';
 import { REPEAT_IGNORE_META } from '../repeat-last-action.js';
@@ -87,6 +92,10 @@ export type PluginEditError =
   | 'not-found'
   | 'mirrored'
   | 'locked'
+  /** Text that would land in a card's evidence carries its own square
+   *  brackets (or lookalikes). Words added to evidence are bracketed by
+   *  CardMirror, so they can't contain brackets themselves. */
+  | 'body-text'
   | 'bad-request';
 
 export type PluginEditResult =
@@ -127,7 +136,9 @@ function cleanParagraphs(
     if (chars > limits.chars) return null;
     const spans = cleanSpans(formatting, text.length, ignored);
     if (!spans) return null;
-    out.push({ role: role as PluginParagraphRole, text, spans });
+    // Invisible characters never enter a document from a plugin.
+    const clean = stripInvisible(text, spans);
+    out.push({ role: role as PluginParagraphRole, text: clean.text, spans: clean.spans });
   }
   return out;
 }
@@ -285,7 +296,11 @@ export function buildPluginInsert(
 
   let target: Selection;
   if (at === 'cursor') {
-    target = state.selection;
+    // `insert` only ever ADDS: a selection collapses to its end instead
+    // of being overwritten. (The shared paste primitive replaces it,
+    // which would be a delete/rewrite with only `doc.edit`, getting past
+    // `doc.delete` and the evidence rule.)
+    target = state.selection.empty ? state.selection : Selection.near(state.selection.$to, 1);
   } else if (at === 'end') {
     target = Selection.atEnd(state.doc);
   } else if (at && typeof at === 'object' && typeof at.after === 'string') {
@@ -305,10 +320,36 @@ export function buildPluginInsert(
   // the live state (a selection change doesn't alter the doc, so the
   // builder's steps apply unchanged).
   const base = target.eq(state.selection) ? state : state.apply(state.tr.setSelection(target));
+
+  // Words added to an existing card's evidence go in brackets: inline
+  // text when its paragraph is a card body; new body paragraphs (text
+  // mode, or `paragraphs` before the first heading) anywhere in a card.
+  const $t = base.selection.$from;
+  let inCard = false;
+  for (let d = $t.depth; d > 0; d--) if ($t.node(d).type.name === 'card') inCard = true;
+  const inBody = $t.parent.type.name === 'card_body' && $t.depth >= 2 && $t.node($t.depth - 1).type.name === 'card';
+  let text = paras ? '' : stripInvisible(req.text as string).text;
+  if (paras) {
+    if (inCard) {
+      const firstHeading = paras.findIndex((p) => HEADING_ROLES.has(p.role));
+      for (let i = 0; i < (firstHeading < 0 ? paras.length : firstHeading); i++) {
+        const p = paras[i]!;
+        if (p.role !== 'body' || !p.text.trim()) continue;
+        const wrapped = bracketForEvidence(p.text);
+        if (wrapped === null) return { error: 'body-text' };
+        paras[i] = { ...p, text: wrapped, spans: p.spans.map((s) => ({ ...s, from: s.from + 1, to: s.to + 1 })) };
+      }
+    }
+  } else if (!HEADING_ROLES.has(role) && (req.newParagraph === false ? inBody : inCard)) {
+    const wrapped = bracketForEvidence(text);
+    if (wrapped === null) return { error: 'body-text' };
+    text = wrapped;
+  }
+
   const built = paras
     ? buildParagraphsTransaction(base, paras)
     : (buildExternalInsertTransaction(base, {
-        text: req.text as string,
+        text,
         role,
         newParagraph: req.newParagraph !== false,
       })?.tr ?? null);

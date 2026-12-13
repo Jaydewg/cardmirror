@@ -20,8 +20,13 @@ see `DETAILED_CHANGELOG.md`.
     plugin;
   - reading what you have selected.
 
-  A plugin without the delete permission can't cut a passage down to
-  almost nothing. A plugin that tries to change a lot at once in the
+  A plugin can never change the words or numbers of a card's
+  evidence, only how they look, and can only remove a card whole, so
+  no plugin can quietly alter a quote, even in shrunk text you don't
+  read aloud. Words a plugin adds to a card's evidence always appear
+  in square brackets. Plugins also can't add invisible characters. A plugin
+  without the delete permission can't cut a passage down to almost
+  nothing. A plugin that tries to change a lot at once in the
   background has to wait until you next use it. Each change is one
   Undo step. After a large change, a status-bar notice says what
   happened and has an **Undo** button.
@@ -46,6 +51,10 @@ see `DETAILED_CHANGELOG.md`.
     printing them. These pages can't reach the internet or your files.
 
   The file dialogs only open right after you use the plugin.
+- **Fix: a plugin adding content no longer replaces selected text.**
+  Since plugins could first add content (1.18.30), adding text at the
+  cursor while you had text selected replaced the selection. It now
+  goes right after it.
 - **Keep plugins out of folders.** In Settings → Plugins, **Folders
   plugins can't open** lists folders no plugin may open documents
   from by name. Plugins see the files there as missing. You can still
