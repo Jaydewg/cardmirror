@@ -1125,7 +1125,9 @@ folder is missing on disk (a disconnected drive keeps its last listing).
 file search everywhere, after a confirmation — useful for templates,
 archives, or anything that keeps outranking what you actually want.
 Manage the list (folders too — an excluded folder hides its whole
-subtree) under **Settings → Files → File search: exclusions**. Excluding
+subtree) under **Settings → Files → File search: exclusions**. This
+only affects file search; to keep plugins out of a folder, use **Folders
+plugins can't open** in the Plugins tab. Excluding
 a pinned file keeps the pin dormant; remove the exclusion and the star
 comes back.
 
@@ -3830,6 +3832,19 @@ says what happened (for example, "*Plugin* changed text in 12
 places") with an **Undo** button. That button only works while
 nothing else has changed in the document; after that, use Undo
 (Ctrl+Z) to step back.
+
+**When a plugin opens files from your computer.** **Open files from
+your computer** sits in the **Change your documents** row. A plugin
+with it can open a document by name, without a file picker, right
+after you use the plugin. It only reaches documents CardReflex
+already knows you use (in your File search folders, or ones you've
+opened, picked or saved before). To keep plugins out of a folder,
+such as a private prep folder, add it under **Folders plugins can't
+open** in the Plugins tab; plugins then see its files as missing.
+(That list is separate from file search's exclusions.)
+This doesn't cover a file you pick for the plugin, or documents you
+open yourself: once a document is open, a plugin that can read your
+documents can read it.
 
 **When a plugin reads, saves or prints files.** These permissions
 share the **Work with files you choose** row. A plugin can read only

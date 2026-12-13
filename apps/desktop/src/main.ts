@@ -48,6 +48,7 @@ import {
 } from 'electron';
 import { decideNavigation, decideWindowOpen } from './navigation-guard.js';
 import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { autoUpdater } from 'electron-updater';
 import { bundlePathFromExe, launchSwapHelper, macBundleSelfUpdatable } from './mac-swap-update.js';
 import { registerVoiceIpc } from './voice/ipc';
@@ -107,6 +108,12 @@ import { pluginFetch } from './plugin-net.js';
 import { nodeFileDeps, pluginPickFile, pluginSaveFile } from './plugin-files.js';
 import { pluginPrint } from './plugin-print.js';
 import { PluginSecretStore } from './plugin-keychain.js';
+import {
+  addExcludedFolder,
+  isOpenExcluded,
+  listExcludedFolders,
+  removeExcludedFolder,
+} from './plugin-open-exclusions.js';
 import {
   grantReadPath,
   grantReadDir,
@@ -1190,8 +1197,9 @@ ipcMain.on('host:grant-dropped-path', (_event, p: unknown) => {
 ipcMain.handle('host:grant-legacy-recents', async (_event, paths: unknown) =>
   grantLegacyRecents(Array.isArray(paths) ? paths.map(String) : []),
 );
-ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
-  if (typeof filePath !== 'string' || !filePath) return null;
+/** `host:read-file-at-path`'s read: scoped (read-scope.ts), documents
+ *  only. Null (never throws) for anything it won't or can't serve. */
+async function readScopedDocument(filePath: string) {
   if (!(await isReadAllowed(filePath))) return null;
   try {
     const bytes = await readDocumentBytes(filePath);
@@ -1209,7 +1217,34 @@ ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
   } catch {
     return null;
   }
+}
+ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return readScopedDocument(filePath);
 });
+// Plugin `files.open({ path })`: the same scoped read, minus the folders
+// the user excluded in Settings → Plugins (plugin-open-exclusions.ts).
+// Excluded reads as missing, so the plugin sees `not-found`.
+ipcMain.handle('host:plugin-read-file-at-path', async (_event, filePath: unknown) => {
+  if (typeof filePath !== 'string' || !filePath || !path.isAbsolute(filePath)) return null;
+  if (await isOpenExcluded(filePath)) return null;
+  return readScopedDocument(filePath);
+});
+ipcMain.handle('host:plugin-open-exclusions', () => listExcludedFolders());
+// Folders are only added from a dialog main shows, never from a path the
+// renderer names.
+ipcMain.handle('host:plugin-open-exclusions-add', async (event) => {
+  const win = ownerWindow(event.sender);
+  const result = await dialog.showOpenDialog(win ?? new BrowserWindow({ show: false }), {
+    title: 'Choose a folder plugins can\u2019t open',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return listExcludedFolders();
+  return addExcludedFolder(result.filePaths[0]!);
+});
+ipcMain.handle('host:plugin-open-exclusions-remove', (_event, folder: unknown) =>
+  typeof folder === 'string' ? removeExcludedFolder(folder) : listExcludedFolders(),
+);
 
 // stat a file (mtime + size) for the recovery-save staleness check. Null
 // when the path is gone / unreadable.
@@ -2978,6 +3013,77 @@ ipcMain.handle('host:speech-set', async (event, uid: string | null) => {
 
 ipcMain.handle('host:speech-get', async () => {
   return speechRegistration ? { uid: speechRegistration.uid } : { uid: null };
+});
+
+// ─── Plugin api.doc across windows (doc.list, insert, jumpTo) ────────
+// The same registry as the speech doc: `docOwners` knows every doc in
+// every window. `host:plugin-list-docs` lists them for `api.doc.list()`;
+// `host:plugin-doc-op` runs an insert or a jump for a plugin in the
+// window that owns the doc, and answers with that window's result. The
+// owning window re-checks the plugin's permission before acting.
+const PLUGIN_DOC_OP_TIMEOUT_MS = 10_000;
+const pendingPluginDocOps = new Map<string, { resolve: (r: unknown) => void; timer: NodeJS.Timeout }>();
+
+ipcMain.handle('host:plugin-list-docs', async (event) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const out: { uid: string; title: string | null; here: boolean; speech: boolean }[] = [];
+  for (const [uid, windowId] of docOwners) {
+    const win = BrowserWindow.fromId(windowId);
+    if (!win || win.isDestroyed()) continue;
+    out.push({
+      uid,
+      title: docInfo.get(uid)?.filename ?? null,
+      here: !!sender && windowId === sender.id,
+      speech: speechRegistration?.uid === uid,
+    });
+  }
+  return out;
+});
+
+ipcMain.handle('host:plugin-doc-op', async (event, raw: unknown) => {
+  const req = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const { op, pluginId, uid, payload } = req;
+  if ((op !== 'insert' && op !== 'jumpTo') || typeof pluginId !== 'string' || typeof uid !== 'string') {
+    return { relayed: false, reason: 'bad-request' };
+  }
+  const ownerId = docOwners.get(uid);
+  const win = ownerId === undefined ? null : BrowserWindow.fromId(ownerId);
+  if (!win || win.isDestroyed()) return { relayed: false, reason: 'not-open' };
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (sender && sender.id === win.id) return { relayed: false, reason: 'same-window' };
+  const requestId = randomBytes(8).toString('hex');
+  const result = await new Promise<unknown>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }, PLUGIN_DOC_OP_TIMEOUT_MS);
+    pendingPluginDocOps.set(requestId, { resolve, timer });
+    try {
+      win.webContents.send('plugin:doc-op', { requestId, op, pluginId, uid, payload });
+    } catch {
+      clearTimeout(timer);
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }
+  });
+  if (result === null) return { relayed: false, reason: 'timeout' };
+  // A jump takes the user to the doc, like a /jump does.
+  if (op === 'jumpTo' && (result as { ok?: unknown }).ok === true && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  return { relayed: true, result };
+});
+
+ipcMain.on('plugin:doc-op-result', (_event, raw: unknown) => {
+  const msg = (raw && typeof raw === 'object' ? raw : {}) as { requestId?: unknown; result?: unknown };
+  if (typeof msg.requestId !== 'string') return;
+  const pending = pendingPluginDocOps.get(msg.requestId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingPluginDocOps.delete(msg.requestId);
+  pending.resolve(msg.result && typeof msg.result === 'object' ? msg.result : { ok: false, error: 'bad-request' });
 });
 
 /** Route a send-to-speech slice to whatever window owns the speech

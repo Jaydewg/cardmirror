@@ -52,6 +52,36 @@ beta 1's changed.
     back into `replace` or `annotate`.
   - `text` is capped at 10,000 characters, with `truncated` set when
     cut.
+- **`api.doc.list()`** (`doc.read`, async) returns `PluginOpenDoc[]`,
+  one `{ docUid, docId, title, focused, speech, here }` per doc open in
+  the app. This window's docs come from the doc registry
+  `events.onDocOpen` diffs (`localUids()`); the other windows' come
+  from main's `docOwners` / `docInfo` registry (`host:plugin-list-docs`),
+  with `docId` null.
+- **Cross-window `insert` and `jumpTo`.** A `docUid` open in another
+  window is relayed through main (`host:plugin-doc-op` →
+  `plugin:doc-op` → `plugin:doc-op-result`, 10 s timeout) to the
+  owning window, which re-checks the plugin's permission there and runs
+  the same `runPluginInsert` / `jumpToHeadingInView` path
+  (`plugin-doc-relay.ts`). A successful jump raises the owning window.
+  Relayed results are validated before the plugin sees them. `read`,
+  `selection`, `replace` and `remove` stay this-window only.
+- **Folders plugins can't open** (Settings → Plugins). `files.open`
+  with a `path` now reads through `host:plugin-read-file-at-path`,
+  which refuses anything inside a listed folder before the usual
+  read-scope check. Refused reads come back null, so the plugin gets
+  `not-found` and learns nothing about the file. The list lives in
+  main (`plugin-open-exclusions.ts`, `plugin-open-exclusions.json` in
+  userData), compares realpath-canonical paths (case-insensitive on
+  Windows/macOS, using read-scope's `fold`/`realOrRaw`/`within`), and
+  only gains folders through a main-side folder dialog. The picker
+  form is unaffected, and so are documents the user opens. `files.open`
+  stays in the "Change your documents" consent group; its description
+  now mentions the exclusions.
+- **`api.storage.delete(key)` / `keys()`** (core, no permission).
+  `keys()` is sorted and leaves out `__settings`; `delete('__settings')`
+  does nothing, so a plugin can't wipe the user's setting values. Both
+  are optional in the types, because older builds lack them.
 - **`files.open`** (high) → `api.files.open({ path? })`.
   - With no path it shows the system picker; with an absolute path
     (POSIX, drive letter or UNC) it opens that file directly.

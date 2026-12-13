@@ -14,7 +14,7 @@ import { getElectronHost } from './host/index.js';
 import { showToast } from './toast.js';
 import { extractSelection } from './plugin-extract.js';
 import { jumpToTokenInView } from './plugin-jump.js';
-import { getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
+import { PLUGIN_SETTINGS_BAG_KEY, getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
 import { buildSecretsApi, type PluginSecretsApi } from './plugin-keychain.js';
 import { parseSourceToken } from './plugin-source-token.js';
 import { permissionStatus, supportsId, type PermissionStatus } from './plugin-permissions.js';
@@ -84,6 +84,7 @@ export type {
   PluginRemoveRequest,
   PluginRemoveTarget,
   PluginReplaceRequest,
+  PluginOpenDoc,
   PluginSelection,
   PluginTextEdit,
   PluginTextPart,
@@ -189,6 +190,13 @@ export interface PluginStorage {
    *  modal). Writing it directly only corrupts your own settings; reads
    *  through `api.settings.get` fall back to declared defaults. */
   set(key: string, value: unknown): void;
+  /** Remove a key. `__settings` is ignored (the user's setting values
+   *  aren't the plugin's to wipe). Absent on builds before it existed:
+   *  check `typeof api.storage.delete === 'function'`. */
+  delete?(key: string): void;
+  /** Every key this plugin has stored, sorted, without `__settings`.
+   *  Absent on builds before it existed. */
+  keys?(): string[];
 }
 
 export interface PluginSettingsApi {
@@ -513,6 +521,23 @@ export function createPluginApi(
         } catch {
           /* quota — non-fatal */
         }
+      },
+      delete(key) {
+        const k = String(key);
+        if (k === PLUGIN_SETTINGS_BAG_KEY) return;
+        const bag = readBag();
+        if (!Object.prototype.hasOwnProperty.call(bag, k)) return;
+        delete bag[k];
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(bag));
+        } catch {
+          /* non-fatal */
+        }
+      },
+      keys() {
+        return Object.keys(readBag())
+          .filter((k) => k !== PLUGIN_SETTINGS_BAG_KEY)
+          .sort();
       },
     },
     settings: {

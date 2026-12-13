@@ -31,6 +31,24 @@ export interface PluginApiDeps {
   getFocusedDocUid?(): string | null;
   /** Live view of the doc with session uid `uid` (any pane), or null. */
   viewForUid?(uid: string): EditorView | null;
+  /** Session uids of every doc open in THIS window (the doc registry,
+   *  all panes and stacks). Absent (tests, legacy callers): only the
+   *  focused doc. */
+  openDocUids?(): string[];
+  /** Session uid of the doc marked as the speech doc, or null. It may be
+   *  open in another window. Absent: none. */
+  speechDocUid?(): string | null;
+  /** Every doc open in the APP (all windows), from main's registry;
+   *  null where there's no host to ask (tests, the web edition). */
+  listAllDocs?(): Promise<{ uid: string; title: string | null; here: boolean; speech: boolean }[] | null>;
+  /** Run a plugin's `insert` / `jumpTo` in the window that owns `uid`
+   *  (main relays it; that window re-checks the permission). */
+  relayDocOp?(
+    op: 'insert' | 'jumpTo',
+    pluginId: string,
+    uid: string,
+    payload: unknown,
+  ): Promise<{ relayed: true; result: unknown } | { relayed: false; reason: string }>;
   /** Identity of the doc with session uid `uid`, or null when not open. */
   docIdentityForUid?(uid: string): { docId: string | null; docTitle: string } | null;
   /** Bring the open doc `uid` to the front of its pane, so a jump into a

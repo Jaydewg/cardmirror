@@ -46,6 +46,10 @@ see `DETAILED_CHANGELOG.md`.
     printing them. These pages can't reach the internet or your files.
 
   The file dialogs only open right after you use the plugin.
+- **Keep plugins out of folders.** In Settings → Plugins, **Folders
+  plugins can't open** lists folders no plugin may open documents
+  from by name. Plugins see the files there as missing. You can still
+  pick those files for a plugin yourself.
 
 ## 1.18.30 — 2026-11-30
 

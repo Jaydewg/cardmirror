@@ -67,6 +67,7 @@ export const CALL_TIME_PERMISSIONS: {
     jumpTo: async('doc.read'),
     create: async('doc.create'),
     selection: sync('doc.read'),
+    list: async('doc.read'),
     replace: async('doc.modify'),
     remove: async('doc.delete'),
   },

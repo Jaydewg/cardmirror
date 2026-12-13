@@ -112,6 +112,9 @@ import {
   syncPluginOpenDocs,
 } from './plugin-caps/events.js';
 import { installPluginJumpHost } from './plugin-jump-host.js';
+import { installPluginDocRelay } from './plugin-doc-relay.js';
+import { runPluginInsert } from './plugin-caps/doc-edit.js';
+import { jumpToHeadingInView } from './plugin-jump.js';
 import { isPluginEnabled, reconcilePluginState } from './plugins-store.js';
 import { schedulePluginAutoUpdates } from './plugin-update.js';
 import { appVersion } from './install-info.js';
@@ -1096,9 +1099,19 @@ async function openPluginFile(
     if (!ext || !['cmir', 'cmir-journal', 'docx'].includes(ext)) return 'unsupported-format';
     const electron = getElectronHost();
     if (!electron) return 'unavailable';
+    // Never the plain read: this one also refuses the folders excluded
+    // in Settings → Plugins, which then read as missing (`not-found`).
+    if (!electron.pluginReadFileAtPath) return 'unavailable';
     let file: Awaited<ReturnType<typeof electron.readFileAtPath>>;
     try {
-      file = await electron.readFileAtPath(path);
+      const raw = await electron.pluginReadFileAtPath(path);
+      file = raw && {
+        name: raw.name,
+        bytes: raw.bytes instanceof Uint8Array ? raw.bytes : new Uint8Array(raw.bytes),
+        handle: raw.handle,
+        format: raw.format,
+        ...(raw.emptyOnDisk === true ? { emptyOnDisk: true } : {}),
+      };
     } catch {
       file = null;
     }
@@ -10892,6 +10905,29 @@ installPluginJumpHost({
   // hosts below keep their argument-dropping wrappers deliberately.
   findViewForDocId,
 });
+// A plugin's `api.doc.insert` / `jumpTo` aimed at a doc in THIS window
+// from another window's copy of the plugin (main relays it; see
+// plugin-doc-relay.ts). No-ops without the preload bridge.
+{
+  const host = getElectronHost();
+  if (host?.onPluginDocOpRequest && host.sendPluginDocOpResult) {
+    installPluginDocRelay(
+      {
+        onPluginDocOpRequest: (handler) => host.onPluginDocOpRequest!(handler),
+        sendPluginDocOpResult: (msg) => host.sendPluginDocOpResult!(msg),
+      },
+      {
+        hasPermission: pluginHasPermission,
+        viewForUid: (uid) => getSpeechDocResolver().viewForUid(uid),
+        insert: runPluginInsert,
+        jump: (view, uid, headingId, part) => {
+          multiDocRaiseDocByUid?.(uid);
+          return jumpToHeadingInView(view, headingId, part);
+        },
+      },
+    );
+  }
+}
 // Inbound /replace handler - the same per-window token resolution the
 // jump host does, but silent: it mutates the addressed range and never
 // focuses, raises or scrolls anything (a flowing app calls it on every
@@ -10963,6 +10999,24 @@ async function initPlugins(): Promise<void> {
       },
       getFocusedDocUid: () => activeDocIdentity().sessionUid,
       viewForUid: (uid) => getSpeechDocResolver().viewForUid(uid),
+      // `doc.list`: the same registry `events.onDocOpen` diffs, plus
+      // main's app-wide one for the other windows' docs.
+      openDocUids: () => getSpeechDocResolver().localUids(),
+      speechDocUid: () => getSpeechDocResolver().getSpeechUid(),
+      listAllDocs: async () => {
+        const host = getElectronHost();
+        if (!host?.pluginListDocs) return null;
+        try {
+          return await host.pluginListDocs();
+        } catch {
+          return null;
+        }
+      },
+      relayDocOp: async (op, pluginId, uid, payload) => {
+        const host = getElectronHost();
+        if (!host?.pluginDocOp) return { relayed: false, reason: 'unavailable' };
+        return host.pluginDocOp({ op, pluginId, uid, payload });
+      },
       docIdentityForUid: (uid) => {
         if (!getSpeechDocResolver().viewForUid(uid)) return null;
         return { docId: resolveDocPersistentId(uid), docTitle: resolveDocFilename(uid) || 'Untitled' };

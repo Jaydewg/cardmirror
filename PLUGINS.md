@@ -508,6 +508,13 @@ export interface PluginStorage {
    *  modal). Writing it directly only corrupts your own settings; reads
    *  through `api.settings.get` fall back to declared defaults. */
   set(key: string, value: unknown): void;
+  /** Remove a key. `__settings` is ignored (the user's setting values
+   *  aren't the plugin's to wipe). Absent on builds before it existed:
+   *  check `typeof api.storage.delete === 'function'`. */
+  delete?(key: string): void;
+  /** Every key this plugin has stored, sorted, without `__settings`.
+   *  Absent on builds before it existed. */
+  keys?(): string[];
 }
 
 export interface PluginSettingsApi {
@@ -661,6 +668,10 @@ export interface CardMirrorPluginApi {
 - `showToast(message)` - a transient notification in the app.
 - `storage` - per-plugin persistent key-value storage. Values must be
   JSON-serializable. The `__settings` key is reserved (section 2).
+  `storage.keys()` lists your keys (sorted, without `__settings`), and
+  `storage.delete(key)` removes one (`__settings` can't be deleted).
+  Older builds lack both, so check
+  `typeof api.storage.delete === 'function'`.
 - `secrets` - values of the secrets declared in the definition's
   `secrets` list, read with `await api.secrets.get(key)` (section 2,
   "Secrets"). Builds before it lack it: `api.secrets?.get(key)`.
@@ -689,7 +700,8 @@ checkbox. The user can untick any of them before the plugin first runs.
 Related permissions share one row (for example "Use your co-editing
 sessions"), with a box for all of them and a Details dropdown for each;
 the row's name fits what you asked for ("Create and open documents" for
-`doc.create` + `files.open`). **Critical** permissions (`doc.delete`)
+`doc.create` + `files.open`, whose Details note says the user can
+exclude folders from it). **Critical** permissions (`doc.delete`)
 always get their own row with a red Critical badge, and start
 **unticked**: the user opts in on purpose, so expect to ask for them
 with `api.permissions.request` when the feature is used.
@@ -874,6 +886,24 @@ snap?.cards;     // [{ headingId, kind: 'card'|'analytic', heading, cite, citePa
 snap?.stats;     // word counts, incl. readAloudWords { body, other }
 ```
 
+To find a document other than the focused one, list them:
+
+```ts
+const docs = (await api.doc?.list?.()) ?? [];
+// [{ docUid, docId, title, focused, speech, here }]
+const speech = docs.find((d) => d.speech);
+if (speech) await api.doc?.insert?.({ text: tag, role: 'tag', at: 'end', docUid: speech.docUid });
+```
+
+`list` covers every document open in CardMirror, in every window: this window's documents first (`here: true`), then the others. `speech` marks the one the user designated as the speech document, where "Send to speech" lands. `focused` is only ever true for a document in this window.
+
+Which methods reach which documents:
+
+- `insert` and `jumpTo` work on any listed document. For one in another window, that window does the work (and re-checks your permission), and `jumpTo` brings that window to the front. This is how a "Send to speech" plugin works in the classic layout, where every document has its own window.
+- `read`, `selection`, `replace` and `remove` only work on documents `here`. For the others, `read` and `selection` answer `null`, and `replace` and `remove` answer `no-doc`.
+- `docId` is `null` for documents in other windows.
+- Something that can't be copied between windows (a function in the request, say) makes a cross-window `insert` answer `bad-request`.
+
 All text is plain. `cite` is the short cite (cite-formatted text), and `citeParagraphs` are the full cite paragraphs. Live views and linked copies are skipped, because their content lives elsewhere. The call is cheap enough to make on every `events.onDocChange`. Heading ids are what `doc.insert({ at: { after } })`, `doc.jumpTo` and `annotations.set` take. An id is `null` on a heading that doesn't have one yet.
 
 #### Adding content (`doc.edit` → `api.doc.insert`)
@@ -1021,10 +1051,22 @@ const r2 = await api.files?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); //
   a file already open in another window isn't opened twice. `docUid`
   is set when it opened in **this** window (so `api.doc` can reach it),
   and `null` otherwise.
-- `path` must be absolute and end in `.cmir`, `.cmir-journal` or
-  `.docx`. The web version has no paths (`unavailable`).
+- `path` must be absolute and end in `.cmir` or `.docx`. Specifying a `.cmir-journal`
+  file will not work. The web version has no paths (`unavailable`).
 - Like `doc.create`, only within 10 seconds of a trigger for your
   plugin; otherwise `needs-user-action`.
+- Pass a `path` only right after the user acts on your plugin (a
+  command, a menu item, a panel click), never from an event handler.
+  The 10-second window is the only part of that CardMirror enforces.
+- Only files CardMirror already knows the user put in play open by
+  path: ones under a File search folder, or opened, picked or saved
+  before. Anything else, and anything in a folder the user excluded
+  under **Settings → Plugins → Folders plugins can't open**, answers
+  `not-found`, as if the file didn't exist. The picker form isn't
+  affected by the exclusions.
+- `files.open` sits in the consent dialog's "Change your documents"
+  row, though it changes nothing by itself: what it opens, your other
+  permissions then reach.
 - `files.open`, `files.pick`, `files.save` and `files.data` share
   `api.files`. Without `files.data`, its methods are still there but
   throw a `PluginPermissionError`: check
@@ -1213,7 +1255,7 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 | `doc.edit` | high | Add content to your documents | `doc.insert` |
 | `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange`, `events.onDocOpen`, `events.onDocClose` |
 | `doc.modify` | high | Change text in your documents | `doc.replace` |
-| `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo`, `doc.selection` |
+| `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo`, `doc.selection`, `doc.list` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
 | `files.open` | high | Open files from your computer | `files.open` |
 | `files.pick` | medium | Read files you pick | `files.pick` |

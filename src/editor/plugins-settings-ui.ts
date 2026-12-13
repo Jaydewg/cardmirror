@@ -84,6 +84,60 @@ function sectionTitle(text: string): HTMLElement {
   return h;
 }
 
+/** "Folders plugins can't open": the user's exclusion list for plugin
+ *  `files.open({ path })`, kept and enforced in main
+ *  (plugin-open-exclusions.ts). Folders are added through main's folder
+ *  dialog. Nothing rendered on a build without the IPC. */
+function openExclusionsSection(host: NonNullable<ReturnType<typeof getElectronHost>>): HTMLElement[] {
+  if (!host.pluginOpenExclusions || !host.pluginOpenExclusionsAdd || !host.pluginOpenExclusionsRemove) return [];
+  const desc = document.createElement('p');
+  desc.className = 'pmd-settings-row-desc';
+  desc.textContent =
+    'Plugins that can open files from your computer can\u2019t open documents in these folders without you picking them. ' +
+    'This doesn\u2019t hide documents you open yourself: once they\u2019re open, plugins that can read your documents can read them. ' +
+    'This list is separate from file search\u2019s exclusions (Settings \u2192 Files).';
+  const rows = document.createElement('div');
+  rows.className = 'pmd-external-apps-editor';
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'pmd-install-info-btn';
+  add.textContent = 'Add folder\u2026';
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-plugins-dev pmd-plugins-exclusions';
+  wrap.append(desc, rows, add);
+
+  const render = (folders: string[]): void => {
+    rows.textContent = '';
+    if (folders.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'pmd-pairing-empty';
+      empty.textContent = 'No folders excluded.';
+      rows.append(empty);
+      return;
+    }
+    for (const folder of folders) {
+      const row = document.createElement('div');
+      row.className = 'pmd-external-apps-row';
+      const label = document.createElement('span');
+      label.className = 'pmd-external-apps-name';
+      label.textContent = folder;
+      label.title = folder;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'pmd-pairing-delete';
+      setIcon(remove, 'close');
+      remove.title = 'Remove this folder';
+      remove.setAttribute('aria-label', `Remove ${folder}`);
+      remove.addEventListener('click', () => guarded(async () => render(await host.pluginOpenExclusionsRemove!(folder))));
+      row.append(label, remove);
+      rows.append(row);
+    }
+  };
+  add.addEventListener('click', () => guarded(async () => render(await host.pluginOpenExclusionsAdd!())));
+  guarded(async () => render(await host.pluginOpenExclusions!()));
+  return [sectionTitle('Folders plugins can\u2019t open'), wrap];
+}
+
 export function renderPluginsPanel(container: HTMLElement): void {
   const host = getElectronHost();
   if (!host) {
@@ -161,6 +215,7 @@ export function renderPluginsPanel(container: HTMLElement): void {
     errorEl,
     sectionTitle('Installed plugins'),
     list,
+    ...openExclusionsSection(host),
     sectionTitle('Developer'),
     devRow,
   );

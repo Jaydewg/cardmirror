@@ -6871,6 +6871,19 @@ html.pmd-nav-flat .pmd-nav-type-analytic:hover .pmd-nav-label {
   margin: 0;
 }
 
+/* Folders plugins can't open: full-width rows; long paths truncate
+   (the full path is the row's tooltip). */
+.pmd-plugins-exclusions .pmd-external-apps-editor {
+  align-self: stretch;
+  margin: 0;
+}
+.pmd-plugins-exclusions .pmd-external-apps-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
 /* External-apps consent rows (Plugins tab, below the manager): app
    label, Allowed/Denied select, forget button. Same row rhythm as the
    plugin rows above. */

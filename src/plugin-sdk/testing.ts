@@ -193,6 +193,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       jumpTo: async () => ({ ok: false, error: 'doc-not-open' }),
       create: async () => ({ ok: false, error: 'unavailable' }),
       selection: () => null,
+      list: async () => [],
       replace: async () => ({ ok: false, error: 'no-doc' }),
       remove: async () => ({ ok: false, error: 'no-doc' }),
     },
@@ -283,6 +284,10 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
         set: (key: string, value: unknown) => {
           storage.set(key, value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
         },
+        delete: (key: string) => {
+          if (String(key) !== '__settings') storage.delete(String(key));
+        },
+        keys: () => [...storage.keys()].filter((k) => k !== '__settings').sort(),
       },
       // Absent when simulating a build without `plugin.secrets`.
       secrets: unsupported.has('plugin.secrets')

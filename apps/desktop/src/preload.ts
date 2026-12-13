@@ -1044,6 +1044,51 @@ contextBridge.exposeInMainWorld('electronAPI', {
     value: string,
   ): Promise<{ ok: true } | { ok: false; error: 'unavailable' | 'bad-request' }> =>
     ipcRenderer.invoke('host:plugin-keychain-set', id, key, value),
+  /** Plugin `files.open({ path })`: `readFileAtPath`, minus the folders
+   *  excluded in Settings → Plugins (null when excluded). */
+  pluginReadFileAtPath: (filePath: string) =>
+    ipcRenderer.invoke('host:plugin-read-file-at-path', filePath) as Promise<{
+      name: string;
+      bytes: Uint8Array;
+      handle: string;
+      format: 'cmir' | 'docx';
+      emptyOnDisk?: boolean;
+    } | null>,
+  /** Settings → Plugins: folders plugins can't open by path. `add` shows
+   *  a folder dialog; each call resolves the updated list. */
+  pluginOpenExclusions: (): Promise<string[]> => ipcRenderer.invoke('host:plugin-open-exclusions'),
+  pluginOpenExclusionsAdd: (): Promise<string[]> => ipcRenderer.invoke('host:plugin-open-exclusions-add'),
+  pluginOpenExclusionsRemove: (folder: string): Promise<string[]> =>
+    ipcRenderer.invoke('host:plugin-open-exclusions-remove', folder),
+  /** `api.doc.list()` across windows: every doc main knows of. */
+  pluginListDocs: (): Promise<{ uid: string; title: string | null; here: boolean; speech: boolean }[]> =>
+    ipcRenderer.invoke('host:plugin-list-docs'),
+  /** Run a plugin's `insert` / `jumpTo` in the window that owns `uid`. */
+  pluginDocOp: (req: {
+    op: 'insert' | 'jumpTo';
+    pluginId: string;
+    uid: string;
+    payload: unknown;
+  }): Promise<{ relayed: true; result: unknown } | { relayed: false; reason: string }> =>
+    ipcRenderer.invoke('host:plugin-doc-op', req),
+  /** The owning side of `pluginDocOp`: run it here, answer with the result. */
+  onPluginDocOpRequest(handler: (req: {
+    requestId: string;
+    op: string;
+    pluginId: string;
+    uid: string;
+    payload: unknown;
+  }) => void): () => void {
+    const listener = (
+      _evt: unknown,
+      req: { requestId: string; op: string; pluginId: string; uid: string; payload: unknown },
+    ): void => handler(req);
+    ipcRenderer.on('plugin:doc-op', listener);
+    return () => ipcRenderer.removeListener('plugin:doc-op', listener);
+  },
+  sendPluginDocOpResult: (msg: { requestId: string; result: unknown }): void => {
+    ipcRenderer.send('plugin:doc-op-result', msg);
+  },
   onExternalJumpRequest(handler: (req: {
     requestId: string;
     source: string;

@@ -117,6 +117,7 @@ export type {
   PluginRemoveRequest,
   PluginRemoveTarget,
   PluginReplaceRequest,
+  PluginOpenDoc,
   PluginSelection,
   PluginTextEdit,
   PluginTextPart,

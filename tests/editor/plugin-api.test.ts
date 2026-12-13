@@ -84,6 +84,19 @@ describe('createPluginApi', () => {
     expect(b.storage.get('k')).toBeUndefined();
     expect(JSON.parse(localStorage.getItem('plugin:a')!)).toEqual({ k: { n: 1 } });
   });
+  it('storage.keys lists and storage.delete removes, never the settings bag', () => {
+    const api = createPluginApi('cleaner', deps);
+    api.storage.set('zeta', 1);
+    api.storage.set('alpha', 2);
+    api.storage.set('__settings', { kept: true });
+    expect(api.storage.keys!()).toEqual(['alpha', 'zeta']);
+    api.storage.delete!('zeta');
+    api.storage.delete!('missing');
+    api.storage.delete!('__settings');
+    expect(api.storage.keys!()).toEqual(['alpha']);
+    expect(api.storage.get('zeta')).toBeUndefined();
+    expect(api.storage.get('__settings')).toEqual({ kept: true });
+  });
 });
 
 describe('plugins-store', () => {

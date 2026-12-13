@@ -52,6 +52,45 @@ export type {
 } from './doc-change.js';
 export type { PluginTextPart, PluginTextPoint, PluginTextRange } from './text-range.js';
 
+/** One entry of `doc.list()`: a document open in CardMirror. */
+export interface PluginOpenDoc {
+  /** Session handle: pass it to `read`, `insert`, `jumpTo`, … */
+  docUid: string;
+  /** Persistent id, or null for a doc that has none yet. */
+  docId: string | null;
+  /** File name, or "Untitled". */
+  title: string;
+  /** The doc the user is working in (only ever a doc in this window). */
+  focused: boolean;
+  /** The doc marked as the speech doc ("Send to speech" lands here). */
+  speech: boolean;
+  /** Open in this window. `insert` and `jumpTo` reach every listed doc;
+   *  `read`, `selection`, `replace` and `remove` only docs `here`. */
+  here: boolean;
+}
+
+const EDIT_ERRORS = new Set(['no-doc', 'read-only', 'spectator', 'not-found', 'mirrored', 'locked', 'bad-request']);
+const JUMP_ERRORS = new Set(['doc-not-open', 'not-found', 'bad-request']);
+
+/** A result relayed from another window, checked before a plugin sees it. */
+function relayedEditResult(r: unknown): PluginEditResult {
+  const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+  if (o['ok'] === true) {
+    const ignored = o['ignoredStyles'];
+    return Array.isArray(ignored) && ignored.every((x) => typeof x === 'string')
+      ? { ok: true, ignoredStyles: ignored as string[] }
+      : { ok: true };
+  }
+  const error = typeof o['error'] === 'string' && EDIT_ERRORS.has(o['error']) ? o['error'] : 'no-doc';
+  return { ok: false, error: error as Exclude<PluginEditResult, { ok: true }>['error'] };
+}
+function relayedJumpResult(r: unknown): JumpResult {
+  const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+  if (o['ok'] === true) return { ok: true };
+  const error = typeof o['error'] === 'string' && JUMP_ERRORS.has(o['error']) ? o['error'] : 'doc-not-open';
+  return { ok: false, error: error as 'doc-not-open' | 'not-found' | 'bad-request' };
+}
+
 /** `doc.selection`: where the user's selection is, in text addresses. */
 export interface PluginSelection {
   docUid: string;
@@ -127,6 +166,10 @@ export interface PluginDocApi {
    *  trigger for this plugin; `unavailable` where this build can't open
    *  another document (the web version's single-document mode). */
   create?(req?: PluginCreateRequest): Promise<PluginCreateResult>;
+  /** Every document open in CardMirror, in every window: this window's
+   *  docs first, then the others. `here` says which are in this window.
+   *  `doc.read`. */
+  list?(): Promise<PluginOpenDoc[]>;
   /** The user's selection in a doc (focused unless `docUid` names another
    *  open one), or null when no such doc is open. `doc.read`. */
   selection?(docUid?: string): PluginSelection | null;
@@ -184,11 +227,59 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
       const part = t.part === 'cite' ? 'cite' : 'heading';
       const docUid = t.docUid != null ? String(t.docUid) : undefined;
       const hit = targetView(deps, docUid);
-      if (!hit) return { ok: false, error: 'doc-not-open' };
+      if (!hit) {
+        // Another window's doc: that window jumps, and main raises it.
+        if (docUid !== undefined && deps.relayDocOp) {
+          try {
+            const r = await deps.relayDocOp('jumpTo', pluginId, docUid, { headingId: t.headingId, part });
+            if (r.relayed) return relayedJumpResult(r.result);
+          } catch {
+            /* host gone: report it as not open */
+          }
+        }
+        return { ok: false, error: 'doc-not-open' };
+      }
       // A background tab's editor is detached: raise it first, or the
       // cursor moves somewhere the user can't see (same as a /jump).
       deps.raiseDoc?.(hit.uid);
       return jumpToHeadingInView(hit.view, t.headingId, part) ? { ok: true } : { ok: false, error: 'not-found' };
+    };
+    api.list = async () => {
+      const focused = deps.getFocusedDocUid?.() ?? null;
+      const uids = deps.openDocUids?.() ?? (focused ? [focused] : []);
+      const speech = deps.speechDocUid?.() ?? null;
+      const out: PluginOpenDoc[] = [];
+      for (const uid of new Set(uids)) {
+        const ident =
+          deps.docIdentityForUid?.(uid) ?? (uid === focused ? deps.getDocIdentity() : null);
+        if (!ident) continue;
+        out.push({
+          docUid: uid,
+          docId: ident.docId ?? null,
+          title: ident.docTitle || 'Untitled',
+          focused: uid === focused,
+          speech: uid === speech,
+          here: true,
+        });
+      }
+      // Then the other windows' docs, from main's registry.
+      const all = (await deps.listAllDocs?.()) ?? null;
+      if (all) {
+        const listed = new Set(out.map((d) => d.docUid));
+        for (const d of all) {
+          if (d.here || listed.has(d.uid)) continue;
+          listed.add(d.uid);
+          out.push({
+            docUid: d.uid,
+            docId: null,
+            title: d.title || 'Untitled',
+            focused: false,
+            speech: d.speech,
+            here: false,
+          });
+        }
+      }
+      return out;
     };
     api.selection = (docUid) => {
       const hit = targetView(deps, docUid);
@@ -236,7 +327,19 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
     api.insert = async (req) => {
       const docUid = req && req.docUid != null ? String(req.docUid) : undefined;
       const hit = targetView(deps, docUid);
-      if (!hit || !targetDocUid(deps, docUid)) return { ok: false, error: 'no-doc' };
+      if (!hit || !targetDocUid(deps, docUid)) {
+        // Another window's doc (the speech doc, say): that window inserts.
+        if (docUid !== undefined && deps.relayDocOp && req && typeof req === 'object') {
+          const { docUid: _target, ...payload } = req;
+          try {
+            const r = await deps.relayDocOp('insert', pluginId, docUid, payload);
+            if (r.relayed) return relayedEditResult(r.result);
+          } catch {
+            return { ok: false, error: 'bad-request' }; // e.g. a payload that can't cross windows
+          }
+        }
+        return { ok: false, error: 'no-doc' };
+      }
       return runPluginInsert(hit.view, hit.uid, req, pluginId);
     };
   }

@@ -618,6 +618,31 @@ interface ElectronAPI {
     key: string,
     value: string,
   ): Promise<{ ok: true } | { ok: false; error: 'unavailable' | 'bad-request' }>;
+  /** Plugin `files.open({ path })`: like `readFileAtPath`, but null for
+   *  a folder excluded in Settings → Plugins. */
+  pluginReadFileAtPath?(filePath: string): Promise<{
+    name: string;
+    bytes: Uint8Array;
+    handle: string;
+    format: 'cmir' | 'docx';
+    emptyOnDisk?: boolean;
+  } | null>;
+  /** Settings → Plugins exclusion list (`add` shows a folder dialog). */
+  pluginOpenExclusions?(): Promise<string[]>;
+  pluginOpenExclusionsAdd?(): Promise<string[]>;
+  pluginOpenExclusionsRemove?(folder: string): Promise<string[]>;
+  /** `api.doc.list()` / cross-window `insert` and `jumpTo` (main.ts). */
+  pluginListDocs?(): Promise<{ uid: string; title: string | null; here: boolean; speech: boolean }[]>;
+  pluginDocOp?(req: {
+    op: 'insert' | 'jumpTo';
+    pluginId: string;
+    uid: string;
+    payload: unknown;
+  }): Promise<{ relayed: true; result: unknown } | { relayed: false; reason: string }>;
+  onPluginDocOpRequest?(
+    handler: (req: { requestId: string; op: string; pluginId: string; uid: string; payload: unknown }) => void,
+  ): () => void;
+  sendPluginDocOpResult?(msg: { requestId: string; result: unknown }): void;
   onExternalJumpRequest?(
     handler: (req: { requestId: string; source: string }) => void,
   ): () => void;
@@ -798,6 +823,14 @@ export class ElectronHost implements Host {
   readonly pluginSecretStatus? = api().pluginSecretStatus?.bind(api());
   readonly pluginSecretGet? = api().pluginSecretGet?.bind(api());
   readonly pluginSecretSet? = api().pluginSecretSet?.bind(api());
+  readonly pluginReadFileAtPath? = api().pluginReadFileAtPath?.bind(api());
+  readonly pluginOpenExclusions? = api().pluginOpenExclusions?.bind(api());
+  readonly pluginOpenExclusionsAdd? = api().pluginOpenExclusionsAdd?.bind(api());
+  readonly pluginOpenExclusionsRemove? = api().pluginOpenExclusionsRemove?.bind(api());
+  readonly pluginListDocs? = api().pluginListDocs?.bind(api());
+  readonly pluginDocOp? = api().pluginDocOp?.bind(api());
+  readonly onPluginDocOpRequest? = api().onPluginDocOpRequest?.bind(api());
+  readonly sendPluginDocOpResult? = api().sendPluginDocOpResult?.bind(api());
 
   async openFile(opts: OpenFileOptions = {}): Promise<OpenedFile | null> {
     const result = await api().openFile({ filters: opts.filters ?? [] });

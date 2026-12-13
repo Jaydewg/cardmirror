@@ -138,7 +138,7 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   'files.open': {
     label: 'Open files from your computer',
     description:
-      'Open documents from your computer, from a file picker or a file it names, right after you use the plugin. It can then work with them like your other open documents.',
+      'Open documents from your computer, from a file picker or a file it names, right after you use the plugin. It can then work with them like your other open documents. It can\u2019t name files in folders you exclude in Settings \u2192 Plugins.',
     sensitivity: 'high',
   },
   'files.pick': {
