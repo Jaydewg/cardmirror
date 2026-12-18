@@ -247,6 +247,13 @@ export interface ChoicePromptOptions<T extends string> {
    *  the question itself. The default boxed style suits quoted content
    *  the choice is about (existing alt text), which can be long. */
   detailInline?: boolean;
+  /** Lay the buttons out from the left, wrapping, with the cancel
+   *  button after the choices — for a prompt with more choices than
+   *  fit a right-aligned row. */
+  buttonsFromLeft?: boolean;
+  /** A warning shown under the detail in the danger color — the one
+   *  consequence the reader must not miss (something will be deleted). */
+  emphasis?: string;
 }
 
 /** Modal that asks the user to pick one of N options. Returns the
@@ -279,6 +286,13 @@ export function promptForChoice<T extends string>(
       if (opts.detailInline) dialog.classList.add('pmd-choice-prompt-prose');
       dialog.appendChild(detail);
     }
+    if (opts.emphasis) {
+      const warn = document.createElement('div');
+      warn.className = 'pmd-choice-prompt-emphasis';
+      warn.textContent = opts.emphasis;
+      dialog.classList.add('pmd-choice-prompt-prose');
+      dialog.appendChild(warn);
+    }
 
     const buttons = document.createElement('div');
     buttons.className = 'pmd-text-prompt-buttons';
@@ -302,7 +316,8 @@ export function promptForChoice<T extends string>(
       cleanup();
       resolve(null);
     });
-    buttons.appendChild(cancelBtn);
+    if (opts.buttonsFromLeft) buttons.classList.add('pmd-text-prompt-buttons-from-left');
+    else buttons.appendChild(cancelBtn);
 
     const primary = opts.choices.find((c) => c.primary) ?? opts.choices[0]!;
     for (const choice of opts.choices) {
@@ -316,6 +331,7 @@ export function promptForChoice<T extends string>(
       });
       buttons.appendChild(btn);
     }
+    if (opts.buttonsFromLeft) buttons.appendChild(cancelBtn);
 
     dialog.appendChild(buttons);
 

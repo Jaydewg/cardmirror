@@ -5,6 +5,311 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
+## 1.21.1 — 2026-12-16
+
+### Fixed
+
+- **Pop-up messages no longer hide behind the title bar.** The small
+  messages that appear by the pointer ("Copied", "Saved" and the like)
+  could appear underneath the new title bar when the pointer was on it
+  or near the top of the window. They now always appear below it.
+- **The Inbox and Quick Cards windows fit under the title bar.** With
+  the new title bar, these nearly full-window dialogs were a little
+  taller than the space they had, so their top and bottom edges were
+  cut off. They now leave room for it.
+
+## 1.21.0 — 2026-12-15
+
+### Added
+
+- **Theme colors.** Settings → Appearance has a new Theme colors
+  picker that tints the app with up to three colors of your own, in
+  light or dark mode. Drag a color on the field or pick a preset
+  (singles, pairs and trios). The first color tints the toolbars and
+  panels, a second becomes the accent for buttons and focus rings, and
+  with two or three the ribbon and status bar fade between them. Three
+  sliders adjust the result: Depth makes the selected color deeper or
+  paler, Intensity sets how strong the tint is, and Grain adds a
+  film-grain texture to bare background (never behind text or icons).
+  Interface text stays readable whatever you pick, the document stays
+  paper-white unless "Apply theme to the document area" is on, and
+  colors that carry meaning (highlights, status, aff/neg) don't change.
+- **A title bar in your theme colors.** On macOS and Windows, the
+  desktop app now draws its own title bar in place of the system one,
+  so it takes your theme colors along with the ribbon. It is the same
+  height as the system title bar, shows the same title, and keeps the
+  system's window buttons where they were; drag it to move the window.
+  "Use the system title bar" under Settings → Appearance brings the
+  plain one back after a restart. Linux keeps the system title bar.
+
+### Changed
+
+- **Resetting a color override returns to your theme colors.** In
+  Settings → Accessibility → Color overrides, an override still wins
+  over everything, and resetting a row now falls back to what your
+  theme colors give it. "Default colors" under Theme colors returns to
+  the built-in look.
+
+### Fixed
+
+- **Companion apps no longer lose CardMirror when a second copy
+  starts.** Starting CardMirror while it was already running (for
+  example by double-clicking a file on Windows) could leave Fast Debate
+  Paste, Ebb and other companion apps reporting that CardMirror wasn't
+  running, until you restarted it.
+
+## 1.20.2 — 2026-12-13
+
+### Changed
+
+- **The local cite model is more accurate.** A retrained model handles
+  two authors, "et al." for three or more, organization authors,
+  undated cites, all-caps titles and titles in other languages much
+  better, and keeps access dates and page numbers. It is a 38 MB
+  download and takes about a third of a second longer per cite. If you
+  already use the local cite model, the status bar will offer the
+  update. Thanks to Tyler Vergho (@tvergho) for training it.
+- **Updates to the local cite model no longer interrupt it.** When a
+  new version of CardMirror comes with a newer cite model, the one you
+  already downloaded keeps working. A "Cite model update available"
+  button appears next to the app-update button in the status bar and on
+  the home screen; click it to download the update in the background.
+  Settings shows the same update. Before, the cite tools would have
+  stopped until you downloaded the new model from Settings.
+
+## 1.20.1 — 2026-12-13
+
+Thanks to Ethan Wu (@EthanWu1) for the search, outline, co-editing,
+Reading view and tag fixes in this release.
+
+### Changed
+
+- **Search ranks an exact phrase first.** Searching for "nuclear war"
+  now puts "Escalation to nuclear war" above "War with Russia goes
+  nuclear", which only has both words somewhere. One-word searches rank
+  as before.
+
+### Fixed
+
+- **Deleting from the outline could remove the wrong section while
+  co-editing.** If a partner deleted or moved a heading and you used its
+  old row in the outline before the outline refreshed (Delete, Cut, Copy,
+  a drag), the action landed on the section that had taken its place.
+  The row now finds its own heading, and does nothing if it is gone.
+- **Typing lagged while a co-editing partner typed** in a large shared
+  document. Each batch of the partner's edits rebuilt the whole outline.
+- **The outline, word count and comments stayed stale for as long as a
+  partner kept typing.** They now catch up about once a second during a
+  partner's edits. Your own typing still waits for a pause, as before.
+- **Showing or hiding any menu or panel was slow with a large document
+  open.** The browser was restyling the whole document each time.
+- **Tags and headings pasted or imported from Word could look like
+  cites or emphasis.** Some Word files put Cite or Emphasis styling on a
+  whole tag; that styling no longer comes along.
+- **The search bar could hang off the edge of the window** when opened
+  from a narrow pane, such as the right pane in three-pane.
+- **Reading view left its page arrows, margins and page counter
+  behind** when you closed the document, opened another file over it, or
+  moved it to another pane. The Reading view button also stayed lit over
+  a document that was not in Reading view.
+- **Self-hosted relay: a full co-editing session could turn its own
+  people away.** If someone's connection dropped without the server
+  noticing, their old place stayed taken and their reconnect was refused
+  as "room is full". A reconnect now takes back its own place. The
+  self-hosted relay also closes any one session stream after 30 minutes
+  (the app reconnects by itself); set `MAX_STREAM_LIFETIME_SECONDS=0` to
+  turn that off. The official relay already handled reconnects this way.
+- **Double-clicking a file did nothing when a different edition of
+  CardMirror was already open** (desktop). Two editions installed on one
+  computer, such as CardMirror and CardMirror Lite, share their settings
+  and only one can be open at a time. If the file was set to open with
+  the one that wasn't running, nothing happened. Now the file opens in
+  the one that is running, and starting the second edition by itself
+  brings the running one to the front.
+
+## 1.20.0 — 2026-12-13
+
+### Added
+
+- **Downfile (desktop, experimental).** Keep your own copy of a canon file up to date
+  without losing your work in it. Run **Downfile…**, pick the canon and
+  your copy, and they open side by side in a window of their own: new
+  cards, changed cards, moved sections and things only you have are each
+  marked, with buttons to add, replace, keep both, move or remove them
+  one at a time, or accept many at once. Your copy stays a full editor
+  while you do it. Works with `.cmir` and `.docx` files.
+
+  Two things to know. This is **experimental**: check the result before
+  you rely on it, and keep a backup of your copy. And it works best when
+  your copy still has **mostly the same structure as the canon**. If you
+  have renamed a lot of headings or reorganized the file heavily, Downfile
+  will have trouble lining the two up, and much of the file will show as
+  new on one side and yours-only on the other.
+- **Check for CardMirror Updates command (desktop).** Does what the
+  Check for updates button in Settings → General does, from the command
+  bar or any key you give it.
+- **Round Mode.** For debates where outside help is not allowed. Turn it
+  on from the new shield button in the ribbon (or Settings → General,
+  or the Toggle Round Mode command) and, until you turn it off:
+  - these AI features are blocked: Ask AI, Repair Text, AI translation,
+    generating alt text or a table from an image, and drafting flashcards;
+  - CardMirror keeps a log on your device of edits other people make in
+    the co-editing sessions you have open (who, what, and in which file),
+    and of cards you send and receive.
+
+  The button turns red while a round is on, and hovering it shows when it
+  started. The start time survives restarts and crashes. The log is never
+  sent anywhere: **Export Round Mode Log** saves a readable report
+  wherever you choose. Turning Round Mode off deletes that round's log and
+  keeps only its start and end times. Available on desktop and web; not
+  in Lite. See the manual for what the log can and cannot show.
+- **Co-editing sessions now say which machine each participant is on.**
+  When you join a session, CardMirror shares a machine id (a one-way hash
+  of your personal code, not the code itself) with the other participants,
+  inside the session's encryption. This is what lets a Round Mode report
+  attribute edits. The privacy policy is updated to match.
+- **Remove one file from Recent or Recent exports.** Each row on the
+  home screen now has an ✕ that takes just that file off the list. The
+  file itself is not touched.
+- **Tips on the home screen.** One tip at a time appears under the New
+  and Open buttons, with arrows to step through them (the left and right arrow keys work
+  too) and a check button
+  for "I know this one", which retires that tip for good. CardMirror asks
+  once who the tips are for: new to text editors, new to debate text
+  editors, new to CardMirror, or no tips. Change it any time in
+  Settings → General → Tips on the home screen.
+- **Choose the keys held to drag from the page.** Settings → Keyboard
+  shortcuts now has "Keys held to drag from the page", between the
+  shortcut list and the macros: keep
+  Mod-Shift-Alt, switch to Mod-Alt or Mod-Shift, or pick Custom and tick
+  any combination of modifier keys, optionally with one more key such as
+  a letter.
+
+### Changed
+
+- **The home screen says hello.** The line under the app's name is now
+  one of a handful of short greetings, a different one each time the
+  home screen appears.
+
+### Fixed
+
+- **"Highlight underlined text only" left punctuation out.** With the
+  setting on, quotation marks, percent signs, single ticks, dashes and
+  commas are highlighted whenever they are underlined themselves, both
+  when you sweep across them and when you select just the mark. Before,
+  most of them could not be highlighted at all without turning the
+  setting off.
+- **Select Speech Document could get stuck open.** Asking for it twice in
+  quick succession left a second copy on screen that the close button,
+  Escape and picking a document all ignored. It now opens once.
+
+## 1.19.0 — 2026-12-12
+
+### Added
+
+- **A local model for the cite tools (desktop).** Settings → Comments &
+  AI has a new **Use a local model for cites** switch. With it on,
+  Format Cite and Reformat Every Cite run on a small model on your own
+  computer: no API key, and the cite text never leaves your machine.
+  Every other AI feature keeps using the provider you picked. The model
+  is a one-time download of about 2.1 GB from the **Local cite model**
+  row just below the switch; CardMirror starts it when a cite tool
+  needs it and shuts it down again after ten idle minutes; the
+  **Unload Local Cite Model** command frees its memory right away. It is less
+  accurate than a cloud model, so check its cites; when it can't
+  produce a cite it trusts, it leaves yours unchanged and says so. It
+  was trained on the built-in cite style only: a custom cite prompt
+  does not apply while the switch is on, and other cite styles are
+  unlikely to come out well. Not in the web app or CardMirror Lite.
+- **Long headings in the nav pane.** Settings → Appearance → Nav pane &
+  indicators has a new **Long headings in the nav pane** choice for
+  pocket, hat and block entries. A heading too long for the pane can
+  now be cut off in the middle, which keeps its last seven non-blank
+  characters visible so headings that differ only at the end can be
+  told apart, or wrapped onto as many lines as it needs. Cutting off
+  the end stays the default, and tags and analytics always cut off at
+  the end.
+- **One inbox across your two computers (desktop).** Settings →
+  Collaboration has a new **Mirror your inbox on your other machine**
+  row. Paste your other computer's pairing code into it and the two
+  keep the same inbox from then on: whatever either one receives shows
+  up on both, still marked with who sent it, and so do your tags, notes,
+  renamed subjects, read marks, archiving and deletions. It works only
+  between two machines linked to the same Debate Decoded account, one
+  mirror per machine, and both need a CardMirror version that has the
+  setting. Things done while one computer was off catch up when it
+  comes back. If the two disagree: a delete always wins, archiving
+  wins over un-archiving, two different notes are both kept, tag lists
+  are combined, and the later subject wins. A session invite you join
+  on one computer stays in the other's inbox. Unlinking either machine
+  from the account ends the mirror. Not available on a self-hosted
+  relay or in the web app.
+
+- **Leave and End buttons for a co-editing session.** While a session is
+  live, the Send pill has two small buttons beside its copy buttons, so
+  you no longer need the command palette to get out: **Leave**, and for
+  the host, **End** for everyone. A host can now also leave without
+  ending: the session keeps running for the others, and you rejoin from
+  the Sessions list. Guests and spectators see only Leave.
+
+### Changed
+
+- **Recent files follow what you save, not only what you open.** Saving
+  a file now moves it to the top of the Recent list on the home screen
+  (and File → Open Recent on a Mac). Autosave does the same, at most
+  once every five minutes per file. Before, only opening a file or using
+  Save As moved it, so a file you had been editing all day could slide
+  down or off the list.
+- **Exports get their own list.** Send, read, marked and custom copies
+  used to be added to Recent, where each one pushed a working file off
+  the list. They now appear under **Recent exports** on the home screen,
+  below Sessions, showing the five newest. Opening one from there works
+  as before.
+- **Co-editing: a very large reorder asks first.** In a session, a
+  reorder that moves more than 300 items at once (alphabetizing or
+  dragging several hundred headings) can't be undone, so CardMirror now
+  says so and asks before doing it. Smaller reorders are unaffected.
+  Undoing a reorder of a few hundred items takes several seconds.
+- **Co-editing: undo goes back further.** A session now keeps 400 undo
+  steps, up from 100.
+- **Windows on ARM runs CardMirror natively.** The Windows installer
+  now carries a build for ARM computers (Snapdragon laptops and the
+  like) alongside the Intel/AMD one and installs whichever matches
+  your machine. If you already have CardMirror on an ARM computer, the
+  next update switches you over. Voice control asks to download its
+  speech engine again after the switch. The installer is about twice
+  the size it was.
+
+### Fixed
+
+- **Co-editing: undoing Alphabetize or a section drag could lose cards
+  or end the session.** In a session, undoing a reorder that moved two
+  or more items could drop cards from the document or make every later
+  edit fail. One undo now restores the previous order exactly, and one
+  redo re-applies it. It also no longer freezes when a partner has
+  deleted one of the moved cards in the meantime. Thanks to @Jaydewg!
+- **Co-editing: undoing a drag could leave the session unreadable to
+  someone joining.** If you dragged a card, a partner deleted that card,
+  and you then pressed undo, the session was left holding an empty,
+  invisible entry. Everyone already in the session saw the right
+  document, but a person joining at that moment got an empty one, and
+  their first edit could replace the document for everyone. The entry
+  is now removed the moment the undo happens, and a session that
+  already contains one loads normally.
+- **Inbox: a session invitation is laid out properly.** The Join button
+  stretched past the edge of the window and the invitation's text
+  appeared three times. An invitation now shows as one centered card
+  with the document's name, who sent it, and a normal-sized **Join
+  session** (or **Watch session**) button.
+- **Co-editing: a session CardMirror cannot display is refused, not
+  joined.** If the shared document can't be shown on your machine (for
+  example because it holds something this version doesn't understand),
+  the join now stops with a message and changes nothing. Before, your
+  copy could open empty and then overwrite the session for everyone.
+- **The "Thinking…" pill sat at the top of the editor.** With the
+  dropzone shelf hidden, which is the default, the pill for a running
+  AI request appeared at the top of the editor instead of above the
+  text it was working on. It now follows the selection.
 ## 1.18.30 — 2026-11-30
 
 > Permissions and Branding

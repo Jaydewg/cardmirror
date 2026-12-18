@@ -73,7 +73,7 @@ function formatFromFilename(name: string): DocFormat | null {
 }
 import { NavigationPanel, installNavResizeHandle } from './nav-panel.js';
 import { EditorDragSurface } from './drag-editor-surface.js';
-import { applyReaderViewToTarget } from './reader-view.js';
+import { applyReaderViewToTarget, disposeReaderView, readerControllerFor } from './reader-view.js';
 import { dragController, rewriteHeadingIds } from './drag-controller.js';
 import { isBenchmarkActive } from './benchmark-state.js';
 import {
@@ -108,7 +108,7 @@ import {
   captureFocusForDialog,
 } from './text-prompt.js';
 import { showToast } from './toast.js';
-import { recordRecent } from './recents-store.js';
+import { recordRecent, recordRecentSave } from './recents-store.js';
 import { reportWindowWorkspace, type WorkspaceDoc } from './workspace-store.js';
 import { slotPlanForSpeech } from './arrange-plan.js';
 import { maybeDecryptForOpen, OpenCancelledError } from './open-encrypted.js';
@@ -1129,6 +1129,9 @@ class Slot {
       syncDocPathClaim(closing.host.handle, null);
       forgetPluginFileData(closing.host.uid);
     }
+    // Reading view's overlays sit on the slot body, not in the view: drop
+    // them first or they cover the next doc shown in this slot.
+    disposeReaderView(closing.view);
     closing.view.destroy();
     closing.dragSurface.detach();
     closing.navPanel.destroy();
@@ -1227,6 +1230,8 @@ class Slot {
     const rec = this.visible;
     if (!rec) return;
     this.bodyEl.appendChild(rec.editorEl);
+    // A reading-view doc that changed slots takes its overlays along.
+    readerControllerFor(rec.view)?.reattach();
     // After the append, so the restored content height is what the
     // browser clamps against.
     this.bodyEl.scrollTop = rec.savedScrollTop;
@@ -1665,6 +1670,7 @@ class Slot {
       syncDocPathClaim(rec.host.handle, null);
       forgetPluginFileData(rec.host.uid);
     }
+    disposeReaderView(rec.view);
     rec.view.destroy();
     rec.dragSurface.detach();
     rec.navPanel.destroy();
@@ -4173,6 +4179,9 @@ function buildDocRecord(
   applyZoomToTarget(editorEl, settings.get('defaultZoomPct'));
   const navEl = document.createElement('div');
   navEl.className = 'pmd-pane-nav-host';
+  /** Whether the burst of edits waiting on this pane's heavy update
+   *  includes one from a co-editing partner (see the dispatch below). */
+  let heavyBurstHasPartnerEdit = false;
 
   // Resolve this record's uid up front so the editor state can be built for it.
   // A session's collab binding attaches ONLY to its owning uid, so a pane opened
@@ -4296,13 +4305,17 @@ function buildDocRecord(
         // Sync-arrived headings fold to this pane's current depth (the
         // joined-session initial fill used to land fully expanded) —
         // parity with single-doc, and it must run before the debounced
-        // rebuild refreshes lastSeenIds.
-        if (isSyncOrigin(tx)) record.navPanel.applyMaxLevelToNewHeadings();
+        // rebuild refreshes lastSeenIds. Fold only; that rebuild paints.
+        if (isSyncOrigin(tx)) record.navPanel.foldSyncedHeadings(tx);
+        // Only a burst that includes a partner's edit gets a maximum
+        // wait; your own typing waits for a pause (see index.ts).
+        if (isSyncOrigin(tx)) heavyBurstHasPartnerEdit = true;
         if (record.heavyUpdateTimer !== null) {
           cancelIdle(record.heavyUpdateTimer);
         }
         record.heavyUpdateTimer = scheduleIdle(() => {
           record.heavyUpdateTimer = null;
+          heavyBurstHasPartnerEdit = false;
           try {
             record.navPanel.update(view.state.doc);
             // Re-apply against the rebuilt entries (fresh positions) so a
@@ -4320,7 +4333,7 @@ function buildDocRecord(
           // have moved panes (`sendDocToSlotN`); refreshing the old
           // slot would leave this pane's count stale.
           record.owner.refreshWordCount();
-        }, 200);
+        }, 200, heavyBurstHasPartnerEdit ? record.heavyUpdateTimer : null);
       }
       // Selection-only changes refresh just this pane's word-count
       // readout so the read time reflects the selection immediately,
@@ -4459,6 +4472,8 @@ function buildDocRecord(
             const views = anchor.record.group?.records ?? [anchor.record];
             if (views.some((r) => r.owner.isActive(r))) flashSaveSuccess();
             reportAutosaveSuccess();
+            // A saved file is a recent file (throttled: see recents-store).
+            recordRecentSave(anchor.record.host, { auto: true });
           },
           onAutosaveFailure: (err) => reportAutosaveFailure(anchor.record.host.displayName, err),
           // One guard-line throw must not kill this record's autosave for

@@ -14,8 +14,15 @@ import { sanitizeAcronymPattern, type AcronymPattern } from './acronym-patterns.
 import type { IconName } from './icons.js';
 import { getHost } from './host/index.js';
 import { isLiteBuild } from './lite.js';
+import { PICKUP_CHORD_DEFAULT, normalizePickupChord } from './pickup-chord.js';
 import { DEFAULT_SPEECH_FILENAME_TEMPLATE } from './speech-filename-default.js';
 import { BRAND } from '../brand-build.js';
+import { DEFAULT_APP_THEME } from './app-theme.js';
+import {
+  migrateLegacyAppearance,
+  sanitizeExtendedAppTheme,
+  type ExtendedAppTheme,
+} from './app-theme-extras.js';
 
 /** Body-text zoom bounds (percent). The live per-window / per-pane zoom AND the
  *  default-open zoom setting all clamp to these — one source of truth so
@@ -449,19 +456,6 @@ export type DocTypeFormat = 'default' | 'cmir' | 'docx';
  *  every heading, so it keeps live numbering and has no such setting.) */
 export type NumberingExport = 'freeze' | 'remove';
 
-/** Named chrome palettes (themes.css). `'default'` is the stock gray look;
- *  every other palette has a light and a dark variant. */
-export const THEME_PALETTES = ['default', 'sepia', 'slate', 'forest', 'rose'] as const;
-export type ThemePalette = (typeof THEME_PALETTES)[number];
-/** Accent-color choices. `'auto'` = whatever the active palette pairs with;
- *  `'custom'` = `themeAccentCustom`, nudged for contrast (theme-apply.ts). */
-export const THEME_ACCENTS = ['auto', 'blue', 'teal', 'violet', 'rose', 'amber', 'green', 'custom'] as const;
-export type ThemeAccent = (typeof THEME_ACCENTS)[number];
-/** Chrome background textures. `'auto'` = the palette's paired texture (none
- *  for the default palette); `'custom'` = the user's image in
- *  chrome-texture-store.ts. */
-export const CHROME_TEXTURES = ['auto', 'none', 'grain', 'dots', 'grid', 'linen', 'custom'] as const;
-export type ChromeTexture = (typeof CHROME_TEXTURES)[number];
 export type ChromeTextureFit = 'tile' | 'cover';
 /** What a custom texture image may switch to keep chrome text readable:
  *  nothing, just the bars it is drawn on, or the whole interface (as if
@@ -541,6 +535,9 @@ export interface Settings {
    *  a scrolling finger reads as a drag (iPad classroom request,
    *  2026-08-31). Sends/receives and pane resizing are unaffected. */
   dragInteractions: boolean;
+  /** The modifier keys held to drag a card off the page, as a
+   *  pickup-chord.ts string. */
+  editorPickupChord: string;
   /** When true (default), `New document` mounts the CardMirror
    *  welcome / onboarding doc. When false, it mounts a blank
    *  doc — a single empty paragraph. The starter is the same one
@@ -558,6 +555,14 @@ export interface Settings {
    *  those commands or keys were already bound). Auto-set; no settings
    *  row. See window-keys-offer.ts. */
   hasSeenWindowKeysOffer: boolean;
+  /** The one-time "which tips do you want?" question was answered.
+   *  Auto-set; no settings row. See home-tips-offer.ts. */
+  hasSeenTipsOffer: boolean;
+  /** Which home-screen tips show, by audience; each audience also sees
+   *  the tips of the more experienced ones. See home-tips.ts. */
+  homeTips: 'text-editors' | 'debate-editors' | 'cardmirror' | 'off';
+  /** Ids of tips checked off as known; they never show again. */
+  homeTipsDismissed: string[];
   /** Desktop-only. When set, "New Speech Document" saves into this
    *  directory by default (instead of leaving the doc unsaved until
    *  the user picks a location). Empty string means no default — the
@@ -678,22 +683,6 @@ export interface Settings {
    *  follow the chrome theme as well. Also gates whether a named
    *  palette (`themePalette`) tints the document area. */
   themeAppliesToDocument: boolean;
-  /** Named chrome palette (themes.css). Resolves to `data-palette` on
-   *  the document root; absent for `'default'`. */
-  themePalette: ThemePalette;
-  /** Accent color. Resolves to `data-accent`; absent for `'auto'`. The
-   *  color-vision preset pins the accent while it is on. */
-  themeAccent: ThemeAccent;
-  /** The user's own accent (`#rrggbb`), used when `themeAccent` is
-   *  'custom'. Stored as picked; theme-apply.ts derives the light and
-   *  dark variants actually shown, nudged to pass the contrast bar. */
-  themeAccentCustom: string;
-  /** Background texture on the ribbon, nav pane, and status bar.
-   *  Resolves to `data-texture`; absent for `'auto'`. */
-  chromeTexture: ChromeTexture;
-  /** Texture strength, 0–100. 100 = as strong as keeps every chrome
-   *  text color readable (computed live in theme-apply.ts). */
-  chromeTextureIntensity: number;
   /** How a custom texture image is laid out: repeated, or stretched to
    *  cover each chrome surface. */
   chromeTextureFit: ChromeTextureFit;
@@ -705,11 +694,22 @@ export interface Settings {
   chromeTextureCustomTones: ChromeTextureTones | null;
   /** Whether a custom image switches light/dark to suit itself. */
   chromeTextureMatch: ChromeTextureMatch;
-  /** Let Intensity go past the readability cap, up to the fixed ceilings
-   *  (theme-apply.ts). Off by default; deliberately not a settings row —
-   *  toggled from the Intensity slider's right-click menu, and announced
-   *  under the slider while on. */
+  /** Let a texture's strength go past the readability cap, up to the
+   *  fixed ceilings (theme-apply.ts). Off by default; deliberately not a
+   *  settings row — toggled from the texture slider's right-click menu,
+   *  and announced under the slider while on. */
   chromeTextureUncapped: boolean;
+  /** Desktop on macOS and Windows: use the system title bar in place
+   *  of the app's own title strip (title-bar.ts). A window's title bar
+   *  is fixed when it is created, so main keeps a copy of this and it
+   *  applies to windows opened afterwards. */
+  systemTitleBar: boolean;
+  /** Seed colors and intensity for the generated chrome palette (see
+   *  app-theme.ts), plus the optional palette / accent / texture extras
+   *  (app-theme-extras.ts). No colors means the built-in palette. The
+   *  generated values sit under `customColorOverrides`: an override
+   *  wins, and clearing one falls back to the generated value. */
+  appTheme: ExtendedAppTheme;
   /** Icon style for the app chrome (ribbon buttons, banners,
    *  dialog glyphs). `'modern'` (default) uses the Untitled UI
    *  line-icon set, painted in `currentColor` via CSS masks;
@@ -725,6 +725,9 @@ export interface Settings {
    *  embedded web edition). Single-doc only; multi-pane shows
    *  per-pane chips regardless of this setting. */
   showDocNameChip: boolean;
+  /** Hide the Round Mode button in the ribbon while Round Mode is off.
+   *  It always shows while a round is on. Off by default. */
+  hideRoundModeButton: boolean;
   /** Whether the ribbon shows a vertically stacked Undo / Redo button
    *  pair at the far left (right of the timer panel when that's on
    *  the left, left of the file buttons). Off by default — undo/redo
@@ -857,6 +860,14 @@ export interface Settings {
    *  hierarchy. Display-only; doesn't touch the underlying doc.
    *  Symmetric in single-doc and multi-pane layouts. */
   formatNavPaneByType: boolean;
+  /** What a nav pane row does with a heading too long for its width:
+   *  'end' cuts off the end (the long-standing behavior), 'middle'
+   *  keeps the last few characters and cuts out the middle, 'wrap'
+   *  shows the whole heading on as many lines as it needs. Pocket, hat
+   *  and block rows only; tags and analytics always cut off at the end. Resolved
+   *  into an `html.pmd-nav-long-*` class; the desktop layouts only (the
+   *  mobile outline has its own three-line clamp). */
+  navLongHeadings: 'end' | 'middle' | 'wrap';
   /** Text size of nav pane entries, as a percentage of the built-in
    *  size (50-200). Scales the entry text only; indentation and the
    *  pane header are unchanged. Applied as the `--pmd-nav-font-scale`
@@ -1687,6 +1698,14 @@ export interface Settings {
   /** OpenRouter model id (e.g. `anthropic/claude-sonnet-4.6`). Required
    *  when OpenRouter is selected; there is no built-in default. */
   openrouterModel: string;
+  /** Route the cite features (create cite, reformat all cites) to the
+   *  downloadable local model in place of the cloud provider. Every
+   *  other AI feature keeps using `aiProvider`. No API key is involved.
+   *  Desktop only. */
+  aiLocalCites: boolean;
+  /** Anchor for the "Local cite model" download row; the value itself
+   *  is never read (the row shows what is on disk). */
+  aiLocalCiteModel: 'cite-1';
   /** Max output tokens for AI calls that don't set their own ceiling
    *  (cite, explain, flashcards, image alt text). Applies to both
    *  providers. Reasoning models count hidden thinking tokens against
@@ -1801,29 +1820,6 @@ export interface Settings {
    *  Untagged cards are always in scope. Stored normalized
    *  (lowercased). Global + persisted. */
   quickCardActiveTags: string[];
-  /** Master switch for the experimental AI card-cutter. Hidden and
-   *  OFF by default; flipped on only via the console command
-   *  `window.__cardcutter('on')`. When on, the card-cutter ribbon
-   *  commands + shortcuts activate and the Card Cutter settings tab
-   *  appears (with a Disable button that flips this back off). The
-   *  cutting logic itself lives in the separately-versioned
-   *  @cardmirror/card-cutter package, loaded dev-only. */
-  cardCutterEnabled: boolean;
-  /** Card-cutter: absolute path to the engine bundle to load (packaged
-   *  builds only). Empty = use CARDCUTTER_ENGINE env or the default
-   *  userData/plugins/cardcutter.global.js location. */
-  cardCutterEnginePath: string;
-  /** Card-cutter: emphasis style. FIXED at 'voice' — the setting has no
-   *  UI anymore (the other variants tested worse, and we only present
-   *  options with multiple valid choices). The key survives because the
-   *  port ships it to the engine and the engine keeps the variants; if
-   *  a better variant ever emerges, re-add the UI, not a new key. */
-  cardCutterEmphasisStyle: 'voice' | 'independent' | 'minimal';
-  /** Card-cutter: which read-length chip the cut panel opens with.
-   *  0 = Efficient (no limit) — today's behaviour; otherwise one of the
-   *  panel's presets (8/12/20/30s at the user's reader WPM). A legacy
-   *  free-number value snaps to the nearest preset at panel open. */
-  cardCutterReadTimeSec: number;
 
   /** Plugins: master switch for the plugin system (the registry, boot
    *  loading of enabled plugins, and the manage-plugins UI). Off by
@@ -1859,6 +1855,12 @@ export interface Settings {
    *  Electron main; this mirror only drives the settings row's status
    *  line. Linking gates nothing while the relay runs ungated. */
   pairingConnectedUntil: number;
+  /** Display mirror of the inbox-mirroring link: the other machine's
+   *  name while one is linked (or its code, when it gave no name), ''
+   *  otherwise. The link itself lives in the main process
+   *  (pairing-mirror.ts); this only lets the settings row and search
+   *  show it. Desktop only. */
+  pairingMirrorPartner: string;
   /** Pairing: this machine's own shareable code — its relay address.
    *  Generated once (lazily on first enable) and shown in settings with
    *  Copy / Regenerate. Share it with a partner so they can send to you. */
@@ -1977,12 +1979,16 @@ const DEFAULTS: Settings = {
   navFollowCursor: true,
   navFollowScroll: false,
   dragInteractions: true,
+  editorPickupChord: PICKUP_CHORD_DEFAULT,
   copyPreviousCiteNearestOnly: true,
   insertHeadingsAfterSection: false,
   showOnboardingStarter: true,
   hasSeenUiTour: false,
   hasSeenCutInPlaceNotice: false,
   hasSeenWindowKeysOffer: false,
+  hasSeenTipsOffer: false,
+  homeTips: 'cardmirror',
+  homeTipsDismissed: [],
   defaultSpeechDocFolder: '',
   defaultSpeechDocFormat: 'docx',
   speechDocFilenameTemplate: DEFAULT_SPEECH_FILENAME_TEMPLATE,
@@ -2004,18 +2010,16 @@ const DEFAULTS: Settings = {
   markedDocNumbering: 'freeze',
   theme: 'system',
   themeAppliesToDocument: false,
-  themePalette: 'default',
-  themeAccent: 'auto',
-  themeAccentCustom: '#2563eb',
-  chromeTexture: 'auto',
-  chromeTextureIntensity: 70,
   chromeTextureFit: 'tile',
   chromeTextureCustomRev: '',
   chromeTextureCustomTones: null,
   chromeTextureMatch: 'bars',
   chromeTextureUncapped: false,
+  systemTitleBar: false,
+  appTheme: { ...DEFAULT_APP_THEME, colors: [] },
   iconSet: 'modern',
   showDocNameChip: false,
+  hideRoundModeButton: false,
   showUndoRedoButtons: false,
   checkForUpdatesOnLaunch: true,
   updateChecksPausedUntil: 0,
@@ -2041,6 +2045,7 @@ const DEFAULTS: Settings = {
   customColorOverrides: {},
   navPaneVisible: true,
   formatNavPaneByType: true,
+  navLongHeadings: 'end',
   navFontScalePct: 100,
   timerProfile: 'college',
   timerProfiles: {
@@ -2218,6 +2223,8 @@ const DEFAULTS: Settings = {
   aiProvider: 'anthropic',
   openrouterApiKey: '',
   openrouterModel: '',
+  aiLocalCites: false,
+  aiLocalCiteModel: 'cite-1',
   aiMaxTokens: 4096,
   aiFeaturesEnabled: false,
   clodEnabled: false,
@@ -2251,10 +2258,6 @@ const DEFAULTS: Settings = {
   openReplacesUntitled: false,
   showHideSlotButton: false,
   quickCardActiveTags: [],
-  cardCutterEnabled: false,
-  cardCutterEnginePath: '',
-  cardCutterEmphasisStyle: 'voice',
-  cardCutterReadTimeSec: 0,
   pluginsEnabled: false,
   pluginCommunityInstalls: false,
   pluginPermissionDemo: false,
@@ -2263,6 +2266,7 @@ const DEFAULTS: Settings = {
   pairingRelayUrl: '',
   pairingRelayToken: '',
   pairingConnectedUntil: 0,
+  pairingMirrorPartner: '',
   pairingOwnCode: '',
   pairingDisplayName: '',
   collabShowCursors: true,
@@ -2289,6 +2293,9 @@ export function hasCustomizedSettings(
     'hasSeenUiTour',
     'hasSeenCutInPlaceNotice',
     'hasSeenWindowKeysOffer',
+    'hasSeenTipsOffer',
+    'homeTips',
+    'homeTipsDismissed',
   ],
 ): boolean {
   try {
@@ -2428,9 +2435,7 @@ export interface SettingMeta {
     | 'colorSlots'
     | 'colorOverrides'
     | 'theme'
-    | 'themePalette'
-    | 'themeAccent'
-    | 'chromeTexture'
+    | 'appTheme'
     | 'iconSet'
     | 'reduceMotion'
     | 'timerProfile'
@@ -2438,13 +2443,17 @@ export interface SettingMeta {
     | 'timerFlashSeconds'
     | 'timerPrepLabel'
     | 'timerPosition'
+    | 'navLongHeadings'
     | 'enterAfterStyle'
     | 'wordCountOrder'
     | 'arrangeSpeechSide'
+    | 'pickupChord'
+    | 'homeTips'
     | 'password'
     | 'voiceInputDevice'
     | 'voiceDashStyle'
     | 'voiceModel'
+    | 'citeModel'
     | 'voiceHoldKey'
     | 'voiceCalibrate'
     | 'clod'
@@ -2454,11 +2463,9 @@ export interface SettingMeta {
     | 'translationConfig'
     | 'multiDocLayoutMode'
     | 'mobileLayout'
-    | 'cardCutterReadTime'
-    | 'cardCutterEnginePath'
-    | 'cardCutterDisable'
     | 'pairingOwnCode'
     | 'pairingAccount'
+    | 'pairingMirror'
     | 'pairingPartners'
     | 'pairingGroups'
     | 'pairingBlocked'
@@ -2490,8 +2497,7 @@ export interface SettingMeta {
    *  layout choice) that would be noise next to real commands. The
    *  settings dialog still shows it. */
   searchHidden?: boolean;
-  /** When set, the row only renders while this boolean setting is on.
-   *  Used to hide the console-gated card-cutter rows until enabled. */
+  /** When set, the row only renders while this boolean setting is on. */
   revealWhen?: keyof Settings;
   /** Floor for `kind: 'number'` editors — the input's `min` and the
    *  clamp applied on change. Defaults to 0 when unset. */
@@ -2627,10 +2633,20 @@ export const SETTING_METADATA: SettingMeta[] = [
     aliases: ['nav depth', 'outline depth', 'navigation level', 'nav pane depth'],
   },
   {
+    key: 'homeTips',
+    label: 'Tips on the home screen',
+    description:
+      `Shows one tip at a time under the New and Open buttons on the home screen. Pick who the tips are for: each choice includes the ones after it, so "New to text editors" shows every tip and "New to ${BRAND.productName}" only what ${BRAND.productName} adds. The check button on a tip retires it for good.`,
+    kind: 'homeTips',
+    category: 'general',
+    section: 'Workspace',
+    aliases: ['tips', 'hints', 'tip of the day', 'did you know', 'home screen tips', 'carousel', 'beginner'],
+  },
+  {
     key: 'dragInteractions',
     label: 'Drag to rearrange',
     description:
-      'Move cards and sections by dragging — rows in the navigation pane, and the pickup-modifier drag in the editor. Turn this off on touch devices where scrolling with a finger keeps picking things up instead; clicking still navigates, and moving content still works via cut/paste and Send.',
+      'Move cards and sections by dragging — rows in the navigation pane, and the held-keys drag on the page (choose the keys under Keyboard). Turn this off on touch devices where scrolling with a finger keeps picking things up instead; clicking still navigates, and moving content still works via cut/paste and Send.',
     kind: 'toggle',
     category: 'general',
     section: 'Workspace',
@@ -3356,7 +3372,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'customColorOverrides',
     label: 'Color overrides',
     description:
-      "Override any color in the interface. Explicit overrides here always win over the defaults and over future accessibility presets (high-contrast, dark mode, colorblind-friendly, etc.) — pick a color to override it; reset a row to fall back to whichever preset is active.",
+      "Override any color in the interface. Explicit overrides here always win over the defaults, over your theme colors (Appearance → Theme colors) and over accessibility presets (dark mode, colorblind-friendly, etc.) — pick a color to override it; reset a row to fall back to what your theme gives it. To go back to the built-in colors entirely, use Default colors under Appearance → Theme colors.",
     kind: 'colorOverrides',
     category: 'accessibility',
   },
@@ -3474,46 +3490,40 @@ export const SETTING_METADATA: SettingMeta[] = [
     aliases: ['light mode', 'dark mode', 'toggle theme', 'system theme', 'color scheme'],
   },
   {
-    key: 'themePalette',
-    label: 'Palette',
+    key: 'appTheme',
+    label: 'Theme colors',
     description:
-      'Tints the ribbon, navigation pane, status bar, and dialogs. Each palette has a light and a dark version that follows the Theme above. The document area keeps its paper look unless "Apply theme and palette to the document area" is on. Highlights and exported files are never affected.',
-    kind: 'themePalette',
+      "Tint the app with up to three colors. The first colors the toolbars, panels and text; a second becomes the accent for buttons and focus rings; with two or three, the toolbars fade between them. Depth makes the selected color deeper or paler, Intensity sets how strong the tint is, and Grain adds a film-grain texture. Colors that carry meaning (highlights, status, aff/neg) won't change. To change one color only, use Accessibility → Color overrides, which override the theme. More theme options adds curated palettes, accent colors, and patterns or your own image behind the toolbars.",
+    kind: 'appTheme',
     category: 'appearance',
     section: 'Theme & chrome',
-    mobile: true,
-    aliases: ['palette', 'color theme', 'sepia', 'slate', 'forest', 'rose', 'theme colors'],
-  },
-  {
-    key: 'themeAccent',
-    label: 'Accent color',
-    description:
-      `The color of primary buttons, focus rings, selected toggles, and drag indicators. "Palette" uses the color the palette comes with. "Custom" takes any color; if it is too light or too faint to read against, ${BRAND.productName} uses the nearest shade that passes, and dark mode gets a lighter shade of it. While the color-vision friendly preset is on, it sets the accent instead.`,
-    kind: 'themeAccent',
-    category: 'appearance',
-    section: 'Theme & chrome',
-    mobile: true,
-    aliases: ['accent color', 'highlight color ui', 'button color', 'brand color', 'custom color', 'color picker'],
-  },
-  {
-    key: 'chromeTexture',
-    label: 'Background texture',
-    description:
-      'A faint pattern behind the ribbon, navigation pane, and status bar. "Palette" uses the palette\'s own texture (the default palette has none). Intensity tops out where every label stays readable, so it can\'t make text hard to read. A dark image can switch the bars (or the whole interface) to dark, and a bright one to light, so it can show more strongly. A custom image is shrunk and kept in this app\'s local storage, not in your settings file, so it isn\'t included in settings backups.',
-    kind: 'chromeTexture',
-    category: 'appearance',
-    section: 'Theme & chrome',
-    aliases: ['texture', 'wallpaper', 'background image', 'pattern', 'chrome background', 'match image'],
+    aliases: [
+      'custom theme', 'accent color', 'color theme', 'tint', 'gradient', 'grain', 'noise', 'texture', 'app color', 'personalize',
+      // More theme options (app-theme-extras.ts)
+      'palette', 'sepia', 'slate', 'forest', 'rose', 'button color', 'custom color', 'color picker',
+      'wallpaper', 'background image', 'pattern', 'dots', 'grid', 'linen', 'match image',
+    ],
   },
   {
     key: 'themeAppliesToDocument',
-    label: 'Apply theme and palette to the document area',
+    label: 'Apply theme to the document area',
     description:
-      "Off by default: the chrome — ribbon, nav, status bar — follows the dark theme and your palette, while the document area stays paper-white so cards still read like paper. Turn on to make the document itself follow the theme and palette (for example, sepia paper).",
+      "Off by default: a dark theme or theme colors change only the chrome — ribbon, nav, status bar. The document area stays light and untinted, so cards still read like paper. Turn on to make the document itself follow the theme.",
     kind: 'toggle',
     category: 'appearance',
     section: 'Theme & chrome',
     aliases: ['dark document', 'dark paper', 'dark mode document', 'sepia paper', 'tinted paper'],
+  },
+  {
+    key: 'systemTitleBar',
+    label: 'Use the system title bar',
+    description:
+      `Off by default: on macOS and Windows, ${BRAND.productName} draws its own title bar, the same height as the system one, in your theme colors. Turn this on to get the plain system title bar back. Takes effect after restarting ${BRAND.productName}.`,
+    kind: 'toggle',
+    category: 'appearance',
+    section: 'Theme & chrome',
+    electronOnly: true,
+    aliases: ['title bar', 'titlebar', 'window frame', 'window border', 'traffic lights', 'native title bar'],
   },
   {
     key: 'iconSet',
@@ -3523,6 +3533,16 @@ export const SETTING_METADATA: SettingMeta[] = [
     kind: 'iconSet',
     category: 'appearance',
     section: 'Theme & chrome',
+  },
+  {
+    key: 'hideRoundModeButton',
+    label: 'Hide the Round Mode button',
+    description:
+      'Off by default. When on, the Round Mode button is removed from the ribbon while Round Mode is off; start a round from Settings → General or with the Toggle Round Mode command. While Round Mode is on the button always shows, in red, so a round in progress is never hidden.',
+    kind: 'toggle',
+    category: 'appearance',
+    section: 'Theme & chrome',
+    aliases: ['round mode', 'tournament mode', 'competition mode', 'audit'],
   },
   {
     key: 'showDocNameChip',
@@ -3684,6 +3704,16 @@ export const SETTING_METADATA: SettingMeta[] = [
     kind: 'toggle',
     category: 'appearance',
     section: 'Nav pane & indicators',
+  },
+  {
+    key: 'navLongHeadings',
+    label: 'Long headings in the nav pane',
+    description:
+      'What a pocket, hat or block entry in the nav pane does when its heading is too long to fit. Cut off the end shows the start of the heading. Cut off the middle also keeps the last seven non-blank characters, so headings that differ only at the end stay distinguishable. Wrap shows the whole heading on as many lines as it needs. Tags and analytics always cut off at the end.',
+    kind: 'navLongHeadings',
+    category: 'appearance',
+    section: 'Nav pane & indicators',
+    aliases: ['truncate headings', 'nav wrap', 'wrap headings', 'middle truncation', 'ellipsis', 'long tags'],
   },
   {
     key: 'navFontScalePct',
@@ -4233,7 +4263,7 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'highlightUnderlinedOnly',
     label: 'Highlight underlined text only',
     description:
-      'When on, Toggle Highlight and Toggle Background Color (F11 / Ctrl+F11, the paintbrush, and the color pickers) only paint body text that is underlined or emphasized, so painting over a mix of underlined and plain text highlights just the underlined parts. In a word that mixes emphasis and plain underline, only the emphasized part is painted; a word here is what a double-click selects (letters, digits, apostrophes), so a dash or comma splits words instead of joining them; a dash that joins two painted words with no space is painted with them, and punctuation beside a space is left to the gap bridging. Tags, cites, analytics and the pocket / hat / block headings are always painted whole. Toggling off and "No highlight" still clear the whole selection, and when nothing in the selection is underlined the key removes whatever highlight is there, so removal is never blocked by the filter. Composes with the automatic gap bridging above.',
+      'When on, Toggle Highlight and Toggle Background Color (F11 / Ctrl+F11, the paintbrush, and the color pickers) only paint body text that is underlined or emphasized, so painting over a mix of underlined and plain text highlights just the underlined parts. In a word that mixes emphasis and plain underline, only the emphasized part is painted; a word here is letters and digits (with apostrophes inside it), so a dash or comma splits words instead of joining them. Punctuation and symbols — quotation marks, percent signs, dashes, commas — are painted whenever they are underlined themselves, including when you select just the mark; spaces are left to the gap bridging. Tags, cites, analytics and the pocket / hat / block headings are always painted whole. Toggling off and "No highlight" still clear the whole selection, and when nothing in the selection is underlined the key removes whatever highlight is there, so removal is never blocked by the filter. Composes with the automatic gap bridging above.',
     kind: 'toggle',
     category: 'editing',
     section: 'Highlighting',
@@ -4357,6 +4387,18 @@ export const SETTING_METADATA: SettingMeta[] = [
       'Rebind any ribbon / menu command to your own keys. Click + on a row to add a binding; click × on a chip to remove one; click ↺ to restore that row\'s defaults.',
     kind: 'keybindings',
     category: 'shortcuts',
+    // The drag-keys row sits inside this one (between the list and the
+    // macros), so a search for it has to surface this row.
+    aliases: ['pickup', 'drag modifier', 'drag chord', 'drag from the page', 'click and drag', 'drag card', 'keyboard macros'],
+  },
+  {
+    key: 'editorPickupChord',
+    label: 'Keys held to drag from the page',
+    description:
+      'Hold these keys, then click and drag a card, block or other section straight off the page to move it. Three combinations are offered; Custom takes any combination of modifier keys, plus one more key if you want.',
+    kind: 'pickupChord',
+    category: 'shortcuts',
+    aliases: ['pickup', 'drag modifier', 'drag chord', 'drag from editor', 'click and drag', 'drag card'],
   },
 
   // ─── Comments & AI ──────────────────────────────────────────────
@@ -4441,6 +4483,41 @@ export const SETTING_METADATA: SettingMeta[] = [
     aliases: ['openrouter model', 'model'],
   },
   {
+    key: 'aiLocalCites',
+    label: 'Use a local model for cites',
+    description:
+      'Run the cite tools (create cite, reformat all cites) on a small model on ' +
+      'this computer instead of the provider above. No API key needed, and the ' +
+      'cite text never leaves your machine. Every other AI feature keeps using ' +
+      'the provider above. It is less accurate than a cloud model - check its ' +
+      'cites - and it leaves a cite unchanged when it is not confident. The model ' +
+      'was trained on the built-in cite style only: a custom cite prompt does not ' +
+      'apply while this is on, and other cite styles are unlikely to come out ' +
+      'well. If you want a different style from a local model, the recommended ' +
+      'route is to fine-tune a model of your own on cites in that style. Needs ' +
+      'the one-time download below.',
+    kind: 'toggle',
+    category: 'comments-ai',
+    dependsOn: 'aiFeaturesEnabled',
+    electronOnly: true,
+    aliases: ['local model', 'offline ai', 'local ai', 'on-device', 'private cites'],
+  },
+  {
+    key: 'aiLocalCiteModel',
+    label: 'Local cite model',
+    description:
+      `A one-time download of about 2.1 GB, kept on this computer. ${BRAND.productName} ` +
+      'starts the model when a cite tool needs it (the first cite takes a few ' +
+      'seconds longer) and shuts it down again after ten idle minutes; while ' +
+      'loaded it uses about 2.5 GB of memory (the Unload Local Cite Model ' +
+      'command frees it right away). Delete it to reclaim the space.',
+    kind: 'citeModel',
+    category: 'comments-ai',
+    dependsOn: ['aiFeaturesEnabled', 'aiLocalCites'],
+    electronOnly: true,
+    aliases: ['local model', 'download model', 'offline ai', 'cite model'],
+  },
+  {
     key: 'aiMaxTokens',
     label: 'Max output tokens',
     description:
@@ -4484,38 +4561,6 @@ export const SETTING_METADATA: SettingMeta[] = [
     kind: 'aiCitePrompt',
     category: 'comments-ai',
     dependsOn: 'aiFeaturesEnabled',
-  },
-  // ─── Card Cutter (experimental; console-gated, hidden until on) ──
-  {
-    key: 'cardCutterReadTimeSec',
-    label: 'Default read length',
-    description:
-      'Which read-length option the cut panel opens with. Efficient cuts as tight as the content allows with no fixed cap; a seconds cap trims the read to fit at your reader words-per-minute. Every cut can still override this in the panel.',
-    kind: 'cardCutterReadTime',
-    category: 'comments-ai',
-    searchHidden: true,
-    revealWhen: 'cardCutterEnabled',
-  },
-  {
-    key: 'cardCutterEnginePath',
-    label: 'Engine file',
-    description:
-      'Path to the card-cutter engine bundle this build loads (packaged installs only — the engine is never shipped with the app). Leave empty to use the CARDCUTTER_ENGINE environment variable, or the default plugins location in the app data folder. Reload after changing.',
-    kind: 'cardCutterEnginePath',
-    category: 'comments-ai',
-    electronOnly: true,
-    searchHidden: true,
-    revealWhen: 'cardCutterEnabled',
-  },
-  {
-    key: 'cardCutterEnabled',
-    label: 'Disable the card cutter',
-    description:
-      'Turns the experimental card cutter back off, hides its ribbon commands and shortcuts, and removes this settings tab. Re-enable with the console command.',
-    kind: 'cardCutterDisable',
-    category: 'comments-ai',
-    searchHidden: true,
-    revealWhen: 'cardCutterEnabled',
   },
   {
     key: 'pairingEnabled',
@@ -4712,7 +4757,8 @@ export function hiddenInLite(meta: SettingMeta): boolean {
   const k = meta.key as string;
   if (/^(ai|clod|anthropic|openrouter)/i.test(k)) return true;
   // Lite is local-only: no model download, no AI cleanup of dictation.
-  return k === 'voiceModelEngine' || k === 'voiceCleanupEnabled';
+  // Round Mode is not part of Lite, so neither is its button's setting.
+  return k === 'voiceModelEngine' || k === 'voiceCleanupEnabled' || k === 'hideRoundModeButton';
 }
 
 export function toggleableSettingMetas(env: ToggleEnv): SettingMeta[] {
@@ -4787,6 +4833,14 @@ export const CYCLABLE_SETTINGS: readonly CyclableSetting[] = [
     values: [
       { value: 'left', label: 'Left' },
       { value: 'right', label: 'Right' },
+    ],
+  },
+  {
+    key: 'navLongHeadings',
+    values: [
+      { value: 'end', label: 'Cut off the end' },
+      { value: 'middle', label: 'Cut off the middle' },
+      { value: 'wrap', label: 'Wrap' },
     ],
   },
   {
@@ -5102,6 +5156,7 @@ function sanitize(s: Settings): Settings {
     navFollowCursor: s.navFollowCursor !== false,
     navFollowScroll: s.navFollowScroll === true,
     dragInteractions: s.dragInteractions !== false,
+    editorPickupChord: normalizePickupChord(s.editorPickupChord),
     readerReduceMotion: s.readerReduceMotion === true,
     // Default-on: preserve `false` only when explicitly set so the
     // onboarding shows up for new installs and survives upgrades
@@ -5110,6 +5165,14 @@ function sanitize(s: Settings): Settings {
     hasSeenUiTour: s.hasSeenUiTour === true,
     hasSeenCutInPlaceNotice: s.hasSeenCutInPlaceNotice === true,
     hasSeenWindowKeysOffer: s.hasSeenWindowKeysOffer === true,
+    hasSeenTipsOffer: s.hasSeenTipsOffer === true,
+    homeTips:
+      s.homeTips === 'text-editors' || s.homeTips === 'debate-editors' || s.homeTips === 'off'
+        ? s.homeTips
+        : 'cardmirror',
+    homeTipsDismissed: Array.isArray(s.homeTipsDismissed)
+      ? [...new Set(s.homeTipsDismissed.filter((id): id is string => typeof id === 'string'))]
+      : [],
     defaultSpeechDocFolder:
       typeof s.defaultSpeechDocFolder === 'string'
         ? s.defaultSpeechDocFolder
@@ -5150,27 +5213,26 @@ function sanitize(s: Settings): Settings {
     theme:
       s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system',
     themeAppliesToDocument: !!s.themeAppliesToDocument,
-    themePalette: pickOption(THEME_PALETTES, s.themePalette, 'default'),
-    themeAccent: pickOption(THEME_ACCENTS, s.themeAccent, 'auto'),
-    chromeTexture: pickOption(CHROME_TEXTURES, s.chromeTexture, 'auto'),
-    chromeTextureIntensity:
-      typeof s.chromeTextureIntensity === 'number' && Number.isFinite(s.chromeTextureIntensity)
-        ? Math.round(clamp(s.chromeTextureIntensity, 0, 100))
-        : DEFAULTS.chromeTextureIntensity,
     chromeTextureFit: s.chromeTextureFit === 'cover' ? 'cover' : 'tile',
     chromeTextureCustomRev:
       typeof s.chromeTextureCustomRev === 'string' ? s.chromeTextureCustomRev.slice(0, 64) : '',
     chromeTextureCustomTones: sanitizeTones(s.chromeTextureCustomTones),
     chromeTextureMatch: pickOption(CHROME_TEXTURE_MATCH, s.chromeTextureMatch, 'bars'),
     chromeTextureUncapped: s.chromeTextureUncapped === true,
-    themeAccentCustom:
-      typeof s.themeAccentCustom === 'string' && HEX6.test(s.themeAccentCustom)
-        ? s.themeAccentCustom.toLowerCase()
-        : DEFAULTS.themeAccentCustom,
+    systemTitleBar: s.systemTitleBar === true,
+    // Settings from before Theme colors carry the old Palette / Accent /
+    // Background texture keys instead; carry them over once (the old
+    // keys are not copied, so the next save drops them). Callers merge
+    // DEFAULTS first, so "never stored" is the defaults object itself.
+    appTheme:
+      s.appTheme === undefined || s.appTheme === DEFAULTS.appTheme
+        ? (migrateLegacyAppearance(s as unknown as Record<string, unknown>) ?? sanitizeExtendedAppTheme(undefined))
+        : sanitizeExtendedAppTheme(s.appTheme),
     // Default-on (modern): only an explicit `'classic'` reverts to the
     // original emoji/text glyphs (survives upgrades from before this existed).
     iconSet: s.iconSet === 'classic' ? 'classic' : 'modern',
     showDocNameChip: !!s.showDocNameChip,
+    hideRoundModeButton: s.hideRoundModeButton === true,
     showUndoRedoButtons: !!s.showUndoRedoButtons,
     checkForUpdatesOnLaunch: !!s.checkForUpdatesOnLaunch,
     updateChecksPausedUntil:
@@ -5221,6 +5283,8 @@ function sanitize(s: Settings): Settings {
     navPaneVisible: s.navPaneVisible === false ? false : true,
     // Default-on: only an explicit `false` disables it.
     formatNavPaneByType: s.formatNavPaneByType === false ? false : true,
+    navLongHeadings:
+      s.navLongHeadings === 'middle' || s.navLongHeadings === 'wrap' ? s.navLongHeadings : 'end',
     navFontScalePct:
       typeof s.navFontScalePct === 'number' ? clamp(Math.round(s.navFontScalePct), 50, 200) : 100,
     timerProfile:
@@ -5597,6 +5661,8 @@ function sanitize(s: Settings): Settings {
     openrouterApiKey:
       typeof s.openrouterApiKey === 'string' ? s.openrouterApiKey : DEFAULTS.openrouterApiKey,
     openrouterModel: typeof s.openrouterModel === 'string' ? s.openrouterModel.trim() : '',
+    aiLocalCites: !!s.aiLocalCites,
+    aiLocalCiteModel: 'cite-1',
     aiMaxTokens:
       typeof s.aiMaxTokens === 'number' && Number.isFinite(s.aiMaxTokens)
         ? Math.max(1024, Math.round(s.aiMaxTokens))
@@ -5645,21 +5711,12 @@ function sanitize(s: Settings): Settings {
     quickCardActiveTags: Array.isArray(s.quickCardActiveTags)
       ? s.quickCardActiveTags.filter((t): t is string => typeof t === 'string')
       : [],
-    cardCutterEnabled: s.cardCutterEnabled === true,
-    cardCutterEnginePath:
-      typeof s.cardCutterEnginePath === 'string' ? s.cardCutterEnginePath : '',
-    // Fixed at 'voice' regardless of any persisted legacy choice — the
-    // variant UI is gone; see the model comment.
-    cardCutterEmphasisStyle: 'voice',
-    cardCutterReadTimeSec:
-      typeof s.cardCutterReadTimeSec === 'number' && s.cardCutterReadTimeSec > 0
-        ? Math.min(120, Math.max(3, Math.round(s.cardCutterReadTimeSec)))
-        : DEFAULTS.cardCutterReadTimeSec,
 
     pluginsEnabled: !isLiteBuild() && s.pluginsEnabled === true,
     pluginCommunityInstalls: s.pluginCommunityInstalls === true,
     pluginPermissionDemo: s.pluginPermissionDemo === true,
     pairingEnabled: !isLiteBuild() && s.pairingEnabled === true,
+    pairingMirrorPartner: typeof s.pairingMirrorPartner === 'string' ? s.pairingMirrorPartner.slice(0, 200) : '',
     pairingConnectedUntil: Number.isFinite(Number(s.pairingConnectedUntil))
       ? Math.max(0, Number(s.pairingConnectedUntil))
       : DEFAULTS.pairingConnectedUntil,
@@ -5790,7 +5847,7 @@ function sanitizeCustomColorOverrides(raw: unknown): Record<string, string> {
     if (!known.has(k)) continue;
     // Document-text colors are backed by `displayColors`; legacy
     // values migrate there (see `sanitizeDisplayColors`) and must not
-    // linger here, or `applyCustomColorOverrides` would re-clobber
+    // linger here, or `applyColorTokens` would re-clobber
     // the `displayColors` write.
     if (k in DISPLAY_COLOR_TOKEN_TO_KEY) continue;
     if (typeof v !== 'string' || v.trim() === '') continue;
@@ -5941,7 +5998,7 @@ export const DISPLAY_COLOR_TOKEN_TO_KEY: Readonly<Record<string, keyof DisplayCo
 
 /** Token names actually managed by `customColorOverrides` — every
  *  CUSTOMIZABLE_COLOR_TOKENS name EXCEPT the displayColors-backed ones.
- *  Passed to `applyCustomColorOverrides` so it never `removeProperty`s
+ *  Passed to `applyColorTokens` so it never `removeProperty`s
  *  the document-text vars, which would wipe the `displayColors` write
  *  and leave the Appearance picker with no effect. */
 export const CUSTOM_OVERRIDE_TOKEN_NAMES: readonly string[] = CUSTOMIZABLE_COLOR_TOKENS

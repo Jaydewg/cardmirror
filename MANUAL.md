@@ -139,6 +139,10 @@ press the shortcuts, and try things as you read. When you're done, turn
 it off in **Settings → Files → "Onboarding doc for new documents"** and
 new documents will open blank instead.
 
+CardMirror also asks, once, whether you want **tips on the Home screen**
+and which set suits you; see
+[Settings → General](#general) to change the answer later.
+
 ### A two-minute tour of the ribbon
 
 The ribbon across the top is grouped into panels, left to right:
@@ -222,6 +226,12 @@ covered in full in the section linked.
 - **[Send-to-speech with a dropzone](#send-to-speech-and-the-dropzone)** —
   send cards and headings into a speech doc, with a holding shelf for
   staging evidence before you place it.
+- **[Downfile](#downfile-bringing-a-canon-files-changes-into-your-copy)** —
+  compare your own copy of a file against the canon it came from and take
+  the differences you want, card by card. *(Desktop only.)*
+- **[Round Mode](#round-mode)** — for debates where outside help is not
+  allowed: blocks AI features such as Ask AI and Repair Text, and keeps a local,
+  exportable log of other people's edits in the sessions you have open.
 - **[Collaboration](#9-collaboration)** — send cards to other people's
   machines, or co-edit a document in real time; end-to-end encrypted.
   *(Desktop only.)*
@@ -687,13 +697,18 @@ Mod-F11, the paintbrush, and the color pickers — land only on text that
 is underlined or emphasized, so you can sweep across a whole paragraph
 and have just the underlined parts light up. In a word that mixes
 emphasis and plain underline, only the emphasized part is painted. A
-"word" here is the same thing a double-click selects — letters, digits
-and apostrophes — so an em dash, hyphen or comma splits words rather than
-joining them: in `nuclear—armed` with only `nuclear` emphasized, `armed`
-keeps its own underline paint. A dash that joins two painted words with
-no space is painted with them; punctuation beside a space, and the space
-itself, fill in when "Bridge formatting across gaps automatically" is
-on. Only card body text is filtered this way:
+"word" here is letters and digits, with any apostrophe inside it, so an
+em dash, hyphen or comma splits words rather than joining them: in
+`nuclear—armed` with only `nuclear` emphasized, `armed` keeps its own
+underline paint. Punctuation and symbols — quotation marks, percent
+signs, dashes, commas — belong to no word and are painted whenever they
+are underlined themselves, so a quoted phrase lights up quotes and all,
+and selecting just an underlined mark paints that mark. This holds even
+next to a word whose emphasis left the neighboring letter unpainted (the
+comma after `United` with only `U` emphasized). Spaces are never painted
+by the filter; they fill in between painted neighbors when "Bridge
+formatting across gaps automatically" is on. Only card body text is
+filtered this way:
 tags, cites, analytics, and the pocket / hat / block headings always
 paint whole, since a highlight there is deliberate emphasis rather than
 a reading pass. Toggling a highlight off and the "no color" pen still
@@ -997,7 +1012,16 @@ create an invalid structure don't light up, and bad drops are refused):
   reorder; Ctrl/Alt-drag to copy.
 - **From the page** — hold **Mod-Shift-Alt** and drag a card or analytic
   directly. The cursor switches to a grab cursor and the card's boundary
-  highlights as you go.
+  highlights as you go. To hold different keys, see **Settings → Keyboard
+  shortcuts → Keys held to drag from the page**: it offers Mod-Shift-Alt,
+  Mod-Alt and Mod-Shift, plus **Custom**, which takes any combination of
+  modifier keys and, if you like, one more key (a letter, say) held along
+  with them. Be careful with a custom combination: while the keys are
+  held, clicks on the page pick things up instead of doing what they
+  normally do, so a combination that already means something on a click
+  (Shift to extend a selection, for example) loses that meaning, and an
+  extra key no longer types or runs its shortcut while the modifiers are
+  down.
 
 In the [multi-doc workspace](#7-the-multi-doc-workspace), dragging across
 panes copies the content into the other document.
@@ -1327,6 +1351,86 @@ writing in another.
 
 Opening the same file a second time still focuses the copy that is
 already open; New Window is how you get a second view on purpose.
+
+### Downfile: bringing a canon file's changes into your copy
+
+**(Desktop only. Experimental.)** If you keep your own copy of a file that someone else
+maintains — a team's canon file you have recut, retagged and added to — Downfile
+shows what the canon has that your copy doesn't and lets you take the
+differences you want, one at a time.
+
+> **Experimental.** Downfile is new. Look over what it did before you rely
+> on the result, and keep a backup of your copy the first few times.
+>
+> **It works best when your copy still has mostly the same structure as the
+> canon.** Headings are how the two files are lined up. If you have renamed
+> many headings or reorganized the file heavily, Downfile will have trouble
+> matching them, and large parts of the file will show as new in the canon
+> and only in your copy instead of as the same material. Renamed headings
+> survive only when both files are `.cmir` and your copy was made from the
+> canon, because those carry permanent ids; a `.docx` on either side is
+> matched by its text alone.
+
+Run **Downfile…** from the command bar and choose two files:
+
+- **Downfile from** — the canon. It is only read, never changed.
+- **Downfile to** — your copy. Accepted differences are made here.
+
+Both can be `.cmir` or `.docx`. Neither may be open in any CardMirror
+window, and neither can be opened elsewhere while the Downfile window is up.
+
+The two open side by side in a **window of their own**, whatever your
+workspace setting: the canon on the left with its outline, read-only, and
+your copy on the right with its outline. Your copy is a full editor there —
+type, format, undo and save as you would anywhere.
+
+**What is compared.** Files are compared by structure, not line by line:
+each heading, card, analytic and loose paragraph is one item. Items are
+matched by their permanent ids when both files have them (a `.cmir` copy
+made from a `.cmir` canon does), and otherwise by tag and cite, then by
+cite and body, then by exact text. Nothing is matched on a guess, so a card
+that was both retagged and recut shows as one new card and one of your own.
+
+Each difference is tinted and gets a bar above it:
+
+| Tint | Meaning | What you can do |
+|------|---------|------------------|
+| Green | The canon has it and you don't | **Add to my copy** — inserted after the item that precedes it in the canon |
+| Amber | The same card, different words (the differing words are marked on both sides) | **Use the canon's**, or **Keep both** to leave yours and insert the canon's after it |
+| Blue | The same item, in a different place | **Move it** to where the canon has it |
+| Violet | The same words, different formatting — shown only with **Formatting** ticked | **Use the canon's** |
+| Red | Only in your copy | **Remove from my copy** |
+
+Both outlines carry the same colors: a row whose own card or heading
+differs has that color down its left edge, and a heading whose section
+holds differences shows a small count at its right with a dot for each kind
+inside, so a collapsed section still tells you there is something in it.
+
+**Dismiss** hides a difference until the window closes. Click a bar's text
+to bring the same spot into view in the other file.
+
+The bar under the ribbon counts the differences, steps through them
+(**Previous** / **Next**), and has an **Accept…** menu to take everything
+new, everything changed, everything moved, all of those, or all of those in
+the section at your cursor. **What is only in your copy is never removed in
+bulk**: those are your own additions, and each is one deliberate click. Every
+accepted difference is its own undo step. The two files scroll
+independently; clicking a bar's text, or **Previous** / **Next**, brings the
+same spot into view in both.
+
+Two things to know:
+
+- **Using the canon's version of a card replaces yours**, including your
+  highlighting on it. Use **Keep both** when you want to compare the cuts
+  yourself.
+- **Nothing is remembered between comparisons.** Downfile compares the two
+  files as they are, so a difference you left alone shows again next time,
+  and it cannot tell "the canon added this" from "you deleted it".
+
+A Downfile window is not an ordinary editor window: its document cannot be
+the speech document or receive sends, it cannot host or join a co-editing
+session, it has no dropzone or Send and Receive pills, and it does not open
+other files. Use a regular window for those.
 
 ### Moving content between panes
 
@@ -1751,6 +1855,73 @@ Save Send Doc. It keeps cards only (analytics and headings are dropped); if noth
 it does nothing and tells you so. Card numbers are frozen into the saved copy as text (see
 [Send Doc](#16-saving-and-file-formats)), so the marked cards keep the numbers they had.
 
+### Round Mode
+
+Round Mode is for debates where outside help is not allowed. It is a
+period you start and end yourself, and while it is on CardMirror does two
+things so that you can show, afterwards, what did and did not happen on
+your machine.
+
+**It blocks AI features.** Ask AI, Repair Text, AI translation, generating
+alt text or a table from an image, and drafting flashcards each answer with
+a message that Round Mode is on.
+
+**It keeps a log on your device** of outside contributions:
+
+- **Co-editing sessions you have open.** For each one: that it was open,
+  who its participants say they are, and each edit another person made —
+  who, when, in which file, under which heading, how many characters were
+  added and removed, and an excerpt of up to 200 characters. A burst of
+  typing by one person in one place is a single entry. Your own edits are
+  not logged. A session you belong to but do not have open contributes
+  nothing.
+- **Cards sent and received** through Send and Receive: the other person's
+  name and personal code, the item's title, and the time.
+- **When CardMirror was started** during the round.
+
+The log is never sent anywhere. Sharing it is your choice; a tournament may
+ask to see it.
+
+**Turning it on and off.** Click the **shield** button in the ribbon, at the
+left of the settings cluster's top row, or run **Toggle Round Mode** from
+the command bar (Settings → General has the same button). Both directions
+ask first. While it is on the button is solid red; hover it to see when it
+was turned on and how long ago. The start time survives
+restarts and crashes. **Turning Round Mode off deletes that round's log**,
+and the confirmation says so; only the round's start and end times are
+kept.
+
+**Exporting the log.** While Round Mode is on, **Export Round Mode Log**
+(command bar, or the button under Settings → General → Round Mode) saves a
+report as a text file wherever you choose. The confirmation for turning
+Round Mode off offers the export too. The report lists the people who
+edited your open sessions, the files that received their edits, a full
+timeline, a verification block, and, at the very end, the start and end
+times of past rounds on this device.
+
+**Who people are.** A co-editing session identifies each participant by
+the display name they typed and by a **machine id** their copy of
+CardMirror declares when they join (a one-way hash of their personal
+code; the code itself is not shared with the session). When that machine
+id belongs to one of your contacts, the report shows the contact's name
+and full personal code so it can be checked; otherwise it shows the
+declared name and the machine id. Participants on older versions declare
+nothing and appear by display name only. Names and machine ids are
+supplied by each participant and are not proof of identity; a declaration
+that changes mid-session is flagged in the report.
+
+**What the log can and cannot show.** Each record is chained to the one
+before it, and the report says whether the chain is intact, so a log that
+was cut short or edited after the fact shows as failed. That makes
+tampering evident, not impossible: the log and the app are on your own
+machine, the times come from your own clock, and nothing outside this copy
+of CardMirror (another browser, another app) is covered. In the web
+edition the log lives in the browser's site storage, so clearing the site's
+data erases the log and the fact that a round was on.
+
+Round Mode is not part of CardMirror Lite, which has no AI or
+collaboration to begin with.
+
 ---
 
 ## 9. Collaboration
@@ -1948,8 +2119,7 @@ first heading, with no subject), and its tags, note and content come
 along. The Inbox closes and Manage Quick Cards opens on the new card.
 
 **Notes.** The box under the view keeps a note about the message. Notes
-are yours alone, stay on this machine, and go when the message is
-deleted. A message with a note shows a small note icon in the list.
+are yours alone, are never sent to anyone else, and go when the message is deleted. A message with a note shows a small note icon in the list.
 
 The flash is configurable — **Flash the Receive pill on a new card**: once,
 every 10 seconds until you open the pill, or off.
@@ -1972,6 +2142,12 @@ The document belongs to the **host**; everyone else edits a synced copy,
 and everyone keeps their copy when the session ends. A session is not a 
 permanent shared document: when the host ends it — or after about a week 
 idle — it's gone and participants retain local copies.
+
+When you join, your copy of CardMirror tells the session who you are: your
+display name and a **machine id**, a one-way hash of your personal code
+(the code itself is not shared). It travels inside the session's encrypted
+data, so the relay never sees it, and it is what lets another participant's
+[Round Mode](#round-mode) report say who made an edit.
 
 **Invite from your recipients:** click the **Send** pill and press the
 invite button on a recipient or group row. That starts a session on the
@@ -2028,7 +2204,11 @@ each pane's footer shows its own session's collaborators.
 
 **Ending or leaving:** run **End or Leave Collaboration Session** — the
 host ends it for everyone, a guest just leaves; either way each person
-keeps their current copy. Closing a co-edited document asks whether to keep
+keeps their current copy. While a session is live, the Send pill also
+has small exit buttons beside its copy buttons: **Leave** (the door) and,
+for the host, **End** (the circled ✕). A host's **Leave** steps you out
+without ending anything: the session keeps running for the others and
+you rejoin from the Sessions list. Both ask before acting. Closing a co-edited document asks whether to keep
 the session (rejoin later from the Sessions list) or end/leave it now. The
 ✕ on a home-screen Sessions row: as host, asks whether to end for everyone
 or just forget your copy; as guest, forgets your copy.
@@ -2368,6 +2548,45 @@ Two things to know:
   OpenRouter may allow their operators to train on your prompts — avoid
   them for evidence you care about (see the privacy policy).
 
+### A local model for cites (desktop)
+
+If you'd rather not send cites to a cloud provider, or have no API key,
+the two cite tools (**Format Cite** and **Reformat Every Cite**) can run
+on a small model on your own computer. Turn on **Use a local model for
+cites** in Settings → Comments & AI, then press **Download local cite
+model** in the row below it. Things to know:
+
+- It is a one-time download of about 2.1 GB, kept on your computer.
+  An interrupted download resumes where it stopped. **Delete model**
+  in the same row reclaims the space.
+- A new version of CardReflex sometimes comes with a newer cite model.
+  The one you have keeps working; a **Cite model update available**
+  button appears in the status bar and on the home screen (and in this
+  settings row). Click it to download the update in the background,
+  usually a few dozen megabytes. No restart is needed.
+- Only the cite tools use it. Every other AI feature keeps using the
+  provider you picked above, and still needs that provider's key.
+- CardMirror starts the model when a cite tool needs it, so the first
+  cite takes a few seconds longer. It shuts the model down again after
+  ten idle minutes; while loaded it uses about 2.5 GB of memory. To
+  free that memory right away, run **Unload Local Cite Model** from
+  Search Everything (unbound; assign a key in Settings → Keyboard). It
+  loads again the next time you format a cite.
+- It is less accurate than a cloud model. Check its cites, especially
+  co-authors and qualifications. When it can't produce a cite it
+  trusts (for example, it named an author who isn't in the text you
+  selected), it leaves your cite unchanged and tells you.
+- It was trained on the built-in cite style only. A custom cite prompt
+  does not apply while the switch is on, and other cite styles are
+  unlikely to come out well. If you want a different style from a
+  local model, the recommended route is to fine-tune a model of your
+  own on cites in that style.
+- On Windows the model needs Microsoft's Visual C++ runtime. Most
+  computers already have it; if yours doesn't, the first cite fails
+  with a message that links to Microsoft's installer. Install it and
+  format the cite again.
+- Desktop only: it is not in the web app or CardMirror Lite.
+
 ### Keys and privacy
 
 Whichever provider you pick, the key is stored locally and sent directly
@@ -2645,7 +2864,9 @@ calibration, and the model download.
 
 ### Opening files
 
-Open a working file with **File → Open**, or from the Home screen's recents. On
+Open a working file with **File → Open**, or from the Home screen's recents
+(the **✕** on a row there, or under Recent exports, takes that one file off the
+list without touching the file; **Clear** empties the list). On
 desktop you can also **drag a `.docx`, `.cmir`, or `.cmir-journal`** from your
 file manager onto any CardMirror window — the editor, the navigation pane, or the
 home screen — to open it, exactly like File → Open (including the unsaved-changes
@@ -2931,10 +3152,13 @@ instead.
 at launch and once a day — and only speaks up when a new version is
 actually ready. You can turn this off with the **Check for updates
 automatically** toggle in Settings → General → About this install;
-**Help → Check for Updates…** always works either way. Installed from the
-**Microsoft Store**? The Store delivers updates instead, so the app
-doesn't check for them itself: About this install says so in place of
-the update controls, and the Help menu has no Check for Updates… item.
+**Help → Check for Updates…** always works either way, as do the **Check
+for updates** button in the same place and the **Check for CardReflex
+Updates** command (command bar; unbound, so give it a key in Settings →
+Keyboard shortcuts if you want one). Installed from the **Microsoft
+Store**? The Store delivers updates instead, so the app doesn't check for
+them itself: About this install says so in place of the update controls,
+and neither the Help menu item nor the command is there.
 
 **Going to a tournament?** The **Pause update checks for 1 week**
 button (next to the auto-check toggle in Settings → General → About
@@ -3034,6 +3258,21 @@ headers shown inside each tab.
   pinch or Ctrl + mouse-wheel, in the same 10% steps as the zoom buttons
   and Mod-= / Mod--. Off by default; enable it if you'd rather zoom by
   gesture.
+- **Round Mode** *(a section of its own, not in Lite)* — shows whether
+  [Round Mode](#round-mode) is on and since when, with buttons to turn it
+  on or off and to **Export Round Mode log…** (available while it is on),
+  and the list of past rounds' start and end times with **Clear this
+  record**.
+- **Tips on the home screen** — one tip at a time under the Home
+  screen's New and Open buttons. The arrows (or the left and right arrow keys) step through the tips, the
+  counter shows where you are, and the check button means "I know this
+  one": that tip never shows again. Choose who the tips are for — **New
+  to text editors** (every tip), **New to debate text editors** (cards,
+  cites, speech documents, and CardMirror's own features), **New to
+  CardMirror** (only what CardMirror adds to Verbatim) — or **Off**.
+  CardMirror asks this once, the first time it runs with tips; picking
+  "Ask me next time" there leaves the CardMirror set showing. **Bring
+  back checked-off tips**, beside the choices, shows them all again.
 - **Drag to rearrange** — the drag gestures that move content:
   navigation-pane row drags and the editor's pickup drag. On by
   default. Turn it off on touch devices (iPads) where scrolling with a
@@ -3238,40 +3477,52 @@ How things look. None of these change the file — only your view (see
 **Theme & chrome**
 
 - **Theme** — light, dark, or follow the system.
-- **Palette** — tint the interface: Default, Sepia, Slate, Forest, or
-  Rosé. Each has a light and a dark version that follows **Theme**.
-- **Accent color** — the color of primary buttons, focus rings, selected
-  toggles, and drag indicators. **Palette** uses the palette's own accent.
-  **+** picks any color: if it's too light for white text on it (or too
-  faint to see), CardMirror uses the nearest darker shade that passes and
-  says so, and dark mode gets a lighter shade of it. While the color-vision
-  friendly preset (Accessibility) is on, it sets the accent instead.
-- **Background texture** — a faint pattern behind the ribbon, navigation
-  pane, and status bar: Grain, Dots, Grid, Linen, or your own image.
-  **Palette** uses the palette's paired texture (Default has none).
-  **Intensity** sets how strong it is; 100% is as strong as it can be while
-  every label stays readable, worked out from the colors actually on
-  screen. To go past that, right-click the slider and choose **Allow
-  textures that make text harder to read**. The slider then runs to a
-  fixed maximum instead, with an amber tick where the readable range ends
-  (the texture keeps its strength when you switch — only the percentage
-  changes); past the tick it says "past readable", and a **Turn off** link
-  sits under it. A custom image is shrunk (longest side 1600 px, at most 250 KB)
-  and kept in CardMirror's local storage, not your settings, so it isn't
-  part of settings backups. **Repeat** tiles it; **Fill** stretches it
-  across each bar. **Match light/dark to the image** lets a dark image
-  turn the bars dark (or a bright one light) so it can show more strongly:
-  **Just the bars** switches only the ribbon, navigation pane, and status
-  bar; **Whole interface** switches everything, as if you'd changed
-  **Theme**; **Off** keeps your theme and keeps the image faint. An image
-  with both deep darks and bright highlights switches nothing. Desktop
-  layout only.
-- **Apply theme and palette to the document area** — off by default, so
-  dark mode and palettes tint only the interface and the document stays
-  paper-white; on, the document follows them too (for example, sepia
-  paper). Highlights and exported files are never affected.
+- **Theme colors** — tint the app with up to three colors (see
+  [Appearance and accessibility](#18-appearance-and-accessibility)).
+  **More theme options**, under the picker, adds:
+  - **Palettes** — Sepia, Slate, Forest, and Rosé: hand-tuned light and
+    dark colors. A palette stays as it is until you change its color or
+    intensity in the picker; then it becomes an ordinary theme color
+    starting from a similar shade. Picking one also brings its paired
+    texture (or grain, for Sepia) if you haven't chosen one.
+  - **Accent color** — the color of primary buttons, focus rings, selected
+    toggles, and drag indicators, in place of the one your theme colors
+    give: Blue, Teal, Violet, Rose, Amber, Green, or **+** for any color.
+    If a color is too light for white text on it (or too faint to see),
+    CardReflex uses the nearest darker shade that passes and says so;
+    dark mode gets a lighter shade of it. **Theme** goes back to the theme
+    colors' accent.
+  - **Background texture** — a faint pattern behind the ribbon, navigation
+    pane, and status bar: Dots, Grid, Linen, or your own image. It works
+    with the built-in colors too, and alongside **Grain**. **Strength**
+    tops out where every label stays readable, worked out from the colors
+    actually on screen. To go past that, right-click the slider and choose
+    **Allow textures that make text harder to read**: the slider then runs
+    to a fixed maximum, with an amber tick where the readable range ends,
+    "past readable" beyond it, and a **Turn off** link under it. A custom
+    image is shrunk (longest side 1600 px, at most 250 KB) and kept in
+    CardReflex's local storage, not your settings, so it isn't part of
+    settings backups. **Repeat** tiles it; **Fill** stretches it across
+    each bar. **Match light/dark to the image** lets a dark image turn the
+    bars dark (or a bright one light) so it can show more strongly: **Just
+    the bars**, **Whole interface** (as if you'd changed **Theme**), or
+    **Off**. An image with both deep darks and bright highlights switches
+    nothing. Desktop layout only.
+- **Apply theme to the document area** — off by default, so dark mode and
+  theme colors change only the interface and the document stays
+  paper-like; on makes the document follow the theme too.
+- **Use the system title bar** — off by default. On macOS and Windows,
+  CardReflex draws its own title bar in your theme colors, the same
+  height as the system one and with the system's window buttons in their
+  usual place. Turn this on to get the plain system title bar back; it
+  takes effect after restarting CardReflex. Linux always uses the system
+  title bar.
 - **Icon style** — modern line icons (default) or classic glyphs;
   interface only.
+- **Hide the Round Mode button** — removes the [Round Mode](#round-mode)
+  button from the ribbon while Round Mode is off (start a round from
+  Settings → General or the command bar instead). Off by default. While a
+  round is on the button always shows.
 - **Show doc name in ribbon** — show the active filename as a pill in the
   ribbon's center, handy when the title bar is hidden. Off by default;
   hidden in multi-pane (each pane shows its own chip).
@@ -3350,6 +3601,11 @@ How things look. None of these change the file — only your view (see
 - **Format nav pane entries by type** — style navigation entries by
   heading level and type (on), or as a uniform list where only
   indentation shows hierarchy (off).
+- **Long headings in the nav pane** — what a pocket, hat or block entry
+  does when its heading is too long to fit: cut off the end (the
+  default), cut off the middle so the last seven non-blank characters
+  stay visible, or wrap onto as many lines as the heading needs. Tags
+  and analytics always cut off at the end.
 - **Nav pane text size (%)** — make the text of navigation-pane entries
   larger or smaller, from 50 to 200 percent of the default size.
 - **Cite preview on hover** — show a card's cite-formatted text beside its
@@ -3496,9 +3752,10 @@ Typing helpers and the behavior of the cutting and condense commands
   color paints (F11, Mod-F11, the paintbrush, and the color pickers) only
   land on body text that is underlined or emphasized; in a word that
   mixes emphasis and plain underline, only the emphasized part is
-  painted (a word is what a double-click selects, so a dash or comma
-  splits words; a dash joining two painted words is painted with them,
-  and punctuation beside a space is left to the gap bridging). Tags,
+  painted (a word is letters and digits, so a dash or comma splits
+  words). Punctuation and symbols such as quotation marks and percent
+  signs are painted whenever they are underlined themselves, including
+  when you select just the mark; spaces are left to the gap bridging. Tags,
   cites, analytics and the pocket / hat / block headings
   always paint whole. Toggling off and the "no color" pen still clear
   the whole selection, and when nothing in the selection is underlined
@@ -3652,7 +3909,9 @@ remove one, **↺** to restore its default. A few window-level shortcuts
   are hard to tell apart, or alongside the overrides above. Works in the
   three-pane workspace too (it follows the focused pane).
 - **Color overrides** — override any interface color (and document text);
-  your picks win over the built-in themes and presets.
+  your picks win over the built-in themes, your theme colors, and presets.
+  Resetting a row returns it to what your theme colors give it; **Default
+  colors** under Appearance → Theme colors returns to the built-in look.
 - **Interface font** — the font for the app's interface (ribbon, dialogs,
   navigation, comments), separate from the body font; includes
   dyslexia-friendly options.
@@ -3673,6 +3932,24 @@ everyone, apply direct formatting in the document itself).
 
 - **Themes.** Light, dark, or follow the system. *Cycle Theme* rotates
   through them.
+- **Theme colors.** Tint the interface with your own colors, in light or
+  dark mode. Drag a color on the field (hue across, vividness up), or pick
+  a preset. **+** adds a second and third color near the first; dragging
+  the first moves them together. The first color tints the toolbars,
+  panels and interface text; a second becomes the accent for buttons and
+  focus rings; with two or three, the ribbon and status bar fade between
+  them. **Depth** makes the selected color deeper or paler (click a color
+  on the field to select it), which darkens or lightens its tint and
+  accent. **Intensity** sets how strong the tint is, and **Grain** lays a
+  film-grain texture on bare background only: the title bar (fading out
+  behind the title), the ribbon between its buttons and the home screen's
+  margins, never behind text or icons.
+  Text is kept readable whatever you pick, and colors that carry meaning
+  (highlights, status, aff/neg) are left alone. The document stays paper-white unless **Apply
+  theme to the document area** is on. **Default colors** removes the
+  theme. **More theme options** under the picker adds curated palettes,
+  accent colors, and a pattern or your own image behind the toolbars (see
+  [Settings → Appearance](#appearance)).
 - **Icon sets.** Modern line icons (default) or classic emoji/text
   glyphs.
 - **Per-style colors.** Set the color of Analytics, Undertags, and other
@@ -3700,6 +3977,8 @@ everyone, apply direct formatting in the document itself).
 ## 19. Keyboard shortcuts
 
 All defaults; rebind any of them in **Settings → Keyboard shortcuts**.
+The same page sets the keys held to
+[drag a card off the page](#drag-and-drop) (Mod-Shift-Alt by default).
 **Mod** = Ctrl (Windows/Linux) or ⌘ (macOS).
 
 ### Structure and formatting

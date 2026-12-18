@@ -10,7 +10,7 @@
  * is what tells another window to re-read the store.
  *
  * Applied as an inline `--pmd-chrome-texture: url(...)` on <html>, which
- * beats every themes.css rule; removed whenever the texture isn't custom.
+ * beats every themes.css rule; removed whenever the texture isn't the image.
  */
 
 import { settings, type ChromeTextureTones } from './settings.js';
@@ -143,7 +143,7 @@ export async function importChromeTexture(file: Blob): Promise<ImportResult> {
         cached = { rev, url: dataUrl };
         settings.set('chromeTextureCustomTones', measureTones(bitmap));
         settings.set('chromeTextureCustomRev', rev);
-        settings.set('chromeTexture', 'custom');
+        settings.set('appTheme', { ...settings.get('appTheme'), texture: 'image' });
         return { ok: true, bytes: blob.size, width, height };
       }
       if (side <= MIN_SIDE) {
@@ -156,13 +156,17 @@ export async function importChromeTexture(file: Blob): Promise<ImportResult> {
   }
 }
 
-/** Forget the custom image and fall back to the palette's texture. */
+/** Forget the custom image; an image texture goes back to none. */
 export async function removeChromeTexture(): Promise<void> {
   await store.save('');
   cached = { rev: '', url: '' };
   settings.set('chromeTextureCustomTones', null);
   settings.set('chromeTextureCustomRev', Date.now().toString(36));
-  if (settings.get('chromeTexture') === 'custom') settings.set('chromeTexture', 'auto');
+  const theme = settings.get('appTheme');
+  if (theme.texture === 'image') {
+    const { texture: _dropped, ...rest } = theme;
+    settings.set('appTheme', rest);
+  }
 }
 
 /** The stored custom image as a data URL, or '' when none (settings UI). */
@@ -176,7 +180,7 @@ let applySeq = 0;
 /** Set or clear the inline custom-texture variable to match settings. */
 export async function syncCustomChromeTexture(root: HTMLElement = document.documentElement): Promise<void> {
   const seq = ++applySeq;
-  if (settings.get('chromeTexture') !== 'custom') {
+  if (settings.get('appTheme').texture !== 'image') {
     root.style.removeProperty('--pmd-chrome-texture');
     return;
   }
@@ -197,7 +201,7 @@ export async function syncCustomChromeTexture(root: HTMLElement = document.docum
 export function initChromeTexture(): void {
   let lastKey = '';
   const run = (): void => {
-    const key = `${settings.get('chromeTexture')}|${settings.get('chromeTextureCustomRev')}`;
+    const key = `${settings.get('appTheme').texture ?? ''}|${settings.get('chromeTextureCustomRev')}`;
     if (key === lastKey) return;
     lastKey = key;
     void syncCustomChromeTexture();

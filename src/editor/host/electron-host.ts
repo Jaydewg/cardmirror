@@ -9,6 +9,7 @@
  */
 
 import type { LearnOp } from '../learn-store.js';
+import type { RoundOp } from '../round-mode/round-store.js';
 import type { MenuRecentsPayload } from '../menu-recents.js';
 import type { UpdateChipState } from '../update-chip.js';
 import type { WindowPlaceRequest } from '../window-placement-commands.js';
@@ -42,6 +43,23 @@ export interface QuickCardIpc {
   sourceName: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Inbox mirroring status (main's pairing-mirror.ts, through
+ *  pairing-ipc.ts). `unavailable` says why linking cannot be used. */
+export interface PairingMirrorStatusIpc {
+  state: 'none' | 'pending' | 'active';
+  partnerCode: string;
+  partnerLabel: string;
+  paused: boolean;
+  unavailable: '' | 'off' | 'selfHosted' | 'noAccount';
+}
+export interface PairingMirrorChangeIpc {
+  status: PairingMirrorStatusIpc;
+  event?:
+    | { type: 'linked'; partnerLabel: string }
+    | { type: 'ended'; reason: 'user' | 'partner' | 'account' | 'refusedBusy' | 'refusedAccount' | 'expired' }
+    | { type: 'status' };
 }
 
 /** Cross-machine card sharing IPC shapes. Declared locally (structurally
@@ -219,12 +237,6 @@ interface ElectronAPI {
   flowPull?(): Promise<FlowResult>;
   flowCreate?(templatePath?: string): Promise<FlowResult>;
   flowStartHost?(): Promise<FlowResult>;
-  /** Card-cutter local plugin (experimental; optional so an older
-   *  preload tolerates its absence). */
-  cardCutterPickFile?(): Promise<string | null>;
-  cardCutterLoad?(
-    enginePath?: string | null,
-  ): Promise<{ ok: boolean; path?: string; error?: string }>;
   /** Plugin manager (GitHub install; optional so an older preload
    *  tolerates its absence). Install is two-phase: inspect stages the
    *  release main-side and returns consent-dialog facts; commit writes
@@ -331,6 +343,10 @@ interface ElectronAPI {
   historyClear?(): Promise<void>;
   deleteHistory(roomId: string): Promise<void>;
   pickHistoryFile(): Promise<string | null>;
+  readRoundMode(): Promise<string>;
+  applyRoundOp(op: RoundOp): Promise<string>;
+  readRoundLog(): Promise<string>;
+  onRoundModeChanged(handler: (json: string) => void): () => void;
   readLearnStore(): Promise<string | null>;
   applyLearnOp(op: LearnOp): Promise<string>;
   onLearnStoreChanged(handler: (json: string) => void): () => void;
@@ -367,6 +383,12 @@ interface ElectronAPI {
   /** macOS title-bar proxy icon (draggable document icon). Optional
    *  so a renderer against an older packaged shell skips it. */
   setRepresentedFile?(path: string | null): Promise<void>;
+  /** The page's own title strip (title-bar.ts). Optional so a
+   *  renderer against an older packaged shell skips them. */
+  isFullScreen?(): Promise<boolean>;
+  onFullScreenChanged?(handler: (fullScreen: boolean) => void): () => void;
+  setTitleBarOverlay?(colors: { color: string; symbolColor: string }): Promise<void>;
+  setSystemTitleBar?(on: boolean): Promise<void>;
   /** Cross-window dropzone shelf. List returns current items;
    *  add/remove/clear mutate and broadcast via onDropzoneChanged. */
   dropzoneList(): Promise<
@@ -404,7 +426,7 @@ interface ElectronAPI {
   pairingRegenerateKey?(): Promise<{ ownCode: string }>;
   pairingSend?(payload: PairingSendIpc): Promise<{ ok: number; fail: number; authFail?: number; noRelay?: true }>;
   pairingInboxList?(): Promise<PairingInboxItemIpc[]>;
-  pairingInboxRemove?(id: string): Promise<void>;
+  pairingInboxRemove?(id: string, localOnly?: boolean): Promise<void>;
   pairingInboxClear?(): Promise<void>;
   pairingInboxMarkAllRead?(): Promise<void>;
   /** Mark one inbox card read (absent on preloads older than this). */
@@ -444,6 +466,16 @@ interface ElectronAPI {
   }): Promise<PairingConnectResultIpc>;
   pairingAccountStatus?(): Promise<PairingAccountStatusIpc>;
   pairingDisconnectAccount?(): Promise<PairingAccountStatusIpc>;
+  pairingMirrorStatus?(): Promise<PairingMirrorStatusIpc>;
+  pairingMirrorLink?(code: string): Promise<{ ok: boolean; error?: string }>;
+  pairingMirrorUnlink?(): Promise<PairingMirrorStatusIpc>;
+  onPairingMirrorChanged?(handler: (payload: PairingMirrorChangeIpc) => void): () => void;
+  citeModelInfo?(): Promise<CiteModelInfo>;
+  citeModelDownload?(): Promise<{ ok: boolean; error?: string }>;
+  citeModelDelete?(): Promise<{ ok: boolean; error?: string }>;
+  citeModelChat?(payload: CiteModelChatPayload): Promise<CiteModelChatResult>;
+  citeModelUnload?(): Promise<{ wasLoaded: boolean }>;
+  onCiteModelDownloadProgress?(handler: (p: CiteModelDownloadProgress) => void): () => void;
   onPairingEntitlementChanged?(
     handler: (status: PairingAccountStatusIpc & { evicted?: boolean; lapsed?: boolean }) => void,
   ): () => void;
@@ -635,6 +667,40 @@ interface ElectronAPI {
   ): () => void;
 }
 
+/** The downloadable local model behind "Use a local model for cites".
+ *  The main process owns the files and the model server; the renderer
+ *  only asks whether it is installed and hands over request bodies. */
+export interface CiteModelInfo {
+  /** False where no model engine is published for this OS/CPU. */
+  supported: boolean;
+  /** A model is on disk and answers, current or not. */
+  present: boolean;
+  /** The one on disk works and this build pins a newer one. */
+  updateAvailable?: boolean;
+  downloading: boolean;
+  /** What a download would still fetch. */
+  sizeMB: number;
+}
+export interface CiteModelDownloadProgress {
+  part: 'engine' | 'adapter' | 'model';
+  pct: number;
+  receivedMB: number;
+  totalMB: number;
+  verifying: boolean;
+}
+export interface CiteModelChatPayload {
+  /** The chat-completions JSON body, already serialized. */
+  body: string;
+  timeoutMs: number;
+}
+export type CiteModelChatResult =
+  | { ok: true; status: number; body: string; retryAfter: string | null }
+  | {
+      ok: false;
+      error: 'timeout' | 'network' | 'bad-request' | 'not-installed' | 'start-failed';
+      message: string;
+    };
+
 function api(): ElectronAPI {
   const x = (window as unknown as { electronAPI?: ElectronAPI }).electronAPI;
   if (!x) throw new Error('ElectronHost selected but window.electronAPI is missing.');
@@ -702,22 +768,6 @@ export class ElectronHost implements Host {
   }
   async flowStartHost(): Promise<FlowResult> {
     return (await api().flowStartHost?.()) ?? { ok: false, error: 'unsupported' };
-  }
-
-  /** Card-cutter local plugin: pick the engine file / load it from disk
-   *  into the renderer. No-ops gracefully on an older preload. */
-  async cardCutterPickFile(): Promise<string | null> {
-    return (await api().cardCutterPickFile?.()) ?? null;
-  }
-  async cardCutterLoad(
-    enginePath?: string | null,
-  ): Promise<{ ok: boolean; path?: string; error?: string }> {
-    return (
-      (await api().cardCutterLoad?.(enginePath ?? null)) ?? {
-        ok: false,
-        error: 'card-cutter loading unsupported by this build',
-      }
-    );
   }
 
   /** Plugin manager (GitHub install). No-ops gracefully on an older
@@ -1070,6 +1120,19 @@ export class ElectronHost implements Host {
     return api().pickHistoryFile();
   }
 
+  readRoundMode(): Promise<string> {
+    return api().readRoundMode();
+  }
+  applyRoundOp(op: RoundOp): Promise<string> {
+    return api().applyRoundOp(op);
+  }
+  readRoundLog(): Promise<string> {
+    return api().readRoundLog();
+  }
+  onRoundModeChanged(handler: (json: string) => void): () => void {
+    return api().onRoundModeChanged(handler);
+  }
+
   async readLearnStore(): Promise<string | null> {
     return api().readLearnStore();
   }
@@ -1196,6 +1259,26 @@ export class ElectronHost implements Host {
     await api().setRepresentedFile?.(path);
   }
 
+  async isFullScreen(): Promise<boolean> {
+    return (await api().isFullScreen?.()) === true;
+  }
+
+  onFullScreenChanged(handler: (fullScreen: boolean) => void): () => void {
+    return api().onFullScreenChanged?.(handler) ?? (() => {});
+  }
+
+  /** Windows: colors for the system window buttons over the title
+   *  strip. Main ignores it elsewhere. */
+  async setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void> {
+    await api().setTitleBarOverlay?.(colors);
+  }
+
+  /** Mirror the `systemTitleBar` setting to main, which reads it when
+   *  it creates a window. */
+  async setSystemTitleBar(on: boolean): Promise<void> {
+    await api().setSystemTitleBar?.(on);
+  }
+
   async dropzoneList(): Promise<
     Array<{ id: string; label: string; type: string; sliceJson: unknown; createdAt: number }>
   > {
@@ -1271,8 +1354,40 @@ export class ElectronHost implements Host {
     return (await api().pairingInboxList?.()) ?? [];
   }
 
-  async pairingInboxRemove(id: string): Promise<void> {
-    await api().pairingInboxRemove?.(id);
+  /** `localOnly`: off this machine only, kept on a mirrored partner
+   *  (a session invite the user joined here). */
+  async pairingInboxRemove(id: string, localOnly = false): Promise<void> {
+    await api().pairingInboxRemove?.(id, localOnly);
+  }
+
+  /** Whether this desktop build can mirror its inbox with the member's
+   *  other machine (absent on Lite and on shells older than the feature). */
+  pairingMirrorAvailable(): boolean {
+    return typeof api().pairingMirrorStatus === 'function';
+  }
+
+  async pairingMirrorStatus(): Promise<PairingMirrorStatusIpc> {
+    return (
+      (await api().pairingMirrorStatus?.()) ?? {
+        state: 'none',
+        partnerCode: '',
+        partnerLabel: '',
+        paused: false,
+        unavailable: 'off',
+      }
+    );
+  }
+
+  async pairingMirrorLink(code: string): Promise<{ ok: boolean; error?: string }> {
+    return (await api().pairingMirrorLink?.(code)) ?? { ok: false, error: 'off' };
+  }
+
+  async pairingMirrorUnlink(): Promise<void> {
+    await api().pairingMirrorUnlink?.();
+  }
+
+  onPairingMirrorChanged(handler: (payload: PairingMirrorChangeIpc) => void): () => void {
+    return api().onPairingMirrorChanged?.(handler) ?? (() => {});
   }
 
   async pairingInboxClear(): Promise<void> {
@@ -1352,6 +1467,31 @@ export class ElectronHost implements Host {
         email: '',
       }
     );
+  }
+
+  /** Whether this desktop build has the local cite model at all
+   *  (absent on Lite and on shells older than the feature). */
+  citeModelAvailable(): boolean {
+    return typeof api().citeModelChat === 'function';
+  }
+
+  /** Stop the model server now. Resolves whether one was running. */
+  async citeModelUnload(): Promise<boolean> {
+    try {
+      return (await api().citeModelUnload?.())?.wasLoaded === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async citeModelChat(payload: CiteModelChatPayload): Promise<CiteModelChatResult> {
+    const call = api().citeModelChat;
+    if (!call) return { ok: false, error: 'not-installed', message: '' };
+    try {
+      return await call(payload);
+    } catch (e) {
+      return { ok: false, error: 'network', message: e instanceof Error ? e.message : String(e) };
+    }
   }
 
   async pairingDisconnectAccount(): Promise<PairingAccountStatusIpc> {

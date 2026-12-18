@@ -17,6 +17,7 @@ import { notePluginActivation } from '../plugin-permission-requests.js';
 import { onPluginGrantsChanged, pluginHasPermission } from '../plugin-registry.js';
 import { PLUGIN_PANEL_MAX_WIDTH, PLUGIN_PANEL_MIN_WIDTH, settings } from '../settings.js';
 import { clip, type CapabilityContext } from './context.js';
+import { mirrorHiddenToBodyClass } from '../visibility-classes.js';
 
 const PERMISSION = 'ui.panel';
 const TITLE_MAX = 40;
@@ -73,6 +74,8 @@ function clampWidth(px: number): number {
 /** Build the column once. Three-pane mode mounts it in the shell row
  *  (beside the comments column, like a narrow extra slot); single-doc
  *  pins it to the viewport's right edge (CSS). */
+let unmirrorColumn: (() => void) | null = null;
+
 function ensureColumn(): HTMLElement {
   if (column) return column;
   column = document.createElement('aside');
@@ -108,6 +111,9 @@ function ensureColumn(): HTMLElement {
 
   applyWidth(settings.get('pluginPanelWidth'));
   (document.querySelector('.pmd-multi-shell') ?? document.body).append(column);
+  // body.pmd-plugin-panel-open stands in for `body:has(#plugin-panel:not([hidden]))`,
+  // which re-styled the whole document on every `hidden` change anywhere.
+  unmirrorColumn = mirrorHiddenToBodyClass(column, 'pmd-plugin-panel-open');
   unsubscribeGrants ??= onPluginGrantsChanged((id) => {
     if (panels.has(id) && !pluginHasPermission(id, PERMISSION)) removePanel(id);
   });
@@ -298,6 +304,9 @@ export function buildPanelApi(ctx: CapabilityContext): PluginPanelApi | undefine
 
 export function resetPluginPanelsForTests(): void {
   for (const id of [...panels.keys()]) removePanel(id);
+  unmirrorColumn?.();
+  unmirrorColumn = null;
+  document.body.classList.remove('pmd-plugin-panel-open');
   column?.remove();
   column = tabStrip = body = null;
   activeId = null;

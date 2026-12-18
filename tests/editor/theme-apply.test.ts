@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 /**
- * Appearance → <html> attributes (theme-apply.ts): theme, palette,
- * accent, texture, and the "paper document" switch, plus the settings
- * boundary for the new keys.
+ * Appearance → <html> attributes (theme-apply.ts): theme, texture, and
+ * the light/dark match for an image, plus the settings boundary for the
+ * image keys. Palettes and accents are theme tokens now: see
+ * app-theme-extras.test.ts.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   applyAppearance,
-  deriveCustomAccent,
+  applyThemeTokens,
   FALLBACK_TEXTURE_OPACITY,
   MAX_CUSTOM_TEXTURE_OPACITY,
   MAX_TEXTURE_OPACITY,
@@ -21,27 +22,29 @@ import {
   type AppearanceSettings,
 } from '../../src/editor/theme-apply.js';
 import { BLACK, WHITE, contrast, mix, parseCssColor, parseHex } from '../../src/editor/color-math.js';
-import { PALETTE_OPTIONS } from '../../src/editor/theme-options.js';
+import type { ExtendedAppTheme } from '../../src/editor/app-theme-extras.js';
 import { settings, SETTING_METADATA, SETTINGS_DEFAULTS } from '../../src/editor/settings.js';
 
+const NO_THEME: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
 const base: AppearanceSettings = {
   theme: 'light',
   themeAppliesToDocument: false,
-  themePalette: 'default',
-  themeAccent: 'auto',
-  chromeTexture: 'auto',
-  chromeTextureIntensity: 40,
+  appTheme: { ...NO_THEME, textureStrength: 0.4 },
+  customColorOverrides: {},
   chromeTextureFit: 'tile',
-  themeAccentCustom: '#2563eb',
   chromeTextureCustomTones: null,
   chromeTextureMatch: 'bars',
   chromeTextureUncapped: false,
 };
+/** `base` with these theme fields. */
+function tex(extra: Partial<ExtendedAppTheme>): Pick<AppearanceSettings, 'appTheme'> {
+  return { appTheme: { ...base.appTheme, ...extra } };
+}
 const DARK_PHOTO = { darkest: '#050505', lightest: '#5a5a5a' };
 const BRIGHT_PHOTO = { darkest: '#9a9a9a', lightest: '#ffffff' };
 
 function attrs(root: HTMLElement): Record<string, string | null> {
-  const names = ['data-theme', 'data-theme-doc', 'data-palette', 'data-accent', 'data-texture', 'data-doc-paper', 'data-bar-scheme'];
+  const names = ['data-theme', 'data-theme-doc', 'data-texture', 'data-bar-scheme'];
   return Object.fromEntries(names.map((n) => [n, root.getAttribute(n)]));
 }
 
@@ -56,104 +59,96 @@ describe('applyAppearance', () => {
     expect(attrs(root)).toEqual({
       'data-theme': null,
       'data-theme-doc': null,
-      'data-palette': null,
-      'data-accent': null,
       'data-texture': null,
-      'data-doc-paper': null,
       'data-bar-scheme': null,
     });
   });
 
-  it('keeps the pre-existing dark-mode behavior (paper doc unless applied)', () => {
+  it('keeps the dark-mode behavior (paper doc unless applied)', () => {
     applyAppearance({ ...base, theme: 'dark' }, root);
     expect(root.getAttribute('data-theme')).toBe('dark');
     expect(root.getAttribute('data-theme-doc')).toBeNull();
-    expect(root.hasAttribute('data-doc-paper')).toBe(true);
-
     applyAppearance({ ...base, theme: 'dark', themeAppliesToDocument: true }, root);
     expect(root.getAttribute('data-theme-doc')).toBe('dark');
-    expect(root.hasAttribute('data-doc-paper')).toBe(false);
   });
 
-  it('a light palette keeps the document paper unless apply-to-document is on', () => {
-    applyAppearance({ ...base, themePalette: 'sepia' }, root);
-    expect(root.getAttribute('data-palette')).toBe('sepia');
-    expect(root.hasAttribute('data-doc-paper')).toBe(true);
-    expect(root.getAttribute('data-theme-doc')).toBeNull();
-
-    applyAppearance({ ...base, themePalette: 'sepia', themeAppliesToDocument: true }, root);
-    expect(root.hasAttribute('data-doc-paper')).toBe(false);
-    // data-theme-doc stays a dark-only signal (dark band-color rules key off it).
-    expect(root.getAttribute('data-theme-doc')).toBeNull();
-  });
-
-  it('clears palette / accent / texture when switched back', () => {
-    applyAppearance({ ...base, themePalette: 'slate', themeAccent: 'teal', chromeTexture: 'dots' }, root);
-    expect(attrs(root)).toMatchObject({ 'data-palette': 'slate', 'data-accent': 'teal', 'data-texture': 'dots' });
+  it('sets and clears the texture', () => {
+    applyAppearance({ ...base, ...tex({ texture: 'dots' }) }, root);
+    expect(root.getAttribute('data-texture')).toBe('dots');
     applyAppearance(base, root);
-    expect(attrs(root)).toMatchObject({ 'data-palette': null, 'data-accent': null, 'data-texture': null });
+    expect(root.getAttribute('data-texture')).toBeNull();
   });
 
   it('starts from a safe placeholder opacity until the cap is measured', () => {
-    applyAppearance({ ...base, chromeTextureIntensity: 100 }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'dots', textureStrength: 1 }) }, root);
     expect(Number(root.style.getPropertyValue('--pmd-chrome-texture-opacity'))).toBeCloseTo(FALLBACK_TEXTURE_OPACITY);
-    applyAppearance({ ...base, chromeTextureIntensity: 50 }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'dots', textureStrength: 0.5 }) }, root);
     expect(Number(root.style.getPropertyValue('--pmd-chrome-texture-opacity'))).toBeCloseTo(FALLBACK_TEXTURE_OPACITY / 2, 2);
-    applyAppearance({ ...base, chromeTexture: 'custom', chromeTextureFit: 'cover' }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'image' }), chromeTextureFit: 'cover' }, root);
     expect(root.style.getPropertyValue('--pmd-chrome-texture-size')).toBe('cover');
-    applyAppearance({ ...base, chromeTexture: 'grid' }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'grid' }) }, root);
     expect(root.style.getPropertyValue('--pmd-chrome-texture-size')).toBe('');
   });
 
   it('uncapped: 100% means the fixed ceiling, no measuring needed', () => {
-    applyAppearance({ ...base, chromeTexture: 'dots', chromeTextureIntensity: 100, chromeTextureUncapped: true }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'dots', textureStrength: 1 }), chromeTextureUncapped: true }, root);
     expect(Number(root.style.getPropertyValue('--pmd-chrome-texture-opacity'))).toBeCloseTo(MAX_TEXTURE_OPACITY);
-    applyAppearance({ ...base, chromeTexture: 'custom', chromeTextureIntensity: 50, chromeTextureUncapped: true }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'image', textureStrength: 0.5 }), chromeTextureUncapped: true }, root);
     expect(Number(root.style.getPropertyValue('--pmd-chrome-texture-opacity'))).toBeCloseTo(MAX_CUSTOM_TEXTURE_OPACITY / 2, 2);
-    expect(textureCeiling({ chromeTexture: 'auto', themePalette: 'default' })).toBeNull(); // default palette: no texture
-    expect(textureCeiling({ chromeTexture: 'auto', themePalette: 'sepia' })).toBe(MAX_TEXTURE_OPACITY);
+    expect(textureCeiling(tex({}))).toBeNull();
+    expect(textureCeiling(tex({ texture: 'linen' }))).toBe(MAX_TEXTURE_OPACITY);
   });
 
   it('a dark image re-schemes just the bars on a light theme ("Just the bars")', () => {
-    applyAppearance({ ...base, chromeTexture: 'custom', chromeTextureCustomTones: DARK_PHOTO }, root);
+    const img = { ...base, ...tex({ texture: 'image' }) };
+    applyAppearance({ ...img, chromeTextureCustomTones: DARK_PHOTO }, root);
     expect(root.getAttribute('data-bar-scheme')).toBe('dark');
     expect(root.getAttribute('data-theme')).toBeNull();
     // Already dark: nothing to switch.
-    applyAppearance({ ...base, theme: 'dark', chromeTexture: 'custom', chromeTextureCustomTones: DARK_PHOTO }, root);
+    applyAppearance({ ...img, theme: 'dark', chromeTextureCustomTones: DARK_PHOTO }, root);
     expect(root.getAttribute('data-bar-scheme')).toBeNull();
     // A bright image on dark chrome goes the other way.
-    applyAppearance({ ...base, theme: 'dark', chromeTexture: 'custom', chromeTextureCustomTones: BRIGHT_PHOTO }, root);
+    applyAppearance({ ...img, theme: 'dark', chromeTextureCustomTones: BRIGHT_PHOTO }, root);
     expect(root.getAttribute('data-bar-scheme')).toBe('light');
     expect(root.getAttribute('data-theme')).toBe('dark');
   });
 
   it('"Whole interface" flips the page theme instead, keeping the document paper', () => {
-    applyAppearance({ ...base, chromeTexture: 'custom', chromeTextureCustomTones: DARK_PHOTO, chromeTextureMatch: 'interface' }, root);
+    applyAppearance({ ...base, ...tex({ texture: 'image' }), chromeTextureCustomTones: DARK_PHOTO, chromeTextureMatch: 'interface' }, root);
     expect(root.getAttribute('data-theme')).toBe('dark');
+    expect(root.getAttribute('data-theme-doc')).toBeNull();
     expect(root.getAttribute('data-bar-scheme')).toBeNull();
-    expect(root.hasAttribute('data-doc-paper')).toBe(true);
   });
 
-  it('matching is off for "Off", bundled textures, and unmeasured images', () => {
+  it('matching is off for "Off", patterns, and unmeasured images', () => {
     for (const s of [
-      { ...base, chromeTexture: 'custom' as const, chromeTextureCustomTones: DARK_PHOTO, chromeTextureMatch: 'off' as const },
-      { ...base, chromeTexture: 'dots' as const, chromeTextureCustomTones: DARK_PHOTO },
-      { ...base, chromeTexture: 'custom' as const, chromeTextureCustomTones: null },
+      { ...base, ...tex({ texture: 'image' }), chromeTextureCustomTones: DARK_PHOTO, chromeTextureMatch: 'off' as const },
+      { ...base, ...tex({ texture: 'dots' }), chromeTextureCustomTones: DARK_PHOTO },
+      { ...base, ...tex({ texture: 'image' }), chromeTextureCustomTones: null },
     ]) {
       applyAppearance(s, root);
       expect(root.getAttribute('data-bar-scheme')).toBeNull();
       expect(root.getAttribute('data-theme')).toBeNull();
     }
   });
+});
 
-  it('writes the derived custom accent inline, and clears it otherwise', () => {
-    applyAppearance({ ...base, themeAccent: 'custom', themeAccentCustom: '#ffcc00' }, root);
-    expect(root.getAttribute('data-accent')).toBe('custom');
-    const a = deriveCustomAccent('#ffcc00');
-    expect(root.style.getPropertyValue('--pmd-accent-custom')).toBe(a.light);
-    expect(root.style.getPropertyValue('--pmd-accent-custom-dark')).toBe(a.dark);
-    applyAppearance(base, root);
-    expect(root.style.getPropertyValue('--pmd-accent-custom')).toBe('');
+describe('applyThemeTokens (timer popout)', () => {
+  it('writes the theme and overrides inline, and removes what the theme stops setting', () => {
+    const root = document.createElement('html');
+    applyThemeTokens({ ...base, ...tex({ colors: [{ h: 80, c: 0.7 }], palette: 'sepia' }), customColorOverrides: { 'pmd-c-text': '#123456' } }, root);
+    expect(root.style.getPropertyValue('--pmd-c-bg')).toBe('#fbf6ec');
+    expect(root.style.getPropertyValue('--pmd-c-text')).toBe('#123456');
+    applyThemeTokens(base, root);
+    expect(root.style.getPropertyValue('--pmd-c-bg')).toBe('');
+    expect(root.style.getPropertyValue('--pmd-c-text')).toBe('');
+  });
+
+  it('follows the resolved light/dark', () => {
+    const root = document.createElement('html');
+    root.setAttribute('data-theme', 'dark');
+    applyThemeTokens({ ...base, ...tex({ accent: 'teal' }) }, root);
+    expect(root.style.getPropertyValue('--pmd-c-accent')).toBe('#2a9d8f');
   });
 });
 
@@ -164,42 +159,15 @@ describe('imageScheme / resolveScheme', () => {
     // Deep blacks and bright whites: neither helps, so nothing switches.
     expect(imageScheme({ darkest: '#000000', lightest: '#ffffff' })).toBeNull();
     const r = document.createElement('html');
-    applyAppearance({ ...base, chromeTexture: 'custom', chromeTextureCustomTones: { darkest: '#000000', lightest: '#ffffff' } }, r);
+    applyAppearance({ ...base, ...tex({ texture: 'image' }), chromeTextureCustomTones: { darkest: '#000000', lightest: '#ffffff' } }, r);
     expect(r.getAttribute('data-bar-scheme')).toBeNull();
   });
 
   it('only matches a custom image with measured tones', () => {
-    const custom = { ...base, chromeTexture: 'custom' as const, chromeTextureCustomTones: DARK_PHOTO };
+    const custom = { ...base, ...tex({ texture: 'image' }), chromeTextureCustomTones: DARK_PHOTO };
     expect(resolveScheme(custom, false)).toEqual({ dark: false, barScheme: 'dark', imageScheme: 'dark' });
     expect(resolveScheme({ ...custom, chromeTextureMatch: 'interface' }, false)).toEqual({ dark: true, barScheme: null, imageScheme: 'dark' });
     expect(resolveScheme({ ...custom, chromeTextureMatch: 'off' }, false).imageScheme).toBeNull();
-  });
-});
-
-describe('deriveCustomAccent', () => {
-  const lightBgs = PALETTE_OPTIONS.map((p) => parseHex(p.light.bg)!);
-  const darkBgs = PALETTE_OPTIONS.map((p) => parseHex(p.dark.bg)!);
-  it.each(['#2563eb', '#ffcc00', '#ffffff', '#000000', '#00ff00', '#ff00ff', '#7a3fd1', '#1a237e', '#87ceeb'])(
-    '%s meets the preset bar in light and dark',
-    (hex) => {
-      const a = deriveCustomAccent(hex);
-      const l = parseHex(a.light)!;
-      const d = parseHex(a.dark)!;
-      expect(contrast(WHITE, l)).toBeGreaterThanOrEqual(4.5);
-      for (const bg of lightBgs) expect(contrast(l, bg)).toBeGreaterThanOrEqual(3);
-      expect(contrast(WHITE, d)).toBeGreaterThanOrEqual(3);
-      for (const bg of darkBgs) expect(contrast(d, bg)).toBeGreaterThanOrEqual(3);
-    },
-  );
-
-  it('leaves a color that already passes alone, and flags a nudged one', () => {
-    expect(deriveCustomAccent('#2563eb')).toMatchObject({ light: '#2563eb', adjusted: false });
-    const y = deriveCustomAccent('#ffcc00');
-    expect(y.adjusted).toBe(true);
-    // Still recognizably the same hue: red > green > blue, like the pick.
-    const [r, g, b] = parseHex(y.light)!;
-    expect(r).toBeGreaterThan(g);
-    expect(g).toBeGreaterThan(b);
   });
 });
 
@@ -239,65 +207,46 @@ describe('parseCssColor', () => {
 
 describe('appearance settings', () => {
   it('defaults leave the stock look untouched', () => {
-    expect(SETTINGS_DEFAULTS.themePalette).toBe('default');
-    expect(SETTINGS_DEFAULTS.themeAccent).toBe('auto');
-    expect(SETTINGS_DEFAULTS.chromeTexture).toBe('auto');
+    expect(SETTINGS_DEFAULTS.appTheme).toEqual({ colors: [], intensity: 0.5, grain: 0 });
+    for (const key of ['themePalette', 'themeAccent', 'themeAccentCustom', 'chromeTexture', 'chromeTextureIntensity']) {
+      expect(key in SETTINGS_DEFAULTS, key).toBe(false);
+    }
   });
 
-  it('sanitizes unknown values and clamps intensity', () => {
+  it('sanitizes the image keys', () => {
     const before = settings.all();
     try {
       settings.replaceAll({
-        themePalette: 'neon',
-        themeAccent: 42,
-        chromeTexture: 'plaid',
-        chromeTextureIntensity: 900,
         chromeTextureFit: 'stretch',
         chromeTextureCustomRev: 7,
-        themeAccentCustom: 'blue',
         chromeTextureMatch: 'always',
         chromeTextureCustomTones: { darkest: '#00', lightest: 5 },
         chromeTextureUncapped: 'yes',
       });
       expect(settings.get('chromeTextureUncapped')).toBe(false);
-      expect(settings.get('themePalette')).toBe('default');
-      expect(settings.get('themeAccent')).toBe('auto');
-      expect(settings.get('chromeTexture')).toBe('auto');
-      expect(settings.get('chromeTextureIntensity')).toBe(100);
       expect(settings.get('chromeTextureFit')).toBe('tile');
       expect(settings.get('chromeTextureCustomRev')).toBe('');
-      expect(settings.get('themeAccentCustom')).toBe(SETTINGS_DEFAULTS.themeAccentCustom);
       expect(settings.get('chromeTextureMatch')).toBe('bars');
       expect(settings.get('chromeTextureCustomTones')).toBeNull();
 
       settings.replaceAll({
-        themePalette: 'forest',
-        themeAccent: 'custom',
-        themeAccentCustom: '#AABBCC',
-        chromeTexture: 'linen',
-        chromeTextureIntensity: -5,
         chromeTextureMatch: 'interface',
         chromeTextureCustomTones: { darkest: '#0A0A0A', lightest: '#fafafa' },
       });
-      expect(settings.get('themeAccentCustom')).toBe('#aabbcc');
       expect(settings.get('chromeTextureMatch')).toBe('interface');
       expect(settings.get('chromeTextureCustomTones')).toEqual({ darkest: '#0a0a0a', lightest: '#fafafa' });
-      expect(settings.get('themePalette')).toBe('forest');
-      expect(settings.get('themeAccent')).toBe('custom');
-      expect(settings.get('chromeTexture')).toBe('linen');
-      expect(settings.get('chromeTextureIntensity')).toBe(0);
     } finally {
       settings.replaceAll(before);
     }
   });
 
-  it('lists the pickers under Appearance → Theme & chrome', () => {
-    for (const key of ['themePalette', 'themeAccent', 'chromeTexture'] as const) {
-      const meta = SETTING_METADATA.find((m) => m.key === key)!;
-      expect(meta.category).toBe('appearance');
-      expect(meta.section).toBe('Theme & chrome');
-      expect(meta.kind).toBe(key);
-    }
+  it('one Theme colors row under Appearance → Theme & chrome, with the extras findable by search', () => {
+    const meta = SETTING_METADATA.find((m) => m.key === 'appTheme')!;
+    expect(meta.category).toBe('appearance');
+    expect(meta.section).toBe('Theme & chrome');
+    expect(meta.kind).toBe('appTheme');
+    for (const alias of ['palette', 'sepia', 'wallpaper', 'background image']) expect(meta.aliases).toContain(alias);
+    expect(SETTING_METADATA.some((m) => (m.kind as string) === 'themePalette' || (m.kind as string) === 'chromeTexture')).toBe(false);
   });
 
   it('main windows and the timer popout both go through applyAppearance', () => {
@@ -306,7 +255,9 @@ describe('appearance settings', () => {
     expect(index).not.toMatch(/function applyTheme\(/);
     expect(index).toContain('applyAppearance(s)');
     expect(index).toContain('initChromeTexture()');
-    expect(popout).toContain('applyAppearance(settings.all())');
+    expect(index).toContain('generateThemeWithExtras(theme, mode)');
+    expect(popout).toContain('applyAppearance(s)');
+    expect(popout).toContain('applyThemeTokens(s)');
   });
 
   it('themes.css loads after style.css in every page that loads style.css', () => {

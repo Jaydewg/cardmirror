@@ -15,16 +15,19 @@ was found while building desktop features. It's primarily to blame for limited a
   - **Why it matters more now:** `.docx` autosave waits for a 30s idle window. The flush on `visibilitychange` → hidden starts a save that a closing tab probably won't let finish. So more unsaved `.docx` work rests on the crash-recovery journal than with `.cmir`'s 5s debounce.
   - **Fix:** decide on a more robust web policy, for example a shorter `.docx` idle window on web, or a `beforeunload` prompt when a `.docx` has unsaved edits.
 
-## Theming (palettes / accent / textures)
+## Theming (Theme colors + More theme options, 1.21 merge)
 
+- **No theme controls on the mobile layout.**
+  - **What happens:** mobile settings no longer have the Palette and Accent rows. Since the 1.21 merge, palettes and accents live in `appTheme` (upstream's Theme colors plus `src/editor/app-theme-extras.ts`), and mobile settings match upstream, which has no theme row on mobile. A theme chosen on desktop still applies on the phone layout.
+  - **Fix:** add a mobile row for `appTheme` to `src/editor/mobile-settings-ui.ts`, at least the curated palettes and accent presets (`CURATED_PALETTES` / `ACCENT_PRESETS` with `pickPalette`), ideally upstream's picker too.
 - **No background texture on the mobile layout.**
-  - **What happens:** palette and accent appear in mobile settings, but the texture picker doesn't, and the mobile shell's top/bottom bars aren't painted.
+  - **What happens:** the phone layout's top and bottom bars aren't painted with a texture chosen on desktop.
   - **Why:** textures paint `#ribbon`, `#status-bar` and `.pmd-nav-panel` (`src/editor/themes.css`); the phone layout has its own chrome.
-  - **Fix:** add the mobile shell's bars to the texture `::before` selector in `themes.css` and add a `chromeTexture` case to `src/editor/mobile-settings-ui.ts`.
-- **No custom accent or image light/dark match on the mobile layout.**
-  - **What happens:** mobile settings' Accent row offers the presets only; a custom accent chosen on desktop still applies but shows no selected swatch. With a custom image and **Whole interface**, the phone layout also switches theme even though it doesn't draw the image.
-  - **Why:** the mobile Accent row is a plain segment built from `ACCENT_OPTIONS`; `resolveScheme` (`src/editor/theme-apply.ts`) doesn't know which layout is showing.
-  - **Fix:** add a color input to the mobile Accent row; skip the match in `resolveScheme` when the mobile shell is active (or once the mobile bars are textured, keep it).
+  - **Fix:** add the mobile shell's bars to the texture `::before` selector in `themes.css`.
+- **Image light/dark match on the mobile layout.**
+  - **What happens:** with a custom image and **Whole interface**, the phone layout also switches theme even though it doesn't draw the image.
+  - **Why:** `resolveScheme` (`src/editor/theme-apply.ts`) doesn't know which layout is showing.
+  - **Fix:** skip the match in `resolveScheme` when the mobile shell is active (or once the mobile bars are textured, keep it).
 
 
 ## Rebrand / no built-in relay (1.18.30)

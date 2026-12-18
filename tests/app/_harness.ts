@@ -123,7 +123,8 @@ export async function bootApp(opts: BootOptions = {}): Promise<App> {
   const g = globalThis as unknown as Record<string, unknown>;
   g['ResizeObserver'] ??= Observer;
   g['IntersectionObserver'] ??= Observer;
-  if (opts.settings) localStorage.setItem('pmd-settings', JSON.stringify(opts.settings));
+  // The one-time home-tips question would otherwise open over every test.
+  localStorage.setItem('pmd-settings', JSON.stringify({ hasSeenTipsOffer: true, ...opts.settings }));
   if (!opts.renameNotice && BRAND.renamedFrom) {
     // Imported only now: settings.ts reads "had stored settings" when it
     // loads, which must see the `pmd-settings` written just above.

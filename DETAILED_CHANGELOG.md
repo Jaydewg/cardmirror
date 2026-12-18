@@ -5,6 +5,801 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
+## 1.21.1 — 2026-12-16
+
+### Toasts stay clear of the title strip
+
+A toast is placed by the pointer's last known position
+(`src/editor/toast.ts` tracks it with a passive `mousemove` listener).
+The title strip added in 1.21.0 is a window-drag region, and a drag
+region reports no mouse moves to the page. A pointer resting on the
+strip, or one that had not moved in the window yet, therefore left the
+tracked position at or near the window's top edge, and the toast was
+drawn there: underneath the strip, which sits above every other layer.
+
+`showToast` now reads where the strip ends (`#title-bar`'s bottom edge;
+zero when there is no strip: the web app, a system title bar, full
+screen) and never places a toast above that line plus its usual margin.
+The existing clamps to the window's right and bottom edges are
+unchanged.
+
+### Nearly full-window dialogs allow for the title strip
+
+Full-window overlays start under the title strip (`top:
+var(--titlebar-h)`), so the area they center a dialog in is the window
+less the strip. Two dialogs were still sized against the whole window
+(`calc(100vh - 24px)`): the Inbox (`.pmd-inbox-dialog`) and Quick Cards
+(`.pmd-qc-manage-inner`). Each came out taller than its overlay by the
+strip's height and, being centered, overflowed by half of that at the
+top (behind the strip) and half at the bottom (off the window). Both
+now subtract `--titlebar-h`, which is zero wherever there is no strip.
+Dialogs sized as a share of the window (Settings and the rest) were
+never affected. `tests/editor/title-bar.test.ts` fails if a rule is
+again sized to nearly the whole window without the strip.
+
+## 1.21.0 — 2026-12-15
+
+### Theme colors
+
+A new `appTheme` setting (`{ colors: [{ h, c, l? }], intensity, grain }`)
+and a picker for it under Settings → Appearance.
+
+- **Generation** (`src/editor/app-theme.ts`): `generateAppTheme(theme,
+  mode)` derives the interface color tokens from one to three colors, in
+  OKLCH with sRGB gamut clipping, for light and for dark. The first
+  color tints surfaces and text; the accent comes from the second color
+  (or the first, when it is vivid enough to carry one). Every text token
+  has a WCAG contrast floor against its surface, and lightness is moved
+  until the floor is met, so no pick produces unreadable interface text.
+- **Depth** is stored per color (`l`; the standard depth is stored as no
+  value) and shifts that color's surfaces deeper or paler. Presets do
+  not set a depth.
+- **Fade**: with two or three colors the ribbon, status bar and title
+  strip carry a horizontal gradient between them
+  (`--pmd-c-surface-wash`, `background-attachment: fixed`, so the bands
+  line up across elements).
+- **Grain** (`--pmd-c-surface-grain`, `data-theme-grain` on the root):
+  an SVG turbulence texture blended over bare background. Rules in
+  `style.css` keep it off anything that holds text or icons: ribbon
+  buttons are opaque in every state while grain is on, the status bar
+  has none, and the home screen has it only in the margins.
+- **Layering** (`applyColorTokens` in `src/editor/index.ts`): a token
+  resolves to the Accessibility override if there is one, else the
+  generated value, else the stylesheet's. Generated values are written
+  inline on the root, as overrides are.
+- **Document area**: with "Apply theme to the document area" off,
+  `data-custom-theme="chrome"` re-pins the editor's tokens to the
+  stylesheet's paper values, carrying any user override through
+  `--pmd-user-c-*` mirrors. In dark mode, or with the setting on, the
+  document takes the theme too.
+- **Tokens left alone**: highlight colors, status colors, aff/neg and
+  the other semantic tokens are not generated.
+- **Picker** (`src/editor/app-theme-picker.ts`): a hue × vividness
+  field with one handle per color (drag, or arrow keys), add/remove,
+  preset pages (Vivid, Pairs, Trios, Soft, Muted), and Depth, Intensity
+  and Grain sliders. Drags write the setting once per animation frame.
+- Not in the mobile settings sheet yet.
+
+### Color overrides sit on top of the theme
+
+Resetting a row under Accessibility → Color overrides removes the
+override, and the token falls back to the layer below: the theme's
+value when theme colors are set, the built-in one otherwise. The rows'
+swatches and reset buttons refresh when the theme or light/dark mode
+changes. "Default colors" in the picker clears the theme.
+
+### The app's own title strip (macOS, Windows)
+
+- **Main process** (`apps/desktop/src/main.ts`): windows are created
+  with `titleBarStyle: 'hidden'` and a title bar overlay, which hides
+  the system title bar, keeps the system window buttons, and exposes
+  their bounds to the page (Window Controls Overlay). Linux is
+  unchanged.
+- **Page** (`src/editor/title-bar.ts`): when the overlay is present,
+  `#title-bar` is mounted across the top at the height the system
+  reports (`env(titlebar-area-height)`), showing `document.title` and
+  acting as the drag region. `style.css` adds that height to
+  `--ribbon-height`, which the rest of the layout already uses for
+  "where the ribbon ends", so nothing below needed to change. The strip
+  hides in full screen and dims its title while the window is in the
+  background.
+- **Windows button box**: the system draws minimize / maximize / close
+  in a box over the strip's right end. The page sends it a fully
+  transparent color (carrying the matching hue, for a system that draws
+  it opaque anyway) so the strip's fade and grain continue behind the
+  buttons, and a symbol color that follows the theme and dims with the
+  title.
+- **Grain** runs across the strip and fades out behind the title text,
+  feathered on all four sides.
+- **Way back**: "Use the system title bar" is a normal setting,
+  mirrored to `title-bar-pref.json` in the app's data folder because
+  the main process needs it before any window exists. It takes
+  effect on the next start.
+- The web app is unaffected: no overlay, no strip, zero added height.
+
+### Bridge session files survive another copy quitting
+
+Starting a second copy of the desktop app hands off to the running one
+and quits. On its way out the second copy deleted the session files
+companion apps use to find CardMirror
+(`cardmirror-bridge/cardmirror.session.json` and the legacy
+`fast-paste-bridge.json`), although they described the first copy. A
+quitting process now reads the file first and leaves it if it names
+another process that is still running
+(`removeSessionFileUnlessHeld` in `apps/desktop/src/bridge-handshake.ts`).
+
+## 1.20.2 — 2026-12-13
+
+### Local cite model: retrained adapter (version 3)
+
+Contributed by Tyler Vergho (@tvergho): a retrained adapter for the same
+base model and engine build, a compact instruction it was trained under
+(`LOCAL_CITE_PROMPT`, now carrying today's date), and rewritten pre- and
+post-processing in `src/editor/ai/local-cite.ts`.
+
+- **Same reply format as the cloud path.** The model now writes the
+  `[[CITE]]` / `[[TOKENS]]` / `[[END]]` block, parsed by
+  `parseCiteResponse`; the cite marks come from the model and are
+  checked against the cite, not derived from the lead.
+- **`cleanLocalCiteInput`** runs on the selection before the model sees
+  it: HTML entities decoded, smart quotes straightened, PDF soft hyphens
+  rejoined, invisible characters and non-breaking spaces removed.
+- **`finishLocalCiteBlock`** runs on the reply: honorifics stripped from
+  the lead, full dates normalized to MM/DD/YYYY outside quoted titles
+  and links, all-caps titles re-cased with known acronyms kept, the
+  input's own URL/DOI restored, bare trailing initials after the link trimmed,
+  one-edit copy typos repaired from the input, and the short date in the
+  lead and marks corrected against the body date (m/d within a month,
+  one digit for 2001–2009, four before 1950).
+- **Refusals** (the user's cite is left unchanged): a reply that is not
+  "Name Date, …"; an author word that is not in the input's text (a name
+  that only appears inside the link does not count); a lead year or a
+  four-digit year in the body that the input does not show; a reply
+  with no mark that is found in the cite. Marks not found in the cite
+  are dropped.
+- **Guards added during review:** an issue or page number before a
+  month is not read as a day ("No. 3 March 2019"); an "accessed" date is
+  removed unless the input mentions one (the model sometimes writes
+  today's date, which is in its instruction); a doubled apostrophe the
+  input does not have is undone.
+- **Cost:** the adapter is 38 MB (was 13 MB) and a cite takes about
+  0.3 s longer, mostly the extra marks block.
+- A custom cite prompt still does not apply to the local model.
+
+### Model updates without an interruption
+
+A build pins exact versions of the cite adapter, the engine build and
+the base model. A build that pinned something newer used to treat the
+model as not installed until the new files were downloaded.
+
+- **`earlierSet` / `pinnedSet`** (`apps/desktop/src/cite-model/runtime.ts`):
+  the server runs on the pinned set once it is complete, and until then
+  on what an earlier build left — each piece the earlier one where there
+  is one, the pinned one where it did not change. A first download cut
+  short is still "not installed".
+- **`base.json`** beside each installed adapter records the base model
+  file it loads on, so an adapter kept in use across a base change still
+  finds its base. Adapters installed before the note use the first base.
+- **Cleanup** (`retireEarlier`) runs when the pinned set is complete and
+  no request is in flight: a server still on the earlier files is
+  stopped, then older adapter and engine folders (and a superseded base
+  file) are removed. The next request starts a server on the new set.
+- **Model update pills** (`apps/desktop/src/model-update-chip.ts`,
+  `src/editor/model-update-chip.ts`): main holds one pill per model, by
+  id, and broadcasts the list; the editor renders them after the
+  app-update chip in the status bar and after the home screen's copy.
+  States are `available` (click downloads) and `downloading` (percent).
+  A failed download from the pill shows a dialog and the pill returns.
+- The Settings row shows the same state with a "Download update" button.
+
+## 1.20.1 — 2026-12-13
+
+### Contributed fixes (Ethan Wu, @EthanWu1)
+
+Nine small changes taken from `EthanWu1/cardmirror`, each with its own
+test; his commits are kept as written.
+
+- **Search phrase tiers** (`file-search.ts` `matchTier`): two tiers
+  between prefix and word-start for the query's words together and in
+  order (at a word start, then anywhere). Multi-word queries only.
+- **Search palette placement** (`paletteHorizontalPlacement`): same
+  centring and width, then clamped 8px inside the window.
+- **Stale outline rows** (`NavigationPanel.liveEntry`): a row's `pos` is
+  trusted only while the heading there still carries the row's id;
+  otherwise the id is looked up in the live doc, and the action is a
+  no-op when it is gone. Covers Delete, Cut, Copy, Select, live view and
+  linked copy creation, and nav drags.
+- **Synced headings fold without painting**
+  (`NavigationPanel.foldSyncedHeadings`): a sync-origin transaction that
+  cannot have added a heading skips the heading walk; one that can folds
+  only the headings it carried and leaves the paint to the debounced
+  update already queued.
+- **`body.pmd-comments-open`** replaces three
+  `body:has(#comments-column:not([hidden]))` rules, which made Chromium
+  re-style the body subtree on every `hidden` change anywhere
+  (`visibility-classes.ts` mirrors the attribute with a
+  MutationObserver).
+- **Cite and emphasis marks are stripped from structural textblocks**
+  (tag, analytic, pocket, hat, block, undertag) by the named-style
+  normalizer, live and in the static helper the importer and HTML paste
+  use.
+- **Maximum wait on the heavy update** (`scheduleIdle(cb, delay, prev,
+  maxWait)`): a caller that passes the handle it replaces keeps that
+  burst's deadline (1s). Changed from the contributed version: the
+  single-pane and three-pane heavy updates and
+  `CommentsColumn.scheduleRender` pass `prev` ONLY for a burst that
+  includes a sync-origin (partner) transaction. A burst of local typing
+  passes none and waits for a real pause, as before: this work is the
+  dominant per-edit cost on a large document and was moved off the
+  typing path on purpose.
+- **Reading-view overlays** live on the slot body, not in the view.
+  `disposeReaderView(view)` (no dispatch) now runs before `view.destroy()`
+  on both three-pane close paths and in single-doc `mountView`, which
+  also clears `readerViewOn` so the button matches the new document;
+  `ReaderController.reattach()` re-homes the overlays when a document
+  moves slots; `relayout()` hides them once the strip is gone.
+- **Reference relay (`relay/server.py`)**: a stream opened with a `sid`
+  the room already holds evicts that older stream before the cap check
+  (`_room_stream_owners`), and any one room stream closes after
+  `MAX_STREAM_LIFETIME_SECONDS` (default 1800, 0 disables).
+  `relay/test_server.py` runs the endpoint in a real uvicorn against
+  SQLite. The production relay is separate code and already replaced a
+  same-`sid` stream; it has no lifetime cap and none was added.
+
+### Fixed: a launch that lands on the wrong edition is passed to the running one
+
+- Editions that share a data folder exclude each other through the
+  single-instance lock, but Electron only forwards a launch between
+  two runs of the SAME program. A file associated with the edition that
+  was not running was dropped: on Windows the two do not see each other
+  as the same application, and on macOS the path arrives as an
+  `open-file` event that a refused process never receives (a process
+  whose `requestSingleInstanceLock()` fails never becomes ready; checked
+  with a minimal app).
+- `apps/desktop/src/instance-handoff.ts`. The lock holder writes
+  `running-instance.json` (its program path, and whether it is
+  packaged) into the data folder. A process that finds a different,
+  packaged program recorded starts that program with the file, then
+  quits; that start is same-program, so the usual `second-instance` /
+  `open-file` path delivers it.
+  - Windows, Linux: after the lock is refused, with the file from argv.
+  - macOS: decided BEFORE asking for the lock (`holderAlive` reads the
+    pid from the `SingletonLock` link). The process moves `userData`
+    and `sessionData` to a scratch folder in the temp directory so it
+    can finish launching without touching the shared profile, takes
+    `open-file`, runs `open -a <bundle> <file>`, and quits. Scratch
+    folders are removed on exit and swept on the next normal start.
+  - A development run is never a target (it cannot be started by path).
+- Tried for real on macOS with two packaged copies on a throwaway data
+  folder: with a file, and with none (the running copy comes forward).
+  Not run on Windows or Linux.
+
+## 1.20.0 — 2026-12-13
+
+### Changed: home-screen greeting
+
+- The tagline under the app's name is picked from `HOME_GREETINGS`
+  (`src/editor/home-greetings.ts`, sixteen lines, the old instruction
+  among them) by `pickHomeGreeting`, once when the home screen is built
+  and again on every `show()`. It never repeats the one it replaces. No
+  setting, and nothing depends on the time or date.
+
+### Added: Downfile (experimental)
+
+- Released as experimental. It depends on the copy keeping roughly the
+  canon's structure: without shared ids, a renamed heading or a card
+  that was both retagged and recut has nothing exact to pair on and
+  shows as added plus only-yours.
+
+- **Comparison** (`src/editor/downfile/downfile-diff.ts`), pure and
+  two-way. Each document is its sequence of top-level nodes (headings,
+  cards, analytic units, loose blocks; empty paragraphs skipped). Items
+  pair by permanent id, then kind + tag + cite, then cite + body, then
+  whole text, first with first among equal keys, never on similarity.
+  Changes: `added` (a run of unpaired canon items, anchored after the
+  partner of the nearest earlier paired canon item), `removed` (a run
+  of unpaired items of yours), `changed` (words differ), `format` (words
+  equal, mark fingerprint differs), `moved` (pairs off the longest
+  increasing subsequence of partner positions, grouped while they stay
+  adjacent in both). `wordDiff` marks the differing words of a changed
+  pair (LCS over the trimmed middle, capped at 4M cells).
+- **Apply** (`downfile-apply.ts`): one transaction per change. Canon
+  content keeps its ids. Keep-both gives your old version a new id and
+  inserts the canon's after it, so the pair is then identical and your
+  version reads as "only in your copy".
+- **Session** (`downfile-session.ts`): recomputes 350 ms after any edit
+  to your copy, holds dismissed keys for the window's life, and
+  `acceptAll` never applies `removed`, even when asked for by kind.
+- **Window.** `host:spawn-window` takes `downfile: {fromPath,
+  fromName}`; main loads the renderer with `#downfile`, claims the
+  canon's path for the new window alongside the copy's, and leaves
+  Downfile windows open when a switch to the three-pane workspace
+  closes the others. In the renderer `IS_DOWNFILE_WINDOW` forces the
+  single-document layout regardless of `multiDocWorkspace`, and the
+  window's document is never registered as a speech target, cannot
+  start or join a session, and refuses open / new / home. The canon is
+  mounted with `mountVersionPreview` (its outline is a real read-only
+  `NavigationPanel`); CSS moves your copy's outline, editor and status
+  bar to the right half and hides the pill tray.
+- **Markers** (`downfile-plugin.ts`): a plugin in every editor's list
+  (inert without a session) and one in the canon pane draw node tints,
+  word marks and an action bar per change from the session.
+- **Outlines** (`downfile-nav.ts`): marks the rows NavigationPanel has
+  drawn (by their `data-pos`) with the row's own difference and, on
+  headings, a per-kind count of the differences in the section; a
+  MutationObserver re-marks after the panel redraws. NavigationPanel
+  itself is untouched.
+- Not built: remembering a previous sync, fuzzy matching, and merging
+  the canon's words into a card while keeping your formatting (tried
+  and removed: canon-only words arrived unformatted, which was not
+  what was wanted).
+
+### Added: Check for CardMirror Updates command
+
+- `checkForUpdates` (unbound; desktop, not Lite) runs the same check as
+  the Settings button. Both now go through `update-check.ts`
+  (`checkForUpdatesNow`), which reports the outcome in a toast and joins
+  a check already in flight.
+
+### Added: Round Mode
+
+- **Ledger** (`src/editor/round-mode/round-store.ts`): a small state
+  (`active: {id, startedAt, count, head} | null`, `past: [{startedAt,
+  endedAt}]`) kept apart from the settings store, so a settings import,
+  reset or sync cannot end a round, plus a log of JSON lines. Each
+  record is chained: `head(n) = sha256(head(n-1) + "\n" + line(n))`,
+  seeded from the round id and start time. `verifyRoundLog` recomputes
+  it; a cut, edited or reordered log fails. Operations: `start`, `stop`
+  (clears the log, appends to `past`), `append` (optionally `once`-keyed,
+  written a single time per round), `clear-past`.
+- **Owners.** Desktop: `apps/desktop/src/round-mode-owner.ts` in the
+  main process (bundled like the learn-store owner) writes
+  `round-mode.json` and `round-mode-log.jsonl` under userData, serializes
+  operations, appends the record before writing the state that counts it
+  and adopts an uncounted record on load (a crash between the two), and
+  notes a `launch` when the app starts during a round. Web: `browser-host`
+  keeps both in localStorage under a Web Lock. Windows mirror the state
+  (`round-mode.ts`) and send operations in order.
+- **AI block.** `callLlm` refuses Ask AI, Repair Text, AI translation,
+  the image tools and flashcard drafting with `LlmError` kind
+  `round-mode`; `aiGateToast` says so before a feature opens its own
+  prompt. The gate works by request route (`LlmRoute`), checked in the
+  one function every request passes through. User-facing text names
+  what is blocked, feature by feature.
+- **Session log** (`round-mode/session-log.ts`), attached in
+  `installSeams`. A plugin watches the binding's remote transactions
+  (sync meta `non-local-updates` with Loro's event `by: 'import'`),
+  reads added/removed text and mark changes off the steps, and attributes
+  them to whichever peers' version-vector counters advanced since the
+  last look; a document open in several views therefore records once.
+  Bursts by the same people under the same heading merge (3 s idle, 15 s
+  cap). Excerpts are capped at 200 characters. Local edits are never
+  recorded.
+- **Identity.** Each client writes `who:<peer id>` = machine id +
+  display name into the session's `meta` map on attach (spectators
+  excepted). The machine id is the routing id of the personal code
+  (first 16 bytes of the SHA-256 of the public key), so the relay sees
+  nothing and no per-edit bytes are added. The log records declarations
+  as first seen and flags one that changes. The report matches machine
+  ids against local contacts and prints the contact's name and full
+  code on a match. The `meta` subscriber now re-adopts the shared title
+  only when the title itself changed, since declarations also land
+  there; older clients re-adopt on any `meta` change, which resets a
+  locally renamed joiner's title when someone joins.
+- **Cards.** `inbox-store` records items received during the round
+  (once per item id, since every window sees the inbox); `relayClient.send`
+  records sends that reached at least one recipient. Sender names and
+  codes are the sender's own claim.
+- **UI** (`round-mode/round-mode-ui.ts`): a shield button in a column of its
+  own at the left of the right-hand grid's first row (solid red while on;
+  tooltip with start time and elapsed), both confirmations (the stop one carries a
+  highlighted deletion warning via `promptForChoice`'s new `emphasis`
+  and offers the export first), the Settings → General section, and
+  `toggleRoundMode` / `exportRoundModeLog` commands (the export is
+  available only while a round is on). Setting `hideRoundModeButton`
+  (Appearance) hides the button only while Round Mode is off.
+- **Report** (`round-mode/round-report.ts`): people, files, cards,
+  launches, timeline, verification block with the raw records, then past
+  rounds last.
+- Not in Lite. Catch-up edits are recorded only once the document is on
+  screen; a session's content as it stood when first joined is not an
+  edit and is not logged.
+
+### Fixed: "Highlight underlined text only" dropped underlined punctuation
+
+- Since the 2026-10-29 change `restrictToUnderlinedText` treated every non-word
+  character as gap content that was never kept on its own, with one
+  rescue (an underlined dash joining two kept words). The gap bridger
+  only fills `. , ; : ? ( ) !` and spaces, so quotes, `%` and most other
+  symbols could not be painted: in a sweep they were dropped, and
+  selecting one alone left the command nothing to paint.
+- Now punctuation and symbols are judged on their own: kept when
+  underlined (or emphasized), regardless of the words beside them. The
+  emphasized-subset rule applies to letters only, so the comma after
+  `United` with only `U` emphasized is painted. The dash rescue is gone,
+  subsumed. Whitespace is still never kept.
+- A tick (`'` or `’`) is a word character only between two letters or
+  digits; around a word it is a quote mark and follows the punctuation
+  rule, so the subset rule no longer drops it.
+- Bridger: after a filtered paint, `forEachGap` runs with `anyEdge`, where
+  any character that is neither whitespace nor a gap char bounds a gap.
+  Without it the space after a painted `%` or beside a painted spaced
+  dash stayed bare, because those are not in the matcher's word class.
+  Unfiltered paints and Fix Formatting Gaps are unchanged.
+
+### Added: per-row remove on Recent and Recent exports
+
+- Home-screen file rows are now a wrapper holding the open button and
+  an ✕ (the sessions list's `pmd-home-session-forget`). The ✕ calls
+  `forgetRecent` / `forgetRecentExport` (`recents-store.ts`), which
+  drop the entry from that one list by the store's own same-file rule
+  (path, or filename for a browser entry with no path). Unlike
+  `removeRecent`, which prunes a file that failed to open from both
+  lists, these leave the other list alone. Browser entries that cannot
+  be reopened get an ✕ too.
+
+### Added: home-screen tips
+
+- `home-tips.ts` builds a carousel mounted under the home screen's
+  primary actions: previous / next (wrapping), a "Tip x of y" counter,
+  and a check button that appends the tip's id to `homeTipsDismissed`.
+  It starts on a random tip and hides itself when tips are off or none
+  are left. Tips live in `home-tips-data.ts`, each with a `level`
+  (1 basics, 2 debate-editor basics, 3 CardMirror-specific) and an
+  optional `needs` (`desktop`, `ai`, `collab`) that hides it where the
+  feature is absent. Keys are written `{Mod-Shift-S}` and rendered per
+  platform.
+- Setting `homeTips` (General → Workspace): `text-editors` (levels 1–3),
+  `debate-editors` (2–3), `cardmirror` (3, the default until the question
+  is answered) or `off`. The row also restores checked-off tips.
+- `home-tips-offer.ts` asks once per profile, in the same small prompt as the window-keys offer (`hasSeenTipsOffer`), on
+  every platform's desktop layout, after the UI tour when one is coming.
+  The macOS window-keys offer now waits on it, so a profile owed both
+  sees tips first. "Ask me next time" leaves the flag unset. The three
+  new keys are excluded from the fresh-profile heuristic
+  (`hasCustomizedSettings`).
+- `promptForChoice` gains `buttonsFromLeft`: the button row starts at
+  the left and wraps, with the cancel button after the choices. Both
+  the tips question and the window-keys offer use it. The left and
+  right arrow keys step the carousel through the home screen's key
+  handler, under the same stand-down rules as its number keys.
+
+### Added: rebindable pickup chord
+
+- New setting `editorPickupChord` (Keyboard tab, kind `pickupChord`),
+  stored as `+`-joined tokens (`pickup-chord.ts`): `mod`, or explicit
+  `ctrl` / `meta`, then `shift`, `alt`. Presets are `mod+shift+alt`
+  (default, the old hard-coded chord), `mod+alt` and `mod+shift`; any
+  other value is a custom chord, edited with one checkbox per modifier
+  under a collision warning. Custom chords spell the platform key out
+  rather than using `mod`, so they never read back as a preset.
+- A custom chord may end with `key:<KeyboardEvent.code>`, recorded by
+  pressing the key. The drag surface's key listeners moved to the capture
+  phase so that key is claimed (default prevented, propagation stopped)
+  before the editor types it or a shortcut on it fires; once claimed it
+  stays claimed until keyup, so releasing the modifiers first types
+  nothing. It is not claimed inside form fields or with Drag to rearrange
+  off. A chord always keeps at least one modifier.
+- Matching is now exact: the chord is held only while its keys and no
+  other modifier are down, which keeps a two-key chord quiet during a
+  three-key shortcut. AltGr (reported as Ctrl+Alt on Windows) never
+  counts, via `getModifierState('AltGraph')`.
+
+### Fixed: Select Speech Document stuck open
+
+- `openSelectSpeechDocModal` awaited `host.listDocs()` before it recorded
+  the overlay, so a second call in that gap (a repeated shortcut, a double
+  click) built a second overlay. Module state tracked only the later one;
+  every close path goes through that state, so the earlier overlay stayed
+  on screen with dead controls. An `opening` flag now covers the gap.
+  Regression test: `tests/editor/select-speech-doc-modal.test.ts`.
+
+## 1.19.0 — 2026-12-12
+
+### Added: downloadable local model for the cite tools (desktop)
+
+- **Routing.** `LlmRequest.route: 'cite'` marks cite calls;
+  `usesLocalModel(route)` sends them to the local model when
+  `aiLocalCites` is on and the desktop host has the channel. Every other
+  call, and cite calls on the web app, stay on the selected provider.
+  `aiGateToast('cite')` skips the API-key check on the local route.
+- **The model.** A 2B-parameter base model (Qwen3.5-2B, Apache-2.0,
+  8-bit GGUF) plus a 13 MB LoRA adapter fine-tuned on
+  pairs of the same article cited two ways, so it writes the built-in
+  style directly under one fixed instruction (`LOCAL_CITE_PROMPT`). A
+  custom cite prompt therefore does not apply on this path.
+- **Finishing (`ai/local-cite.ts`, pure).** `finishLocalCite` copies the
+  URL from the input instead of trusting a retyped one, drops honorifics
+  from the author lead, applies the month/day short date for something
+  published in the last month, derives the cite-mark tokens, and throws
+  (cite left unchanged) when the reply names an author or a year that is
+  not in the selected text or is not a cite in the expected form.
+- **Download (`apps/desktop/src/cite-model/`).** Three pinned files,
+  none in the installer: the base model into `userData/text-models`
+  (a folder meant to be shared by any local-model feature), the adapter
+  into `cite-adapter/<version>`, and llama.cpp's server for the host
+  platform into `cite-engine/<build>`. Each is SHA-256 pinned; downloads
+  write to `.part`, resume with a `Range` request, and are renamed into
+  place only after the checksum matches. Older adapter versions and
+  engine builds are swept.
+- **Server.** Main starts the server on a free loopback port on the
+  first request, waits for `/health`, forwards chat completions, and
+  stops it after ten idle minutes and on quit. The renderer never sees
+  an address. The unbound `unloadLocalCiteModel` command stops it on
+  demand (`host:cite-model-unload`) and toasts whether it was loaded.
+- **Settings.** `aiLocalCites` (toggle) and the **Local cite model**
+  download/delete row, both desktop-only and hidden in Lite, which
+  registers none of the IPC.
+- Tests: `tests/editor/local-cite.test.ts`,
+  `tests/editor/local-cite-model.test.ts`,
+  `tests/desktop/cite-model-runtime.test.ts`,
+  `tests/desktop/local-llm.test.ts`.
+
+### Added: choice of how the nav pane shows a long heading
+
+- **Setting.** `navLongHeadings: 'end' | 'middle' | 'wrap'` (default
+  `'end'`, the previous behavior), a three-button row under Appearance →
+  Nav pane & indicators. `index.ts` resolves it into
+  `html.pmd-nav-long-middle` / `html.pmd-nav-long-wrap`, so every nav
+  pane (single-pane and the multi-pane shell) follows it.
+- **Middle.** `fillNavLabel` (nav-panel.ts) lays the label out as a head
+  span and a tail span holding the last `NAV_LABEL_TAIL_CHARS` (7)
+  non-blank characters (`navLabelTailStart`; blanks inside and after
+  ride along uncounted). The head shrinks into an ellipsis and the tail never
+  shrinks, so CSS does the truncation: nothing is measured, the pane can
+  be resized freely, and a heading that fits shows whole. A find hit's
+  `<mark>` is split across the seam when it straddles it; the label's
+  `textContent` is unchanged.
+- **Wrap.** `white-space: normal` on the label; rows were already of
+  variable height (drag, scroll-follow and the rails all measure).
+- **Scope.** Pocket, hat and block rows only (`NAV_LONG_HEADING_TYPES`
+  for the split, the row's `pmd-nav-type-*` class for the wrap rule).
+  Tags and analytics always cut off at the end.
+- **Mobile.** Unaffected: the mobile outline keeps its three-line clamp
+  and the rules are scoped to `body:not(.pmd-mobile)`.
+- Tests: `tests/editor/nav-long-headings.test.ts`.
+
+### Added: inbox mirroring between a member's two machines (desktop)
+
+- **Shape.** `apps/desktop/src/pairing-mirror.ts` holds every decision
+  and touches no Electron, network or file API; `pairing-ipc.ts` gives
+  it a send function, a same-account check and the inbox. Two engines
+  and a pretend relay are the test rig.
+- **Linking.** The user pastes the other machine's pairing code. Each
+  machine asks the relay, independently, whether that code's machine is
+  bound to its own member (`POST /relay/mirror/check`, entitlement +
+  routing header; the relay answers about one routing code and lists
+  nothing). Then `hello` → `accept` → `ack`, each side contributing half
+  of a secret sealed to the other; the link key is the HKDF of both.
+  Pairing messages are sealed but anonymous, so the sender code in one
+  is only a claim: the handshake never trusts it (a hello "from" a
+  machine that did not send it is answered to the real machine, which
+  ignores it, and the half-made link expires after three hours). Every
+  later mirror message carries an HMAC under the link key. A machine
+  with an active mirror refuses a second.
+- **State, not events.** The relay keeps a message three hours, so
+  nothing depends on one arriving. Each machine sends a summary (every
+  item's state, tombstones, locally hidden ids) when the link comes up,
+  when its stream reconnects, and every 30 minutes; the receiver merges
+  it, answers with its own, asks for the items it lacks and sends the
+  ones the other lacks. Changes also go out as they happen. Merges are
+  idempotent, so duplicates and reordering are harmless.
+- **Merge rules.** Items keep the id the first machine gave them. Each
+  of archive, note, tags and subject carries a per-machine counter
+  (a two-entry version vector), so "changed apart" is decided by
+  counting: delete always wins (tombstones kept 180 days); archive wins
+  a tie; read wins; two notes are joined with a divider, in the same
+  order on both machines (one that already contains the other is kept
+  as is); tag lists are combined; the later subject wins (the only rule
+  that reads the clock). The note limit rises from 4,000 to 20,000
+  characters so two joined notes are not cut.
+- **Joined invites.** Joining a session removes its invite locally
+  (`inboxStore.remove(id, { localOnly: true })`): hidden on that
+  machine, not deleted, so the other keeps it.
+- **Account.** Mirror POSTs carry `X-CardMirror-Mirror`; the relay
+  refuses one whose recipient is not a live seat of the sender's member
+  (403 `mirrorNotSameAccount`) and the client ends the link. Disconnect
+  and Regenerate tell the partner first; an evicted machine drops its
+  link; a lapsed membership only pauses sending (the existing grace
+  applies) and the link catches up afterwards. Official relay only:
+  a self-hosted relay has no accounts, and `relay/server.py` is
+  unchanged.
+- **Compatibility.** A mirror message has no `item`, so a build without
+  mirroring drops it silently. An unmirrored inbox file is byte-for-byte
+  what it was (versions are written only once a link exists). The web
+  mailbox is untouched.
+- Tests: `tests/desktop/pairing-mirror.test.ts`,
+  `tests/editor/pairing-mirror-ui.test.ts`.
+
+### Added: Leave and End buttons in the Send pill
+
+- **Why.** Ending or leaving a session was reachable only through the
+  End or Leave Collaboration Session command.
+- **What.** A live session adds an exit column to the Send pill's
+  actions row, between the copy grid and the gear column
+  (`.pmd-send-actions-exit`): Leave beside Copy edit link, End beside
+  Copy view link. Click-open only, like the gear. Roles come from a new
+  hook (`collabActiveRole`): a host sees both; a participant or
+  spectator sees Leave alone (titled "Stop watching this session" for a
+  spectator), which fills the column.
+- **Host leave.** `leaveSessionKeepRunningFlow` (collab-ui.ts) is new as
+  a standalone action: confirm, then the same keep-resumable path that
+  closing a co-edited document takes (`closeKeepResumableSession`:
+  disconnect, verified persist of the record, teardown keeping it). The
+  room stays up; the host resumes from the Sessions list. For other
+  roles it defers to `endSessionFlow`. End is `endSessionFlow` unchanged.
+- Tests: `tests/editor/send-pill-actions.test.ts`.
+
+### Changed: saving moves a file to the top of recents
+
+- Recents were written on open, Save As and exports only
+  (`recordRecent`). An in-place save and an autosave never touched the
+  list, so it meant "recently opened".
+- `recordRecentSave(file, { auto })` (recents-store.ts): a manual save
+  always moves the file to the top; an autosave does at most once per
+  `AUTOSAVE_RECENT_INTERVAL_MS` (5 minutes) per file and writes nothing
+  when the file is already first. Called from the manual save and forced
+  overwrite paths (index.ts) and from both `onAutosaved` handlers
+  (single-doc and each three-pane record).
+- The cap stays at 10. `lastOpenedAt` keeps its name and now means the
+  last time the entry moved to the top.
+- **Exports.** The three derived-copy paths (custom Save As copy, the
+  silent send/read export, marked cards) called `recordRecent` "so the
+  file is reachable", spending places on the list of ten. They now call
+  `recordRecentExport`: a second list (`pmd-recent-exports`, cap
+  `MAX_RECENT_EXPORTS` = 5) with its own subscribers and storage-event
+  sync. The home screen shows it as **Recent exports** below Sessions
+  (hidden while empty, its own Clear), with the same rows and reopen
+  callback as Recent. `removeRecent` prunes a missing file from both.
+  Not added to the native Open Recent menu.
+- Tests: `tests/editor/recents-store.test.ts`,
+  `tests/editor/home-screen-exports.test.ts`.
+
+### Fixed: undo of a multi-move reorder in a session (PR #124, @Jaydewg)
+
+- **Cause.** Loro's UndoManager cannot undo a step holding two or more
+  moves on a MovableList: it loses items or panics, after which every
+  call on the doc fails. Alphabetize, then Ctrl+Z, hit it.
+- **Fix (the PR).** The binding commits one move per undo step
+  (`cardmirrorMove`) and tags a sync's steps as a group; undo and redo
+  pop the whole group in one keypress (`cardmirrorPopGroup`); the undo
+  guard keeps the manager from merging the steps back together.
+- **Freeze (added on top).** Undoing the move of a card a partner has
+  deleted leaves a hollow slot (next entry). While it is in the list
+  Loro's `undo()` answers true, changes nothing and stays on the stack,
+  so the group loop never ended. `cardmirrorRegisterUndoStepHook` runs
+  the guard's sweep BETWEEN the group's steps, and the loop gives up
+  after eight steps in a row that move no frontier.
+- **Ceiling.** One step per move means a reorder longer than the stack
+  can only be half undone, and undo costs more than linearly (test rig,
+  shuffled cards, Alphabetize then one undo: 100 in 0.3 s, 200 in
+  1.2 s, 300 in about 5 s, 400 in 14 s, 800 in over two minutes).
+  `SESSION_MAX_REORDER_MOVES = 300`; `SESSION_UNDO_STEPS = 400`, so a
+  full-size reorder survives the next hundred steps. A sync planning
+  more moves is written as one commit under an excluded origin (not
+  recorded for undo).
+- **Asking first.** `collab/reorder-moves.ts` computes the move count of
+  a pure top-level reorder from the two documents (span minus longest
+  increasing subsequence, the binding's own plan; a test compares the
+  two). The guard's `filterTransaction` holds an over-ceiling edit and
+  the app shows a confirm; confirmed, it is re-dispatched; declined, it
+  never happens; if the document moved on meanwhile, the user is told
+  to run it again. Reorders the estimate does not cover (mixed with
+  inserts or deletes, or nested) keep a notice after the fact.
+- **Aged-out groups.** A group whose oldest steps have left the stack is
+  detected on pop (fewer steps than it was pushed as), put back and
+  refused, instead of restoring only the tail of the reorder.
+- Not addressed: the per-step cost itself (unprofiled).
+- Tests: `tests/collab/move-undo-group.test.ts`,
+  `tests/collab/undo-chain.test.ts`.
+
+### Fixed: session invitation layout in the Inbox
+
+- The Join button carried `pmd-bulk-btn-primary`, which is
+  `width: 100%` (it is the bottom action of narrow dialogs), plus a
+  1.5rem left margin, so it overflowed the framed pane on the right. The
+  one-line summary also appeared in the header, the pane and the row.
+- The pane now holds one centered card (`.pmd-inbox-invite-card`): kind
+  (co-editing or view-only), the document's name, the sender, a line on
+  what joining means, and the button at its label's width. The header
+  line keeps the summary.
+- The Notes hint no longer says notes are saved "on this machine", which
+  inbox mirroring made untrue.
+- Tests: `tests/editor/inbox-modal.test.ts`.
+
+### Fixed: a hollow list slot after undoing a move in a session
+
+- **Cause (Loro 1.13.9, reproduced with the bare library).** Undoing a
+  MovableList move puts the item back at its old index. If a partner has
+  deleted that item meanwhile, the undo inserts an empty map there: no
+  node name, no attributes, no children. One drag is enough: A drags a
+  card, B deletes it, A presses undo.
+- **Why it lost data.** `createNodeFromLoroObj` threw `Invalid nodeName`
+  on the empty map, which failed the whole document build. Peers already
+  in the room kept a stale editor (the error went unhandled, and nothing
+  else in that import rendered either). A peer joining built nothing and
+  showed an empty document; its first edit, written back as the full
+  document state, deleted every other card on every peer. If a peer
+  already in the room edited first, its write removed the slot and the
+  room was fine, so the window was: undo, then a join and an edit before
+  anyone present typed.
+- **Fix, reader.** The binding patch skips a nameless non-root entry
+  (returns null, which every caller already drops) instead of throwing.
+  A joining peer sees every card and its writes clear the slot. A
+  nameless ROOT still throws.
+- **Fix, writer.** `collab/hollow-entries.ts` (`purgeHollowEntries`)
+  deletes such entries; the undo guard runs it synchronously after every
+  manager undo/redo, committing under `UNDO_SKIP_ORIGIN` so it is not an
+  undo step. The slot is gone before the step is exported, which also
+  protects partners on builds that still throw on it. Safe because the
+  binding names a map in the commit that creates it, so a nameless map
+  in a children list is never a node in progress.
+- Tests: `tests/collab/hollow-entry.test.ts` (includes a canary that
+  fails when a Loro upgrade stops producing the slot).
+
+### Fixed: a room this build cannot render is refused at join
+
+- **The general hazard.** The binding writes the editor's document to
+  Loro as the whole truth. If the initial build loses the room's content
+  for any reason, the next local transaction deletes the room for every
+  peer. Driving the real join flow against a room whose top-level nodes
+  carry an unknown type showed it needs no keystroke: a normalizer
+  transaction on the same tick wrote the empty document back, and
+  `CollabSession.stop()`'s final flush would then send it. An app-level
+  check after the fact is therefore too late.
+- **Guard, in the binding.** `init` samples the room's first non-empty
+  text (`cardmirrorTextProbe`, first 40 characters) and requires it in
+  the document it built. Otherwise it marks the Loro doc in
+  `globalThis.__CM_UNREADABLE_ROOMS__`, leaves the editor untouched,
+  drops its subscription, and `updateLoroToPmState` returns early for
+  that doc, so nothing local is ever recorded and there is nothing to
+  flush or persist.
+- **App.** `collab/room-readable.ts` reads the mark. The join and resume
+  flows check it one macrotask after `refreshPlugins()` (behind the
+  binding's own deferred init, still under the join veil), throw
+  `UnreadableRoomError`, tear the session down, take the binding out of
+  the editor, and show "Couldn't open the shared document…".
+- **Deliberately narrow.** It asks only whether the room's text arrived
+  at all. It does not compare counts or structure, because the binding
+  legitimately heals malformed content on load. A room with no text
+  passes. Content that becomes unreadable mid-session (after a
+  successful join) is not covered.
+- Tests: `tests/collab/collab-ui-flows.test.ts` ("a room this machine
+  cannot render is refused").
+
+### Fixed: Thinking pill pinned to the top when the dropzone shelf is hidden
+
+- **Cause.** The pill column keeps pills above the dropzone shelf by
+  reading the shelf's rectangle. A hidden shelf (`display: none`, the
+  default) reports all zeros, so the floor came out above the band and
+  every pill clamped to the top edge.
+- **Fix.** `pillFloor` ignores a shelf with a zero-size rectangle.
+
+### Changed: local cite model names a missing Visual C++ runtime (Windows)
+
+- The upstream Windows engine builds link Microsoft's Visual C++
+  runtime dynamically and do not ship it. On a machine without it the
+  engine exits with `STATUS_DLL_NOT_FOUND`; the start error now says
+  so and gives the installer for the machine's architecture, and the
+  CPU-only retry is skipped (`startFailure`).
+
+### Changed: Windows installer carries a native ARM64 build
+
+- `win.target` lists `x64` and `arm64`, so electron-builder makes one
+  NSIS installer holding both and picks by machine. One file name and
+  one `latest.yml` entry: an Intel build already running under
+  emulation on an ARM machine moves to the native build at its next
+  update.
+- `fetch-koffi-cross.sh` also fetches `koffi-win32-arm64`.
+- Voice: `sherpa-onnx-win-arm64` first exists at 1.13.8, so that host
+  alone downloads 1.13.8 (`sherpaVersion`); all others stay on 1.13.7.
+  The engine directory is per version, so the Intel engine left by an
+  earlier install is replaced, not reused.
+
+### Changed: koffi 3.1.1
+
+- First release with a Windows ARM64 prebuilt, so a native ARM64 build
+  can install.
 ## 1.18.30 — 2026-11-30
 
 Fork release. It includes upstream v1.18.0, v1.18.1 and v1.18.2,

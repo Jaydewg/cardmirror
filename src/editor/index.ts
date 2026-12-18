@@ -7,6 +7,10 @@
  * multi-pane / mobile shells install to take over per-pane state.
  */
 
+import { IS_DOWNFILE_WINDOW, refuseInDownfile } from './downfile/downfile-flag.js';
+import { downfileToPlugin } from './downfile/downfile-plugin.js';
+import { loadRoundMode } from './round-mode/round-mode.js';
+import { installRoundModeButton } from './round-mode/round-mode-ui.js';
 import { ensureDocxHeaderBookmark } from './quick-card-link-io.js';
 import { linkToHeadingAt, sliceOfHeading } from './quick-card-link.js';
 import { addPiecesToDropzone } from './dropzone-send.js';
@@ -33,6 +37,7 @@ import type { Thread, Comment } from './comments-plugin.js';
 import type { LocalComment } from './learn-store.js';
 import { NavigationPanel } from './nav-panel.js';
 import { initUpdateChip } from './update-chip.js';
+import { mountModelUpdateChipsAfter } from './model-update-chip.js';
 import { mountTimerUI } from './timer-ui.js';
 import { initTimerAudio } from './timer-audio.js';
 import {
@@ -129,10 +134,7 @@ import {
 } from './window-coordination.js';
 import { resolveMobileLayout } from './mobile-layout.js';
 import { mobilePlugin, setMobileShellActive } from './mobile-plugin.js';
-import { installCardCutterGate, cardCutterActive } from './card-cutter-gate.js';
 import { installPluginCommunityGate } from './plugin-community-gate.js';
-import { openCutLaunchSheet } from './card-cutter-ui.js';
-import { setCutterDocIdProvider } from './card-cutter-port.js';
 import {
   quickCardsStore,
   buildQuickCard,
@@ -174,7 +176,7 @@ import { openBulkCompress, runCompressSingleFileWeb } from './bulk-compress-ui.j
 import { bulkCompressEnabled } from './bulk-compress-gate.js';
 import { openClean, runCleanSingleFileWeb } from './clean-ui.js';
 import { homeScreen, type HomeScreenCallbacks } from './home-screen.js';
-import { recordRecent, removeRecent, listRecents, clearRecents, subscribeRecents, type RecentFile } from './recents-store.js';
+import { recordRecent, recordRecentExport, recordRecentSave, removeRecent, listRecents, clearRecents, subscribeRecents, type RecentFile } from './recents-store.js';
 import { buildMenuRecents } from './menu-recents.js';
 import {
   reportWindowWorkspace,
@@ -220,6 +222,15 @@ import {
   migrateAutoUpdateOptOut, migrateBrandRename, migrateDistinguishShadingDefault, effectiveDocTypeFormat } from './settings.js';
 import { applyAppearance } from './theme-apply.js';
 import { initChromeTexture } from './chrome-texture-store.js';
+import { customTitleBarAvailable, initTitleBar, titleBarOverlayColors } from './title-bar.js';
+import {
+  APP_THEME_DOC_TOKEN_NAMES,
+  resolveColorTokens,
+  userMirrorVar,
+  type AppThemeMode,
+  type GeneratedAppTheme,
+} from './app-theme.js';
+import { generateThemeWithExtras, type ExtendedAppTheme } from './app-theme-extras.js';
 import { openSaveAs } from './save-as-ui.js';
 import { highlightColorLabel, shadingColorLabel } from './color-palette.js';
 import { viewportSpellcheckPlugin } from './viewport-spellcheck.js';
@@ -259,6 +270,8 @@ import { rememberLinkedCopy, clearLinkedCopy } from './clipboard-link-cache.js';
 import { makeTransclusionDivergencePlugin, transclusionDivergenceKey } from './transclusion-divergence-plugin.js';
 import {
   setCollabSessionStarter,
+  setCollabSessionEnder,
+  setCollabSessionLeaver,
   setCollabSessionJoinPrompt,
   tagCollabTransaction,
   collabPluginSourceFor,
@@ -278,7 +291,6 @@ import { learnHighlightPlugin, flashcardRangeAt } from './learn-highlight-plugin
 import { repairHighlightPlugin } from './repair-highlight-plugin.js';
 import { aiWorkingPlugin } from './ai/ai-working-plugin.js';
 import { editCoordinatorPlugin, coordinatorBlocks, flashLockedLeases } from './ai/edit-coordinator.js';
-import { cardCutterPreviewPlugin, cardCutterFlagPlugin } from './card-cutter-preview-plugin.js';
 import { italicCaretPlugin } from './italic-caret-plugin.js';
 import { absorbPlugin } from './absorb-plugin.js';
 import { DocumentHost } from './document-host.js';
@@ -326,7 +338,7 @@ import { isRightClickContextMenu } from './context-menu-gate.js';
 import { textContextMenuPlugin } from './text-context-menu-plugin.js';
 import { wordSelectionPlugin } from './word-selection-plugin.js';
 import { typeOverBoundaryPlugin, crossContainerDeleteSelection, neverThrow } from './type-over-boundary.js';
-import { readerViewPlugin, applyReaderViewToTarget } from './reader-view.js';
+import { readerViewPlugin, applyReaderViewToTarget, disposeReaderView } from './reader-view.js';
 import { headingIdGuardPlugin } from './heading-id-guard.js';
 import { smartQuotesPlugin } from './smart-quotes-plugin.js';
 import { customDashPlugin } from './custom-dash-plugin.js';
@@ -407,7 +419,7 @@ import {
 } from './ribbon-commands.js';
 import { openWordCount } from './word-count-ui.js';
 import { wireColorPanel } from './color-panel.js';
-import { AI_DISABLED_MESSAGE } from './ai/llm.js';
+import { AI_DISABLED_MESSAGE, unloadLocalCiteModel } from './ai/llm.js';
 import { postNotice, wireStatusNotices } from './status-notices.js';
 import {
   countReadAloudWords,
@@ -431,6 +443,7 @@ import { computeSelectionChrome, type SelectionChrome } from './selection-chrome
 import { formatSpeechFilename } from './speech-filename.js';
 import { isBackdropClick } from './backdrop-click.js';
 import { BRAND } from '../brand-build.js';
+import { mirrorHiddenToBodyClass } from './visibility-classes.js';
 
 // Install the last-resort error hooks before ANY app wiring — an exception
 // during boot or in a fire-and-forget flow must never be invisible again.
@@ -560,8 +573,11 @@ if (!isMobileLayout()) {
     const tourComing = m.maybeAutoStartUiTour(forceUiTourForDev);
     // macOS desktop, once: offer ⌘ + arrows for Move Window. A profile
     // getting the tour is asked when the tour ends, not on top of it.
-    void import('./window-keys-offer.js').then((w) =>
-      w.scheduleWindowKeysOffer(tourComing ? m.onNextUiTourEnd : null),
+    // Before it, once per profile on every platform: which home-screen
+    // tips to show. The window-keys offer waits for that answer.
+    const afterTour = tourComing ? m.onNextUiTourEnd : null;
+    void Promise.all([import('./home-tips-offer.js'), import('./window-keys-offer.js')]).then(([t, w]) =>
+      w.scheduleWindowKeysOffer(t.scheduleHomeTipsOffer(afterTour) ?? afterTour),
     );
   });
 }
@@ -683,6 +699,7 @@ function refreshSpeechMarkBtn(): void {
  *  which (on Electron) propagates the change to main and broadcasts
  *  to every window. */
 function toggleMarkSingleDocAsSpeech(): void {
+  if (refuseInDownfile('Marking a speech document')) return;
   const resolver = getSpeechDocResolver();
   if (resolver.isSpeechByUid(singleDocHost.uid)) {
     resolver.setSpeechByUid(null);
@@ -1101,6 +1118,9 @@ const createFlashcardBtn = document.getElementById('create-flashcard-btn') as HT
 const manageFlashcardsBtn = document.getElementById('manage-flashcards-btn') as HTMLButtonElement | null;
 const askAiBtn = document.getElementById('ask-ai-btn') as HTMLButtonElement | null;
 const commentsColumnEl = document.getElementById('comments-column') as HTMLElement | null;
+// body.pmd-comments-open stands in for `body:has(#comments-column:not([hidden]))`,
+// which re-styled the whole document on every `hidden` change anywhere.
+if (commentsColumnEl) mirrorHiddenToBodyClass(commentsColumnEl, 'pmd-comments-open');
 const wordCountText = document.getElementById('word-count-text')!;
 const cursorColorDisplay = document.getElementById('cursor-color-display') as HTMLElement;
 const cursorColorText = document.getElementById('cursor-color-text')!;
@@ -1140,6 +1160,7 @@ function updatePlainPasteIndicator(armed: boolean): void {
   const updateChipEl = document.getElementById('update-chip') as HTMLButtonElement | null;
   const chipHost = getElectronHost();
   if (updateChipEl && chipHost) initUpdateChip(updateChipEl, chipHost);
+  if (updateChipEl && chipHost) mountModelUpdateChipsAfter(updateChipEl);
 }
 
 // Timer pop-out reconciliation — the timer always LAUNCHES popped
@@ -1722,6 +1743,16 @@ setCollabInviter((target) => {
 setCollabSessionStarter(() => {
   void loadCollabUi().then((m) => m.startSessionFlow(collabDeps));
 });
+// The Send pill's two small exit buttons on a live session: the same
+// flow as the End or Leave Collaboration Session command, and a host's
+// "leave but keep it running". collabDeps for the same reason as above:
+// they act on the FOCUSED doc's session.
+setCollabSessionEnder(() => {
+  void loadCollabUi().then((m) => m.endSessionFlow(collabDeps));
+});
+setCollabSessionLeaver(() => {
+  void loadCollabUi().then((m) => m.leaveSessionKeepRunningFlow(collabDeps));
+});
 // The Receive pill's Join button — same flow (and same deps choice) as
 // the Join or Rejoin Collaboration Session command: multi-pane joins into a
 // user-picked slot; single-pane in place.
@@ -1890,10 +1921,16 @@ const ribbonContext: RibbonContext = {
     collabPluginSourceFor(activeDocIdentity().sessionUid)?.ownsUndo() ? collabUndo : readModeAwareUndo,
   redoCommand: () =>
     collabPluginSourceFor(activeDocIdentity().sessionUid)?.ownsUndo() ? collabRedoOrRepeat : redoOrRepeat,
+  openDownfile: () => {
+    if (refuseInDownfile('Starting another Downfile')) return;
+    void import('./downfile/downfile-open.js').then((m) => m.openDownfileDialog(getThisWindowOpenHandles));
+  },
   collabStartSession: () => {
+    if (refuseInDownfile('Co-editing')) return;
     void loadCollabUi().then((m) => m.startSessionFlow(collabDeps));
   },
   collabJoinSession: () => {
+    if (refuseInDownfile('Co-editing')) return;
     // Multi-pane joins into a user-picked slot; single-pane in place.
     void loadCollabUi().then((m) =>
       m.joinSessionFlow(multiDocActive ? makeMultiPaneSessionDeps() : collabDeps),
@@ -2204,6 +2241,9 @@ const ribbonContext: RibbonContext = {
     if (!view) return;
     void runReformatAllCites(view);
   },
+  unloadLocalCiteModel: () => {
+    void unloadLocalCiteModel();
+  },
   translate: () => {
     if (!view) return;
     runTranslate(view);
@@ -2243,81 +2283,6 @@ const ribbonContext: RibbonContext = {
   calibrateVoice: () => {
     void openVoiceCalibration(getVoiceController());
   },
-  openCardCutter: () => {
-    if (view) void openCutLaunchSheet(view);
-  },
-  addCutterContext: () => {
-    if (!view || !commentsColumn) return;
-    const sel = view.state.selection;
-    if (sel.empty) {
-      showToast('Select the text the cutter should use as context.');
-      return;
-    }
-    // Same local-annotation plumbing as a private note (anchored by
-    // descriptor, green decoration, never serialized into the doc) —
-    // just carrying the cutter-section kind so the port ships the
-    // anchored text as context with every cut in this file.
-    const descriptor = buildDescriptor(view.state.doc, sel.from, sel.to);
-    const docId = ensureActiveDocId();
-    const noteId = crypto.randomUUID();
-    commentsColumn.placeLocalAnnotation(noteId, sel.from, sel.to, 'note');
-    learnStore.addNote({
-      noteId,
-      docId,
-      comments: [],
-      anchor: descriptor,
-      createdAt: new Date().toISOString(),
-      kind: 'cutter-section',
-    });
-    const f = activeFile();
-    learnStore.registerDoc({
-      docId,
-      path: typeof f.handle === 'string' ? f.handle : null,
-      name: f.filename ?? 'Untitled',
-      format: f.format,
-    });
-    void stampActiveFileDocId(docId);
-    if (commentsColumnEl?.hidden) {
-      commentsColumn.setVisible(true);
-      commentsToggleBtn?.setAttribute('aria-pressed', 'true');
-    }
-    commentsColumn.activateNote(noteId);
-  },
-  openCutterGuidance: () => {
-    if (!view || !commentsColumn) return;
-    const docId = ensureActiveDocId();
-    let note = learnStore.cutterGuidanceNote(docId);
-    if (!note) {
-      // The ONE anchorless guidance note per file: root = the user's
-      // "how this file works", replies = the cutter's accumulated
-      // card-neutral refinements. Anchorless by design — it's about
-      // the whole file, not a stretch of text.
-      const noteId = crypto.randomUUID();
-      learnStore.addNote({
-        noteId,
-        docId,
-        comments: [],
-        anchor: null,
-        createdAt: new Date().toISOString(),
-        kind: 'cutter-guidance',
-      });
-      const f = activeFile();
-      learnStore.registerDoc({
-        docId,
-        path: typeof f.handle === 'string' ? f.handle : null,
-        name: f.filename ?? 'Untitled',
-        format: f.format,
-      });
-      void stampActiveFileDocId(docId);
-      note = learnStore.getNote(noteId)!;
-    }
-    if (commentsColumnEl?.hidden) {
-      commentsColumn.setVisible(true);
-      commentsToggleBtn?.setAttribute('aria-pressed', 'true');
-    }
-    commentsColumn.activateNote(note.noteId);
-  },
-  cardCutterActive: () => cardCutterActive(),
   createFlashcard: () => {
     if (!view) return;
     const sel = view.state.selection;
@@ -2354,9 +2319,11 @@ const ribbonContext: RibbonContext = {
     openLearnManage();
   },
   newDocument: () => {
+    if (refuseInDownfile('A new document')) return;
     void onNewDocClicked();
   },
   openFile: () => {
+    if (refuseInDownfile('Opening another file')) return;
     void runOpenFlow();
   },
   save: () => {
@@ -2383,6 +2350,7 @@ const ribbonContext: RibbonContext = {
     void runNewWindowSingleDoc();
   },
   newSpeechDocument: () => {
+    if (refuseInDownfile('A new speech document')) return;
     if (multiDocNewSpeechDocument) {
       multiDocNewSpeechDocument();
       return;
@@ -2639,6 +2607,7 @@ const ribbonContext: RibbonContext = {
     void openSelectSpeechDocModal();
   },
   goHome: () => {
+    if (refuseInDownfile('The home screen')) return;
     // Open home over the current doc (return-to-doc enabled) — except a
     // multi-pane workspace with nothing open: "Return to doc" there
     // would just dismiss home back to the blank window.
@@ -3310,6 +3279,17 @@ function applyFormatNavPaneByType(on: boolean): void {
   document.documentElement.classList.toggle('pmd-nav-flat', !on);
 }
 applyFormatNavPaneByType(settings.get('formatNavPaneByType'));
+
+/** Apply the `navLongHeadings` setting as an `<html>` class
+ *  (`pmd-nav-long-middle` / `pmd-nav-long-wrap`; neither for the
+ *  default). The nav pane builds the split label the middle mode
+ *  needs; style.css does the rest. */
+function applyNavLongHeadings(mode: 'end' | 'middle' | 'wrap'): void {
+  const root = document.documentElement.classList;
+  root.toggle('pmd-nav-long-middle', mode === 'middle');
+  root.toggle('pmd-nav-long-wrap', mode === 'wrap');
+}
+applyNavLongHeadings(settings.get('navLongHeadings'));
 
 /** Apply the `navFontScalePct` setting: the nav-entry font sizes in
  *  `style.css` multiply by `--pmd-nav-font-scale`. */
@@ -4128,7 +4108,15 @@ function applyUnderlineFollowsFontColor(on: boolean): void {
  *  the listener below (set up once at boot). */
 const systemDarkMedia = window.matchMedia('(prefers-color-scheme: dark)');
 systemDarkMedia.addEventListener('change', () => {
-  if (settings.get('theme') === 'system') applyAppearance(settings.all());
+  if (settings.get('theme') === 'system') {
+    applyAppearance(settings.all());
+    applyColorTokens(
+      settings.get('appTheme'),
+      settings.get('themeAppliesToDocument'),
+      settings.get('customColorOverrides'),
+      CUSTOM_OVERRIDE_TOKEN_NAMES,
+    );
+  }
 });
 
 /** Apply the `showDocNameChip` setting to `<html>`. The chip's CSS
@@ -4242,23 +4230,108 @@ function applyDisplayColors(c: DisplayColors): void {
   }
 }
 
-/** Apply the user's per-token color overrides as inline styles
- *  on documentElement. Inline style has the highest specificity,
- *  so an entry in `customColorOverrides` wins over the :root
- *  defaults AND over any future preset that sets the same
- *  variable via a body class. Tokens missing from the overrides
- *  blob get `removeProperty` so the cascade fallback kicks back
- *  in (cleanly restoring whichever preset / default applies). */
-function applyCustomColorOverrides(
+/** Keep main's copy of the `systemTitleBar` setting current; main
+ *  reads it when it creates a window. */
+let lastSystemTitleBar: boolean | null = null;
+function syncSystemTitleBar(on: boolean): void {
+  if (on === lastSystemTitleBar) return;
+  lastSystemTitleBar = on;
+  // A shell older than this page has no handler for it.
+  void getElectronHost()
+    ?.setSystemTitleBar(on)
+    .catch(() => {});
+}
+
+/** Windows: keep the system window buttons, drawn over the title
+ *  strip, in the strip's colors. Reads the tokens as they resolved
+ *  (theme, light/dark, overrides) and only calls out on a change.
+ *  While the window is in the background the symbols take the faint
+ *  text color, as the title beside them does. */
+let lastTitleBarOverlay = '';
+let titleBarWash: string | null = null;
+function syncTitleBarOverlay(): void {
+  const electronHost = getElectronHost();
+  if (!electronHost || !customTitleBarAvailable()) return;
+  const cs = getComputedStyle(document.documentElement);
+  const colors = titleBarOverlayColors(
+    cs.getPropertyValue('--pmd-c-surface'),
+    cs.getPropertyValue(document.hasFocus() ? '--pmd-c-text' : '--pmd-c-text-faint'),
+    titleBarWash,
+  );
+  const key = `${colors.color}|${colors.symbolColor}`;
+  if (key === lastTitleBarOverlay) return;
+  lastTitleBarOverlay = key;
+  void electronHost.setTitleBarOverlay(colors).catch(() => {});
+}
+window.addEventListener('focus', syncTitleBarOverlay);
+window.addEventListener('blur', syncTitleBarOverlay);
+
+/** The light/dark mode `applyAppearance` resolved. */
+function effectiveThemeMode(): AppThemeMode {
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+/** `generateAppTheme` for the last theme + mode asked for. Every
+ *  settings change re-applies colors, and almost none of them touch
+ *  the theme. */
+let generatedThemeCache: { key: string; value: GeneratedAppTheme | null } | null = null;
+function generatedTheme(theme: ExtendedAppTheme, mode: AppThemeMode): GeneratedAppTheme | null {
+  const key = mode + JSON.stringify(theme);
+  if (generatedThemeCache?.key !== key) {
+    // Fork: palettes and accents from app-theme-extras.ts on top.
+    generatedThemeCache = { key, value: generateThemeWithExtras(theme, mode) };
+  }
+  return generatedThemeCache.value;
+}
+
+/** Write the chrome color tokens as inline styles on
+ *  documentElement, in two layers: the values the app theme
+ *  generates, and over them the user's per-token overrides. Inline
+ *  style has the highest specificity, so both win over the :root
+ *  defaults and the dark / color-vision rules. A token with neither
+ *  gets `removeProperty`, so the stylesheet value applies again.
+ *
+ *  Must run after `applyAppearance`: the generated values depend on the
+ *  resolved light/dark mode.
+ *
+ *  `data-custom-theme` tells style.css a theme is generating:
+ *  `chrome` pins the document back to paper (see the rule there),
+ *  `all` lets the document take the theme too. */
+function applyColorTokens(
+  theme: ExtendedAppTheme,
+  appliesToDocument: boolean,
   overrides: Record<string, string>,
   knownTokens: readonly string[],
 ): void {
   const docEl = document.documentElement;
-  for (const token of knownTokens) {
+  const generated = generatedTheme(theme, effectiveThemeMode());
+  for (const [token, value] of resolveColorTokens(overrides, generated?.tokens ?? {}, knownTokens)) {
+    if (value === null) docEl.style.removeProperty('--' + token);
+    else docEl.style.setProperty('--' + token, value);
+  }
+  if (generated) docEl.setAttribute('data-custom-theme', appliesToDocument ? 'all' : 'chrome');
+  else docEl.removeAttribute('data-custom-theme');
+  if (generated?.wash) docEl.style.setProperty('--pmd-c-surface-wash', generated.wash);
+  else docEl.style.removeProperty('--pmd-c-surface-wash');
+  titleBarWash = generated?.wash ?? null;
+  syncTitleBarOverlay();
+  // `data-theme-grain` lets style.css keep the grain off anything
+  // that holds text or icons (see the rules there).
+  if (generated?.grain) {
+    docEl.style.setProperty('--pmd-c-surface-grain', generated.grain);
+    docEl.setAttribute('data-theme-grain', '');
+  } else {
+    docEl.style.removeProperty('--pmd-c-surface-grain');
+    docEl.removeAttribute('data-theme-grain');
+  }
+  // The paper rule in style.css pins these tokens on the editor,
+  // which would also hide an override inherited from the root; it
+  // reads the override back from these mirrors.
+  for (const token of APP_THEME_DOC_TOKEN_NAMES) {
     if (Object.prototype.hasOwnProperty.call(overrides, token)) {
-      docEl.style.setProperty('--' + token, overrides[token]!);
+      docEl.style.setProperty(userMirrorVar(token), overrides[token]!);
     } else {
-      docEl.style.removeProperty('--' + token);
+      docEl.style.removeProperty(userMirrorVar(token));
     }
   }
 }
@@ -4429,6 +4502,7 @@ function applyPillVisibility(): void {
 // Apply read-mode visual state and editing lockdown whenever the
 // setting changes (and once now to handle the persisted value).
 settings.subscribe((s) => {
+  syncSystemTitleBar(s.systemTitleBar);
   applyAppearance(s);
   applyShowDocNameChip(s.showDocNameChip);
   applyIconSet(s.iconSet);
@@ -4485,6 +4559,7 @@ settings.subscribe((s) => {
   }
   applyNavPaneVisible(s.navPaneVisible);
   applyFormatNavPaneByType(s.formatNavPaneByType);
+  applyNavLongHeadings(s.navLongHeadings);
   applyNavFontScale(s.navFontScalePct);
   // Body zoom is NOT re-applied on settings change — it's per-editor and
   // transient, and `defaultZoomPct` only governs what NEW editors open at,
@@ -4502,7 +4577,9 @@ settings.subscribe((s) => {
     s.overrideShadingColor,
     s.overrideShadingSlots,
   );
-  applyCustomColorOverrides(
+  applyColorTokens(
+    s.appTheme,
+    s.themeAppliesToDocument,
     s.customColorOverrides,
     CUSTOM_OVERRIDE_TOKEN_NAMES,
   );
@@ -4706,6 +4783,8 @@ function initRibbonResizer(): void {
 }
 initRibbonResizer();
 
+initTitleBar(getElectronHost());
+syncSystemTitleBar(settings.get('systemTitleBar'));
 applyAppearance(settings.all());
 initChromeTexture();
 applyShowDocNameChip(settings.get('showDocNameChip'));
@@ -4852,7 +4931,9 @@ applyHighlightShadingOverride(
   settings.get('overrideShadingColor'),
   settings.get('overrideShadingSlots'),
 );
-applyCustomColorOverrides(
+applyColorTokens(
+  settings.get('appTheme'),
+  settings.get('themeAppliesToDocument'),
   settings.get('customColorOverrides'),
   CUSTOM_OVERRIDE_TOKEN_NAMES,
 );
@@ -5888,7 +5969,7 @@ function makeStarterDoc(): PMNode {
     ),
     blank(),
     paraText(
-      'To drag a card straight from the page, hold Mod-Shift-Alt and drag it. Drops are schema-aware: invalid targets don\'t light up.',
+      'To drag a card straight from the page, hold Mod-Shift-Alt and drag it (Settings → Keyboard changes the keys). Drops are schema-aware: invalid targets don\'t light up.',
     ),
     blank(),
 
@@ -6202,8 +6283,6 @@ export function buildEditorPlugins(
     // over the regions they're editing, remaps them through every
     // transaction, and blocks user edits inside an active lease.
     editCoordinatorPlugin,
-    cardCutterPreviewPlugin,
-    cardCutterFlagPlugin,
     italicCaretPlugin,
     transclusionSelectionGuard,
     transclusionEmptyZoneReaper,
@@ -6352,6 +6431,8 @@ export function buildEditorPlugins(
   // while a session is active binds to the session's shared LoroDoc and gets
   // overwritten with the session doc (multi-pane document fusion).
   plugins.push(...collabPluginsFor(targetUid));
+  // Downfile's change markers: inert outside a Downfile window.
+  plugins.push(downfileToPlugin());
   return plugins;
 }
 
@@ -6426,6 +6507,13 @@ function mountView(doc: PMNode, threads: Thread[] = [], prebuilt?: EditorState):
   remoteWindow = null;
   if (view) {
     editorDragSurface.detach();
+    // Reading view is per-doc: drop the old view's overlays (they sit on
+    // the editor's parent) and start the next doc with it off.
+    disposeReaderView(view);
+    if (readerViewOn) {
+      readerViewOn = false;
+      refreshReaderViewBtn();
+    }
     view.destroy();
   }
   const state = prebuilt ?? EditorState.create({
@@ -6538,7 +6626,7 @@ function mountView(doc: PMNode, threads: Thread[] = [], prebuilt?: EditorState):
       // outline mid-double-click.
       if (tx.docChanged && !isBenchmarkActive()) {
         needsCommentsGC = true;
-        scheduleHeavyUpdate();
+        scheduleHeavyUpdate(isSyncOrigin(tx));
         // Keep the nav pane's cached heading positions in lockstep with the doc
         // so the caret-tracking below compares against current positions, not
         // the pre-edit ones the debounced rebuild hasn't refreshed yet —
@@ -6552,7 +6640,8 @@ function mountView(doc: PMNode, threads: Thread[] = [], prebuilt?: EditorState):
         // depth instead of landing fully expanded. Synchronous, before
         // the debounced rebuild — the hook diffs against lastSeenIds,
         // which any intervening render would refresh (see its JSDoc).
-        if (isSyncOrigin(tx)) navPanel.applyMaxLevelToNewHeadings();
+        // Fold only; the scheduleHeavyUpdate above paints.
+        if (isSyncOrigin(tx)) navPanel.foldSyncedHeadings(tx);
       }
       // Selection-only changes refresh just the word-count readout so
       // the read time reflects the selection immediately instead of
@@ -6579,7 +6668,7 @@ function mountView(doc: PMNode, threads: Thread[] = [], prebuilt?: EditorState):
       // debounced via the column's own scheduleRender (matches the
       // 200ms heavy-update cadence).
       if (commentsColumn && (tx.docChanged || commentsKey.getState(next) !== prevCommentsState)) {
-        commentsColumn.scheduleRender();
+        commentsColumn.scheduleRender(isSyncOrigin(tx));
       }
       // Cursor → active-thread tracking. `threadIdAtCursor` reads
       // the cursor's marks (O(1)); `setActiveThread` with the default
@@ -6748,14 +6837,28 @@ const HEAVY_UPDATE_DELAY_MS = 200;
  *  the doc actually moved, never per keystroke. */
 let needsCommentsGC = false;
 
-function scheduleHeavyUpdate(): void {
+/** Whether the burst of edits now waiting on the heavy update includes
+ *  one from a co-editing partner. Only such a burst gets a maximum
+ *  wait (see scheduleHeavyUpdate). */
+let heavyBurstHasPartnerEdit = false;
+
+function scheduleHeavyUpdate(fromPartner = false): void {
+  if (fromPartner) heavyBurstHasPartnerEdit = true;
   if (pendingHeavyUpdate !== null) cancelIdle(pendingHeavyUpdate);
   // Schedule via requestIdleCallback (setTimeout fallback) so the
   // nav / word-count / GC burst runs only when the browser has frame
   // budget to spare — a fixed timer would fire regardless of whether
   // the browser is busy and collide with paint frames.
+  //
+  // Your own typing waits for a real pause, however long the burst:
+  // this work is the dominant cost on a big document and must stay off
+  // the typing path. A partner's batches (about every 120ms) are
+  // different. They never leave a 200ms gap, and the outline must not
+  // stay stale for as long as the partner keeps typing, so a burst that
+  // includes one keeps its deadline by passing the replaced handle.
   pendingHeavyUpdate = scheduleIdle(() => {
     pendingHeavyUpdate = null;
+    heavyBurstHasPartnerEdit = false;
     if (!view) return;
     navPanel.update(view.state.doc);
     // Re-apply the caret highlight now that `update()` has rebuilt
@@ -6775,7 +6878,7 @@ function scheduleHeavyUpdate(): void {
       needsCommentsGC = false;
       gcOrphanThreads(view);
     }
-  }, HEAVY_UPDATE_DELAY_MS);
+  }, HEAVY_UPDATE_DELAY_MS, heavyBurstHasPartnerEdit ? pendingHeavyUpdate : null);
 }
 
 /** Journal-carried on-disk baselines for docs about to mount from a
@@ -6858,6 +6961,8 @@ const singleDocHost: DocumentHost = new DocumentHost(
       announceSavedToSiblingWindows();
       flashSaveSuccess();
       reportAutosaveSuccess();
+      // A saved file is a recent file (throttled: see recents-store).
+      recordRecentSave(singleDocHost, { auto: true });
     },
     onAutosaveFailure: (err) => reportAutosaveFailure(singleDocHost.displayName, err),
     // An attempt handles its own write errors, but a throw from its
@@ -7369,6 +7474,9 @@ let registeredSingleDocUid: string | null = null;
  *  headings using the configured `maxLevel`. */
 function syncSingleDocSpeechRegistration(): void {
   if (!view) return;
+  // A Downfile window's document is never offered as a speech document
+  // and never receives sends: it is simply not registered.
+  if (IS_DOWNFILE_WINDOW) return;
   const resolver = getSpeechDocResolver();
   if (
     registeredSingleDocUid !== null &&
@@ -7562,6 +7670,8 @@ async function routeOpenedFilesToSlot(opened: OpenedFile[]): Promise<void> {
  *  dialog and the command-palette file search, so file search opens in
  *  a new window / the slot picker rather than replacing the current doc. */
 async function routeOpenedFile(opened: OpenedFile): Promise<void> {
+  // Reached by a dropped file or the file search as well as File → Open.
+  if (refuseInDownfile('Opening another file')) return;
   // Decode a .cmir-journal into its wrapped doc (recovered, unsaved); a plain
   // .cmir/.docx passes through unchanged.
   const src = await resolveOpenedFile(opened);
@@ -8003,6 +8113,7 @@ const homeCallbacks: HomeScreenCallbacks = {
   mountUpdateChip: (el) => {
     const chipHost = getElectronHost();
     if (chipHost) initUpdateChip(el, chipHost);
+    if (chipHost) mountModelUpdateChipsAfter(el);
   },
   // Clean: Electron gets the folder-recursive modal; web cleans one file at a time.
   clean:
@@ -8554,6 +8665,7 @@ async function restoreWorkspace(snapshot: WorkspaceSnapshot): Promise<number> {
 /** Reopen a recent file in-place via its stored path handle.
  *  Prunes the entry if the file is gone / unreadable. */
 async function openRecentInPlace(recent: RecentFile): Promise<void> {
+  if (refuseInDownfile('Opening another file')) return;
   const electron = getElectronHost();
   if (!electron || recent.handle == null) return;
   let file = await electron.readFileAtPath(recent.handle);
@@ -9155,12 +9267,10 @@ async function runSaveAsFlowInner(opts?: { defaultFormat?: 'cmir' | 'docx' }): P
         ...(typeof file.handle === 'string' && file.handle ? { nearPath: file.handle } : {}),
       });
       if (!result) return false;
-      // Still surface the new file in recents so it's reachable.
-      recordRecent({
-        handle: typeof result.handle === 'string' ? result.handle : null,
-        filename: result.name,
-        format: choice.format,
-      });
+      // A copy, not the working document: it goes on the home screen's
+      // Recent exports list so it is reachable without taking a place
+      // among the files being worked on.
+      recordRecentExport({ handle: result.handle, filename: result.name, format: choice.format });
       flashSaveSuccess();
       markNonPristineStarter();
       return true;
@@ -9300,13 +9410,10 @@ async function runSilentExportFlow(spec: SilentExportSpec): Promise<boolean> {
       });
     }
     if (!result) return false;
-    // Surface the export in recents so it's reachable, but never touch
-    // the working doc's identity / dirty state (it's a derived copy).
-    recordRecent({
-      handle: typeof result.handle === 'string' ? result.handle : null,
-      filename: result.name,
-      format,
-    });
+    // Surface the export (Recent exports on the home screen) so it's
+    // reachable, but never touch the working doc's identity / dirty
+    // state (it's a derived copy).
+    recordRecentExport({ handle: result.handle, filename: result.name, format });
     flashSaveSuccess();
     markNonPristineStarter();
     return true;
@@ -9434,11 +9541,8 @@ export async function runSaveMarkedCardsFlow(): Promise<boolean> {
       });
     }
     if (!result) return false;
-    recordRecent({
-      handle: typeof result.handle === 'string' ? result.handle : null,
-      filename: result.name,
-      format,
-    });
+    // An export of the working document: Recent exports, not Recent.
+    recordRecentExport({ handle: result.handle, filename: result.name, format });
     flashSaveSuccess();
     markNonPristineStarter();
     return true;
@@ -9590,6 +9694,7 @@ async function saveActiveForcingDisk(): Promise<void> {
   if (outcome.kind !== 'saved') return;
   flashSaveSuccess();
   reportAutosaveSuccess();
+  recordRecentSave(activeFile(), { auto: false });
 }
 
 /** Pill action "Keep their changes": replace the in-memory document
@@ -9772,6 +9877,10 @@ async function runSaveFlowInner(alerts: Promise<void>[]): Promise<boolean> {
     flashSaveSuccess();
     markNonPristineStarter();
     reportAutosaveSuccess();
+    // Saving puts the file at the top of recents. (A save that landed on
+    // a conflicted copy already recorded the copy through adoptFile; this
+    // names the same file again, which is a no-op move.)
+    recordRecentSave(activeFile(), { auto: false });
     return true;
   }
   {
@@ -10713,7 +10822,9 @@ if (BOOT_MOBILE_ENV.hostKind === 'browser') {
   );
 }
 if (BOOT_MOBILE) setMobileShellActive(true);
-const BOOT_MULTI_DOC_WORKSPACE = !BOOT_MOBILE && settings.get('multiDocWorkspace');
+// A Downfile window is always a single-document window, whatever the
+// workspace setting says (downfile/downfile-window.ts).
+const BOOT_MULTI_DOC_WORKSPACE = !BOOT_MOBILE && !IS_DOWNFILE_WINDOW && settings.get('multiDocWorkspace');
 // Set when this window bounced itself as a redundant three-pane duplicate
 // (singleton enforcement). A bounced window that lingers (couldn't self-close)
 // must stop claiming to be a workspace, so it never blocks a future window.
@@ -11106,14 +11217,6 @@ installPluginCommunityGate();
     );
   }
 }
-// Experimental, console-gated AI card cutter. Installs the
-// `__cardcutter('on')` console entry point; does nothing visible
-// until enabled.
-installCardCutterGate();
-// The port can't import index.ts (cycle) — inject the annotation docId
-// so cutter-context notes (file guidance + designated sections) resolve
-// for the active doc when the cutter assembles its context block.
-setCutterDocIdProvider(() => activeAnnotationDocId());
 // Start-on-launch: pre-warm the Verbatim Flow PowerShell host so the
 // first Send to Flow doesn't pay the cold start. No-ops off Windows and
 // when the setting is off; silent (no toast) on this automatic path.
@@ -11230,6 +11333,10 @@ function positionRightTray(): void {
 // Load the per-user Learn annotation store (flashcards / schedules /
 // anchors) so review counts + the comments column have it available.
 void loadLearnStore();
+// Round Mode: read whether a round is on before anything can ask the AI
+// gate, and put its toggle in the ribbon (not in Lite).
+void loadRoundMode();
+installRoundModeButton();
 
 // Drag-and-drop file opening works in both single-doc and multi-pane modes.
 installDragToOpen();
@@ -11425,6 +11532,12 @@ async function initSingleDocBoot(): Promise<void> {
       return;
     }
     await mountFromSpawnPayload(payload);
+    if (IS_DOWNFILE_WINDOW && payload.downfile) {
+      const info = payload.downfile;
+      void import('./downfile/downfile-window.js').then((m) =>
+        m.startDownfileWindow(info, { getView: () => view ?? null, toName: () => singleDocHost.filename ?? '' }),
+      );
+    }
     return;
   }
   // No spawn payload — either this is the first window of an app
@@ -11708,6 +11821,8 @@ settings.subscribe((s, meta) => {
   // synced `multiDocWorkspace` setting, so the boot constant can
   // disagree with the stored value here by design — never a switch.
   if (BOOT_MOBILE) return;
+  // A Downfile window never changes layout and is left open by a switch.
+  if (IS_DOWNFILE_WINDOW) return;
   // A `multiDocWorkspace` toggle in ANOTHER window reaches us through
   // the cross-window storage-event sync. Only the window the user
   // actually toggled in may drive the switch (close the other windows

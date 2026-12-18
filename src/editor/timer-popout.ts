@@ -21,7 +21,7 @@
  */
 
 import { settings } from './settings.js';
-import { applyAppearance } from './theme-apply.js';
+import { applyAppearance, applyThemeTokens } from './theme-apply.js';
 import { initTimerAudio } from './timer-audio.js';
 import { mountTimerUI } from './timer-ui.js';
 import { setTimerPoppedOut, setTimerVisible } from './timer-state.js';
@@ -36,13 +36,16 @@ declare global {
   }
 }
 
-/** Mirror the app's appearance (theme, palette, accent — the same
- *  attributes the main windows set via theme-apply.ts). Settings share
- *  the origin's localStorage, so reads and change events line up with
- *  the main windows for free. No chrome texture here: this window has no
- *  ribbon / nav / status bar to paint. */
+/** Mirror the app's appearance: light/dark (the attributes the main
+ *  windows set via theme-apply.ts) and the theme's colors and Color
+ *  overrides (inline tokens). Settings share the origin's localStorage,
+ *  so reads and change events line up with the main windows for free.
+ *  No chrome texture here: this window has no ribbon / nav / status bar
+ *  to paint. */
 function applyPopoutTheme(): void {
-  applyAppearance(settings.all());
+  const s = settings.all();
+  applyAppearance(s);
+  applyThemeTokens(s);
 }
 applyPopoutTheme();
 settings.subscribe(applyPopoutTheme);

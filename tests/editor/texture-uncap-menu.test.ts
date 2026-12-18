@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 /**
- * The texture Intensity slider's right-click menu: the one way to let a
+ * The texture Strength slider's right-click menu (More theme options): the one way to let a
  * texture go past the readability cap (`chromeTextureUncapped`). Pins:
  * - a right-click (or the keyboard menu key) opens it, a Ctrl+click
  *   doesn't (context-menu-gate);
@@ -47,12 +47,12 @@ class FakeResizeObserver {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= FakeResizeObserver;
 
 beforeEach(() => {
-  settings.set('chromeTexture', 'dots');
+  settings.set('appTheme', { colors: [], intensity: 0.5, grain: 0, texture: 'dots' });
   settings.set('chromeTextureUncapped', false);
 });
 afterEach(() => {
   closeSettings();
-  settings.set('chromeTexture', 'auto');
+  settings.set('appTheme', { colors: [], intensity: 0.5, grain: 0 });
   settings.set('chromeTextureUncapped', false);
 });
 
@@ -69,7 +69,7 @@ const menu = (): HTMLElement | null => document.querySelector('.pmd-texture-unca
 const dialogOpen = (): boolean =>
   (document.querySelector('.pmd-settings-overlay') as HTMLElement | null)?.style.display !== 'none';
 
-describe('Intensity slider right-click menu', () => {
+describe('Strength slider right-click menu', () => {
   it('right-click (and the keyboard menu key) open it; Ctrl+click does not', () => {
     const row = open();
     const slider = row.querySelector('input[type=range]')!;

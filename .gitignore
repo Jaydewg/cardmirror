@@ -105,3 +105,5 @@ COLLAB_ADDITIVE_REVIEW.md
 
 # Remove current in production examples
 prod/
+# Lite web build output (built by the deploy, never committed)
+dist-lite/

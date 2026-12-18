@@ -15,9 +15,12 @@
  * the Receive pill's Join).
  */
 
+import { attachRoundSessionLog, encodeDeclaration, WHO_PREFIX, type RoundSessionLog } from '../round-mode/session-log.js';
+import { machineIdForCode } from '../round-mode/round-hash.js';
 import type { EditorView } from 'prosemirror-view';
 import { LoroUndoPlugin, loroSyncPluginKey, loroUndoPluginKey } from 'loro-prosemirror';
 import { createUndoGuard } from './undo-guard.js';
+import { roomUnreadable, UnreadableRoomError, UNREADABLE_ROOM_MESSAGE } from './room-readable.js';
 import { settings } from '../settings.js';
 import { showToast } from '../toast.js';
 import { surfaceError } from '../error-surface.js';
@@ -39,6 +42,7 @@ import {
   setCollabLiveRoomProbe,
   setCollabFocusChangeHandler,
   setCollabShareCodeGetter,
+  setCollabRoleGetter,
   setCollabInviteLinkGetter,
   setCollabViewCodeGetter,
   setCollabViewLinkGetter,
@@ -89,6 +93,20 @@ import { CollabSession } from './collab-session.js';
 import { compareAppVersions } from '../relay-protocol.js';
 import { appVersion } from '../install-info.js';
 import { BRAND } from '../../brand-build.js';
+
+/** The largest reorder (in moves) a session can undo. A multi-move edit
+ *  is one undo step per move, and undoing it costs more than linearly:
+ *  measured 2026-12-11 in the test rig, an Alphabetize of 100 shuffled
+ *  cards undid in 0.3 s, 200 in 1.2 s, 300 in about 5 s, 400 in 14 s and
+ *  800 in over two minutes, with the editor frozen throughout. 300 is
+ *  the owner's chosen ceiling. A larger reorder is applied but not
+ *  recorded for undo, and says so. */
+export const SESSION_MAX_REORDER_MOVES = 300;
+/** How many undo steps a session keeps (Loro's default is 100). Above
+ *  the reorder ceiling by the old default, so a full-size reorder stays
+ *  undoable through the next hundred steps instead of losing its first
+ *  moves to the very next edit. */
+export const SESSION_UNDO_STEPS = SESSION_MAX_REORDER_MOVES + 100;
 
 export interface CollabUiDeps {
   getView(): EditorView | null;
@@ -150,6 +168,7 @@ interface ActiveSession {
   unloadCleanup: () => void;
   /** Unsubscribe the meta-map (title) watcher installed by installSeams. */
   metaUnsub: () => void;
+  roundLog: RoundSessionLog;
   /** Spectators in the room, per the relay's last `w` frame / hello. */
   watchers: number;
   /** Latest connection status for THIS session. The shared status-bar chip only
@@ -479,6 +498,7 @@ function actionSession(): ActiveSession | null {
 // code") keys off the FOCUSED doc's live session — an action, so it
 // uses actionSession(), never the display fallback (see above).
 setCollabShareCodeGetter(() => actionSession()?.shareCode ?? null);
+setCollabRoleGetter(() => actionSession()?.session.role ?? null);
 setCollabInviteLinkGetter(() => {
   const s = actionSession();
   if (!s) return null;
@@ -719,10 +739,27 @@ function installSeams(
   // every joiner window before this, because the title was read exactly
   // once at join/resume. Hosts never adopt (their local filename is the
   // source of truth the republish flows FROM).
+  // The `meta` map also holds each participant's declaration (Round
+  // Mode, see round-mode/session-log.ts), written whenever someone
+  // joins: re-adopt only when the title itself moved, or a joiner's own
+  // local name would be reset on every arrival.
+  let adoptedTitle = sharedDocTitle(session);
   const metaUnsub = session.loroDoc.getMap('meta').subscribe((e) => {
     if (e.by === 'local' || session.role === 'host') return;
+    const title = sharedDocTitle(session);
+    if (title === adoptedTitle) return;
+    adoptedTitle = title;
     queueMicrotask(() => adoptSharedTitle(deps, session));
   });
+  const roundLog = attachRoundSessionLog({
+    loroDoc: session.loroDoc,
+    session: session.roomId.slice(0, 8),
+    role: session.role,
+    title: () => sessionDocTitle(ownerUid) || sharedDocTitle(session),
+    file: () => docTitleResolver?.(ownerUid) ?? null,
+    presenceName: (peer) => cursors.presence().find((p) => p.peer === peer)?.name ?? '',
+  });
+  void declareSelf(session);
   const sess: ActiveSession = {
     session,
     shareCode,
@@ -734,6 +771,7 @@ function installSeams(
     wakeCleanup,
     unloadCleanup,
     metaUnsub,
+    roundLog,
     watchers: 0,
     lastStatus: null,
     offlineSince: null,
@@ -758,6 +796,7 @@ function installSeams(
   notifyCollabCopresenceChange();
   const undoManager = new UndoManager(session.loroDoc, {
     excludeOriginPrefixes: [COMMENTS_COMMIT_ORIGIN, META_COMMIT_ORIGIN],
+    maxUndoSteps: SESSION_UNDO_STEPS,
   });
   // Container-safe undo: an undo/redo that would delete a container a
   // partner edited since is reversed and explained (see undo-guard.ts).
@@ -766,6 +805,18 @@ function installSeams(
     undoManager,
     getView: () => (deps.getViewForUid?.(ownerUid) ?? null) ?? deps.getView(),
     onBlocked: (message) => showToast(message),
+    maxGroupMoves: SESSION_MAX_REORDER_MOVES,
+    confirmLargeReorder: (moves, max, proceed) => {
+      void confirmDialog(
+        `This reorder moves ${moves} items. A co-editing session can undo at most ${max} at once, ` +
+          'so Undo will not be able to reverse it.',
+        { title: 'Reorder too large to undo', okLabel: 'Reorder anyway', cancelLabel: 'Cancel' },
+      ).then((ok) => {
+        if (ok && !proceed()) {
+          showToast('The document changed while you were deciding. Run the reorder again.');
+        }
+      });
+    },
   });
   registerCollabPluginSource({
     ownerUid,
@@ -788,6 +839,7 @@ function installSeams(
         lowestPeerIsLeader(session.loroDoc.peerIdStr, cursors.visiblePeers()),
       ),
       commentsSync.plugin,
+      roundLog.plugin,
       ...cursors.plugins(),
     ],
     ownsUndo: () => true,
@@ -838,6 +890,7 @@ function teardownSession(
   sess.wakeCleanup();
   sess.unloadCleanup();
   sess.metaUnsub();
+  sess.roundLog.dispose();
   sess.commentsSync.dispose();
   sess.cursors.dispose();
   // History stops writing but its file is NEVER cleared here — the
@@ -1110,7 +1163,20 @@ function sessionCallbacks(deps: CollabUiDeps, getSess: () => ActiveSession | nul
  *  401 is inherently ambiguous between "hosted relay, needs a paid
  *  account" and "self-host, wrong token", so the message names both
  *  without asserting which. Any non-401 keeps its raw reason. */
+/** After the binding has had its turn to load the room into the editor,
+ *  ask whether it could (room-readable.ts; the binding marks a room it
+ *  failed to render and never writes to it). The binding initializes on
+ *  a setTimeout(0) queued by refreshPlugins; a timeout queued after it
+ *  runs after it. Throws `UnreadableRoomError`, which the flow's catch
+ *  turns into a full teardown; the session has recorded nothing local,
+ *  so its final flush sends nothing. */
+async function assertRoomRendered(session: CollabSession): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (roomUnreadable(session.loroDoc)) throw new UnreadableRoomError();
+}
+
 export function relayFailureMessage(err: unknown, opts: { initiating: boolean; verb: string }): string {
+  if (err instanceof UnreadableRoomError) return UNREADABLE_ROOM_MESSAGE;
   if (err instanceof RoomsError && err.status === 401) {
     return opts.initiating
       ? 'Starting a collaboration session requires a relay. ' + RELAY_FIX_PATH
@@ -1519,6 +1585,9 @@ async function joinSessionWithCodeInner(
       sessRef.commentsSync.pull();
       adoptSharedTitle(deps, session);
       session.start();
+      // Still under the veil: no keystroke can reach the editor before
+      // this has decided whether the editor is showing the room.
+      await assertRoomRendered(session);
     } finally {
       // FIFO with the binding's own setTimeout(0) init — see the host
       // flow's finally for why this is a timeout, not an await.
@@ -1543,6 +1612,9 @@ async function joinSessionWithCodeInner(
     return true;
   } catch (err) {
     if (sessRef) void teardownSession(sessRef).catch((e) => surfaceError('collab teardown', e));
+    // The editor is not showing the room: take the binding out of it too,
+    // so nothing typed here can be written toward the room.
+    if (err instanceof UnreadableRoomError) deps.refreshPlugins();
     // A dead room's invite and seed are useless — purge the seed and report
     // consumed so the Receive pill clears the row. Every other failure keeps
     // both, so the user can retry once the network/slot situation changes.
@@ -1678,6 +1750,7 @@ async function resumeSessionFlowInner(
     sessRef.commentsSync.pull();
     adoptSharedTitle(deps, session);
     session.start();
+    await assertRoomRendered(session);
     sessRef.lastStatus = { connected: false, queuedUpdates: session.queuedUpdates };
     updateChip({ connected: false, queuedUpdates: session.queuedUpdates });
     showToast(record.role === 'spectator' ? 'Watching again — catching up' : 'Session resumed — syncing');
@@ -1695,6 +1768,7 @@ async function resumeSessionFlowInner(
     } else if (ended) {
       void deleteRecentRoom(roomId).catch((e) => surfaceError('collab recent rooms', e));
     }
+    if (err instanceof UnreadableRoomError) deps.refreshPlugins(); // see the join flow
     showToast(relayFailureMessage(err, { initiating: false, verb: 'resume' }));
     return false;
   }
@@ -1789,6 +1863,26 @@ export function republishSessionTitle(uid: string | null): void {
 function sharedDocTitle(session: CollabSession): string {
   const t = session.loroDoc.getMap('meta').get('title');
   return typeof t === 'string' ? t.trim() : '';
+}
+
+/** Say who this participant is, once per join, inside the encrypted
+ *  session data: the machine id this device's personal code hashes to,
+ *  and its display name (round-mode/session-log.ts). Spectators cannot
+ *  write and declare nothing. */
+async function declareSelf(session: CollabSession): Promise<void> {
+  if (session.role === 'spectator') return;
+  try {
+    const rid = await machineIdForCode(settings.get('pairingOwnCode'));
+    const name = settings.get('pairingDisplayName').trim();
+    const key = `${WHO_PREFIX}${session.loroDoc.peerIdStr}`;
+    const value = encodeDeclaration(rid, name);
+    const meta = session.loroDoc.getMap('meta');
+    if (meta.get(key) === value) return;
+    meta.set(key, value);
+    session.loroDoc.commit({ origin: META_COMMIT_ORIGIN });
+  } catch (err) {
+    console.warn('[collab] could not declare this participant:', err);
+  }
 }
 
 /** Adopt the shared title in this window (joiner/resume paths). */
@@ -2000,6 +2094,38 @@ export async function endSessionFlow(deps: CollabUiDeps): Promise<void> {
   if (deps.refreshPluginsForUid) deps.refreshPluginsForUid(sess.ownerUid);
   else deps.refreshPlugins();
   showToast(isHost ? 'Session ended' : isSpectator ? 'Stopped watching' : 'Left the session');
+  deps.getView()?.focus();
+}
+
+/** A HOST steps out of the focused doc's session without ending it: the
+ *  room stays up for everyone else, this copy stays as it is, and the
+ *  host rejoins from the Sessions list (the same "keep it resumable"
+ *  path closing a co-edited document takes). The only other way a host
+ *  could leave was to end the session for everyone or close the
+ *  document. For a guest or spectator there is nothing to keep running
+ *  on their behalf, so this is the ordinary leave. */
+export async function leaveSessionKeepRunningFlow(deps: CollabUiDeps): Promise<void> {
+  const sess = sessionFor(deps.getOwnerUid?.());
+  if (!sess) {
+    showToast('No active session');
+    return;
+  }
+  if (sess.session.role !== 'host') return endSessionFlow(deps);
+  const choice = await confirmDialog(
+    'The session keeps running for everyone else, and this copy stays as it is now. ' +
+      'Rejoin from the Sessions list to keep editing with them.',
+    { title: 'Leave the session?', okLabel: 'Leave Session' },
+  );
+  if (!choice) return;
+  // False = the record that lets the host back in could not be verified
+  // on disk; the session was left live.
+  if (!(await closeKeepResumableSession(sess.ownerUid))) {
+    showToast("Couldn't save the session for rejoining, so you are still in it. Check disk space and try again.");
+    return;
+  }
+  if (deps.refreshPluginsForUid) deps.refreshPluginsForUid(sess.ownerUid);
+  else deps.refreshPlugins();
+  showToast('Left the session. It is still running for the others; rejoin from the Sessions list.');
   deps.getView()?.focus();
 }
 

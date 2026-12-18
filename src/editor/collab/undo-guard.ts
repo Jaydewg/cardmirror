@@ -45,6 +45,11 @@
  *     was lost.
  *   - A blocked REDO is still reversed (undo of the redo) and explained;
  *     it stays on the redo stack.
+ *   - HOLLOW SLOTS are removed. Loro's undo of a list move re-inserts an
+ *     empty entry when a partner has deleted the moved item meanwhile
+ *     (hollow-entries.ts). Every undo and redo is followed, at once and
+ *     on this machine, by a sweep that deletes any such entry with the
+ *     same excluded commit, so it never reaches a partner.
  *   - Container-creating and container-deleting edits are ISOLATED into
  *     undo steps of their own. The manager merges edits that land within
  *     its merge interval, so without this a skipped step would drag along
@@ -73,10 +78,14 @@ import {
   undo as loroUndo,
   redo as loroRedo,
   cardmirrorRegisterMoveBatchHooks,
+  cardmirrorRegisterUndoStepHook,
   cardmirrorUndoStep,
   cardmirrorRedoStep,
 } from 'loro-prosemirror';
 import { HEADING_TYPE_NAMES } from '../../schema/ids.js';
+import { purgeHollowEntries } from './hollow-entries.js';
+import { plannedReorderMoves } from './reorder-moves.js';
+import { isSyncOrigin } from '../sync-origin.js';
 
 export interface UndoGuard {
   undo: Command;
@@ -90,7 +99,16 @@ export interface UndoGuard {
   /** Test/diagnostic counters. `unrecoverable` = a reversal was needed
    *  but the manager could no longer perform it (a new local edit had
    *  already cleared the redo stack). */
-  readonly stats: { blocked: number; allowed: number; unrecoverable: number; skipped: number; rescued: number };
+  readonly stats: {
+    blocked: number;
+    allowed: number;
+    unrecoverable: number;
+    skipped: number;
+    rescued: number;
+    /** Hollow list slots an undo/redo left behind and the guard removed
+     *  (hollow-entries.ts). */
+    hollowPurged: number;
+  };
   dispose(): void;
 }
 
@@ -105,6 +123,19 @@ export interface UndoGuardOptions {
   /** The manager's configured merge interval (ms), restored after an
    *  isolated step. Loro's default when omitted. */
   mergeInterval?: number;
+  /** The most moves one edit (a section drag, Alphabetize) may make and
+   *  still be undoable. A multi-move edit is one undo step per move, so
+   *  this must stay below the manager's `maxUndoSteps`. An edit over it
+   *  is applied but not recorded for undo, and `onBlocked` says so.
+   *  No limit when omitted. */
+  maxGroupMoves?: number;
+  /** Ask the user before a reorder over `maxGroupMoves` is applied. The
+   *  guard holds the edit back and calls this with the move count and a
+   *  `proceed` that applies it (answering false when the document has
+   *  changed too much meanwhile for the edit to still fit). Not calling
+   *  `proceed` cancels the reorder. Without this handler an oversize
+   *  reorder is applied at once and reported afterwards. */
+  confirmLargeReorder?: (moves: number, max: number, proceed: () => boolean) => void;
 }
 
 /** Commit origin of the guard's put-it-back write. The undo manager must
@@ -117,12 +148,19 @@ export const undoSkippedMessage = (n: number): string =>
 /** A run of consecutive skips is bounded; past this the undo stops. */
 const MAX_SKIPS_PER_UNDO = 25;
 
+export const reorderTooLargeMessage = (moves: number, max: number): string =>
+  `That reorder moved ${moves} items, more than a session can undo at once (${max}). It was applied, but Undo won\u2019t reverse it.`;
+export const REORDER_TOO_OLD_MESSAGE =
+  'Can\u2019t undo that reorder: it is too far back in this session\u2019s history to reverse completely.';
+
 export const UNDO_BLOCKED_MESSAGE =
   "Can't undo that here — a partner has edited the card it would remove.";
 export const REDO_BLOCKED_MESSAGE =
   "Can't redo that here — a partner has edited the card it would remove.";
 
 const undoGuardKey = new PluginKey('cm-undo-guard');
+/** Transaction meta: the user has agreed to this oversize reorder. */
+const REORDER_CONFIRMED_META = 'cmReorderConfirmed';
 
 /** heading id → fingerprint of the container that carries it. For a tag /
  *  analytic the container is the enclosing card / analytic unit; a
@@ -164,7 +202,7 @@ function childFingerprints(child: PMNode, doc: PMNode): [string, string][] {
 
 export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
   const { undoManager, getView, doc } = opts;
-  const stats = { blocked: 0, allowed: 0, unrecoverable: 0, skipped: 0, rescued: 0 };
+  const stats = { blocked: 0, allowed: 0, unrecoverable: 0, skipped: 0, rescued: 0, hollowPurged: 0 };
   const baseMergeInterval = opts.mergeInterval ?? 1000;
   undoManager.addExcludeOriginPrefix(UNDO_SKIP_ORIGIN);
   /** Local commits still to land with merging off (see `isolateStep`). */
@@ -193,7 +231,24 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
    *  must stay steps of their own — Loro cannot undo a step holding two
    *  moves — so merging is off throughout and none of them counts. */
   let batching = false;
+  /** The reorder now being written was confirmed by the user. */
+  let confirmedOversize = false;
   const unregisterMoveBatch = cardmirrorRegisterMoveBatchHooks(doc, {
+    ...(opts.maxGroupMoves !== undefined
+      ? {
+          maxMoves: opts.maxGroupMoves,
+          // Deferred: this runs inside the binding's write. Silent when
+          // the user was asked beforehand and said yes.
+          oversize: (moves: number) => {
+            if (confirmedOversize) {
+              confirmedOversize = false;
+              return;
+            }
+            const max = opts.maxGroupMoves!;
+            setTimeout(() => opts.onBlocked(reorderTooLargeMessage(moves, max)), 0);
+          },
+        }
+      : {}),
     begin: () => {
       batching = true;
       undoManager.setMergeInterval(0);
@@ -219,6 +274,41 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
 
   const plugin = new Plugin({
     key: undoGuardKey,
+    // ASK FIRST. A reorder over the session's ceiling cannot be undone,
+    // and the user should choose that, not discover it. The edit is held
+    // back here, before it is applied, and handed to the app's dialog
+    // with a way to apply it. Only the user's own edits are held: never
+    // a partner's (already a fact), the binding's, or the guard's.
+    filterTransaction: (tr: Transaction, state: EditorState): boolean => {
+      const max = opts.maxGroupMoves;
+      const ask = opts.confirmLargeReorder;
+      if (max === undefined || !ask || !tr.docChanged) return true;
+      if (isSyncOrigin(tr) || tr.getMeta(loroSyncPluginKey) !== undefined) return true;
+      if (tr.getMeta(undoGuardKey) === 'restore') return true;
+      const moves = plannedReorderMoves(state.doc, tr.doc);
+      if (moves <= max) return true;
+      if (tr.getMeta(REORDER_CONFIRMED_META) === true) {
+        confirmedOversize = true;
+        return true;
+      }
+      let spent = false;
+      ask(moves, max, () => {
+        if (spent) return false;
+        spent = true;
+        const view = getView();
+        if (!view) return false;
+        try {
+          view.dispatch(tr.setMeta(REORDER_CONFIRMED_META, true));
+          return true;
+        } catch {
+          // The document moved on while the dialog was open (a partner
+          // edited): the held edit no longer fits it.
+          confirmedOversize = false;
+          return false;
+        }
+      });
+      return false;
+    },
     state: {
       init: () => null,
       apply: (tr: Transaction, value: null, oldState: EditorState, newState: EditorState) => {
@@ -406,6 +496,7 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
     stats.blocked++;
     if (!isUndo) {
       const reverted = cardmirrorUndoStep(undoManager);
+      if (reverted) sweepHollow();
       if (!reverted) stats.unrecoverable++;
       opts.onBlocked(REDO_BLOCKED_MESSAGE);
       return;
@@ -417,7 +508,8 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
       if (!v) return;
       if (!restoreDoc(v, docBefore, before.selection)) {
         // Could not rebuild the document — fall back to the reversal.
-        if (!cardmirrorRedoStep(undoManager)) stats.unrecoverable++;
+        if (cardmirrorRedoStep(undoManager)) sweepHollow();
+        else stats.unrecoverable++;
         opts.onBlocked(UNDO_BLOCKED_MESSAGE);
         return;
       }
@@ -433,16 +525,50 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
       // Carry on to the step before it.
       const state = v.state;
       const ran = loroUndo(state, (tr) => v.dispatch(tr), v);
+      if (ran) sweepHollow();
       if (ran) queueMicrotask(() => verify(state, true, done));
       else (opts.onSkipped ?? opts.onBlocked)(undoSkippedMessage(done));
     }, 0);
   };
+
+  /** Remove what the manager's undo/redo may have left in the list (see
+   *  hollow-entries.ts). Synchronous, straight after the manager call:
+   *  the slot is gone from the document before this machine exports the
+   *  step to anyone. A failure here must not take the undo down with it. */
+  const sweepHollow = (): void => {
+    try {
+      stats.hollowPurged += purgeHollowEntries(doc, UNDO_SKIP_ORIGIN);
+    } catch (err) {
+      console.warn('[collab] hollow-slot sweep failed:', err);
+    }
+  };
+
+  // A multi-move edit is undone as a GROUP of steps in one keypress
+  // (the binding's cardmirrorPopGroup). The sweep has to run between
+  // those steps: while a hollow slot is in the list Loro's undo stalls,
+  // and a sweep that only ran after the group would never be reached.
+  // The answer tells the group whether the step did anything.
+  let lastFrontiers = '';
+  const unregisterStepHook = cardmirrorRegisterUndoStepHook(undoManager, (event) => {
+    if (event === 'incomplete') {
+      // The stack no longer held the whole reorder; the binding put back
+      // what it had popped. Deferred: still inside the undo call.
+      setTimeout(() => opts.onBlocked(REORDER_TOO_OLD_MESSAGE), 0);
+      return;
+    }
+    sweepHollow();
+    const now = JSON.stringify(doc.frontiers());
+    const moved = now !== lastFrontiers;
+    lastFrontiers = now;
+    return moved;
+  });
 
   const wrap =
     (inner: Command, isUndo: boolean): Command =>
     (state: EditorState, dispatch?: (tr: Transaction) => void, view?: EditorView) => {
       if (!dispatch) return inner(state, dispatch, view);
       const ran = inner(state, dispatch, view);
+      if (ran) sweepHollow();
       // Check as early as the runtime allows — after Loro's event
       // microtask, before any later keystroke can clear the redo stack.
       if (ran) queueMicrotask(() => verify(state, isUndo, 0));
@@ -458,6 +584,7 @@ export function createUndoGuard(opts: UndoGuardOptions): UndoGuard {
     dispose: () => {
       unsubscribe();
       unregisterMoveBatch();
+      unregisterStepHook();
     },
   };
 }

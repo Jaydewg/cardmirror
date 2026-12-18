@@ -14,7 +14,7 @@ import { normalizeForMatch } from './word-break.js';
 import type { EditorView } from 'prosemirror-view';
 import { serializeRangesForClipboard } from './clipboard-slice.js';
 import { type Node as PMNode } from 'prosemirror-model';
-import { NodeSelection, TextSelection } from 'prosemirror-state';
+import { NodeSelection, TextSelection, type Transaction } from 'prosemirror-state';
 import { type Mappable } from 'prosemirror-transform';
 import { settings, SETTINGS_DEFAULTS } from './settings.js';
 import { CLIPBOARD_BUSY_MESSAGE, writeClipboardHtml } from './clipboard-write.js';
@@ -79,6 +79,8 @@ import {
   computeHeadingRange,
   zoneRangeForEntry,
   headingInsertPos,
+  trHeadingIds,
+  trMayAddHeadings,
   TYPE_LABEL,
   type HeadingEntry,
 } from './headings.js';
@@ -606,6 +608,7 @@ export class NavigationPanel {
     // Card numbering bakes into the rows, so any display-affecting
     // numbering setting re-renders too — same signature the editor's
     // NUMBERING_REFRESH subscribers diff.
+    let lastNavLongHeadings = settings.get('navLongHeadings');
     let lastNumberingSig = numberingDisplaySig();
     let lastSearchSig = searchOptionsSig();
     this.unsubscribeSettings = settings.subscribe((s) => {
@@ -620,9 +623,12 @@ export class NavigationPanel {
       }
       if (
         this.currentDoc &&
-        (s.showCitePreview !== lastShowCitePreview || numberingSig !== lastNumberingSig)
+        (s.showCitePreview !== lastShowCitePreview ||
+          s.navLongHeadings !== lastNavLongHeadings ||
+          numberingSig !== lastNumberingSig)
       ) {
         lastShowCitePreview = s.showCitePreview;
+        lastNavLongHeadings = s.navLongHeadings;
         lastNumberingSig = numberingSig;
         this.render(this.currentDoc);
       }
@@ -951,18 +957,25 @@ export class NavigationPanel {
    * `lastSeenIds`, so an intervening render (a flushed debounce, a
    * settings repaint) makes the new headings look already-seen and
    * this becomes a silent no-op.
+   *
+   * `render: false` folds without painting, for a caller that already
+   * has a debounced `update()` queued (see `foldSyncedHeadings`).
+   * `only` limits the fold to those ids (null = every new heading).
    */
-  applyMaxLevelToNewHeadings(): void {
+  applyMaxLevelToNewHeadings(
+    opts: { render?: boolean; only?: ReadonlySet<string> | null } = {},
+  ): void {
     const view = this.view;
     if (!view) return;
     const doc = view.state.doc;
     this.currentDoc = doc;
     const maxLevel = this.maxLevel;
-    const entries = collectHeadings(doc);
+    const entries = collectHeadings(doc, { skipCite: true }); // cite unused here
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
       if (entry.id == null) continue;
       if (this.lastSeenIds.has(entry.id)) continue; // not new
+      if (opts.only && !opts.only.has(entry.id)) continue;
       const next = entries[i + 1];
       const hasChildren = next != null && next.level > entry.level;
       if (!hasChildren) continue;
@@ -970,7 +983,29 @@ export class NavigationPanel {
         this.collapsed.add(entry.id);
       }
     }
+    if (opts.render === false) {
+      // Mark them seen now, as the skipped render would have, so a second
+      // call before the queued render doesn't treat them as new again.
+      for (const entry of entries) if (entry.id != null) this.lastSeenIds.add(entry.id);
+      return;
+    }
     this.render(doc);
+  }
+
+  /** Fold the headings a sync-origin transaction (a partner's edit, a
+   *  joined session's fill) brought in to this pane's depth. Called from
+   *  dispatchTransaction, which also queues the debounced `update()` — so
+   *  this only folds, never paints: rendering here too rebuilt the whole
+   *  outline synchronously for every received batch, then again in the
+   *  debounced update. A transaction that can't have added a heading (a
+   *  partner's typing) skips even the heading walk.
+   *
+   *  Only the headings `tr` itself carried fold: the user's own paste
+   *  since the last render is unseen too (renders wait for a pause in
+   *  the edits), so a partner's batch can land in between. */
+  foldSyncedHeadings(tr: Transaction): void {
+    if (!trMayAddHeadings(tr)) return;
+    this.applyMaxLevelToNewHeadings({ render: false, only: trHeadingIds(tr) });
   }
 
   /** Positions (in `doc`) of the live zones the divergence plugin has flagged.
@@ -1152,6 +1187,10 @@ export class NavigationPanel {
     // every following entry whose level is deeper than it, until we
     // hit one at the same or shallower level.
     let skipBelowLevel: number | null = null;
+    // Middle truncation needs the label split into a shrinking head and
+    // a fixed tail (see fillNavLabel). Not on mobile, whose outline
+    // clamps to three lines instead.
+    const splitTail = settings.get('navLongHeadings') === 'middle' && !isMobileShellActive();
 
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
@@ -1241,7 +1280,8 @@ export class NavigationPanel {
       // that holds an empty row at full height, yet still collapses to
       // zero width — yielding a squashed row. Normalize to truly empty
       // so the CSS fallback applies.
-      label.textContent = entry.text.trim() === '' ? '' : entry.text;
+      const labelText = entry.text.trim() === '' ? '' : entry.text;
+      let labelRange: { from: number; to: number } | null = null;
       if (matchAt != null) {
         li.classList.add('pmd-nav-search-hit');
         this.searchHitRows.push(li);
@@ -1249,10 +1289,7 @@ export class NavigationPanel {
         const qLen = normalizeForSearch(this.searchQuery.trim()).length;
         const range = matchAt >= 0 ? searchMatchRange(text, matchAt, qLen) : null;
         if (range) {
-          const mark = document.createElement('mark');
-          mark.className = 'pmd-nav-search-match';
-          mark.textContent = text.slice(range.from, range.to);
-          label.replaceChildren(text.slice(0, range.from), mark, text.slice(range.to));
+          labelRange = range;
         } else if (matchAt < 0) {
           // Matched in the text under the heading, not its own text.
           li.classList.add('pmd-nav-search-content-hit');
@@ -1262,6 +1299,7 @@ export class NavigationPanel {
           li.appendChild(dot);
         }
       }
+      fillNavLabel(label, labelText, labelRange, splitTail && NAV_LONG_HEADING_TYPES.has(entry.type));
       li.appendChild(label);
 
       if (entry.cite && settings.get('showCitePreview')) {
@@ -2236,7 +2274,9 @@ export class NavigationPanel {
     }
 
     const items: DragItem[] = [];
-    for (const e of entriesToDrag) {
+    for (const entry of entriesToDrag) {
+      const e = this.liveEntry(entry); // the row may predate the last edits
+      if (!e) continue;
       // Dragging a transcluded heading moves the WHOLE zone as one unit (with a
       // visual indicator); other nav ops act on the single heading.
       const range =
@@ -2867,7 +2907,25 @@ export class NavigationPanel {
     entry: HeadingEntry,
   ): { from: number; to: number; useNodeSelection: boolean } | null {
     if (!this.view) return null;
-    return computeHeadingRange(this.view.state.doc, entry);
+    const live = this.liveEntry(entry);
+    return live ? computeHeadingRange(this.view.state.doc, live) : null;
+  }
+
+  /** `entry` as it stands in the live doc, or null once its heading is
+   *  gone. A rendered row's entry is only remapped (`remapPositions`)
+   *  until the debounced rebuild, so after a heading is deleted or moved
+   *  (a partner's edit) its row's `pos` points at whatever followed —
+   *  and Delete / Cut / drag would act on that section instead. Trust
+   *  `pos` only while the heading there still carries the row's id;
+   *  otherwise find the id again. Zone rows always re-read, since
+   *  `zonePos` is never remapped. Window rows (no id) pass through. */
+  private liveEntry(entry: HeadingEntry): HeadingEntry | null {
+    if (!this.view || entry.id == null || entry.windowed) return entry;
+    const doc = this.view.state.doc;
+    if (entry.zonePos == null && entry.pos <= doc.content.size) {
+      if (doc.nodeAt(entry.pos)?.attrs['id'] === entry.id) return entry;
+    }
+    return collectHeadings(doc, { skipCite: true }).find((h) => h.id === entry.id) ?? null;
   }
 
   /** The entries a context-menu action should act on: the whole
@@ -3169,6 +3227,75 @@ interface SearchResult {
 /** Is any modal overlay on screen? Every dialog's backdrop carries a class
  *  ending in `-overlay` (`pmd-settings-overlay`, `pmd-route-overlay`,
  *  `pmd-bulk-overlay`, …), whether or not it uses the overlay stack. */
+/** How many non-blank characters of a heading stay visible at the end
+ *  of a row that cuts out the middle. */
+export const NAV_LABEL_TAIL_CHARS = 7;
+
+/** The rows the `navLongHeadings` setting applies to: the section
+ *  headings. Tags and analytics always cut off at the end. */
+const NAV_LONG_HEADING_TYPES: ReadonlySet<string> = new Set(['pocket', 'hat', 'block']);
+
+/** Where the tail of a middle-truncated label starts: the shortest
+ *  suffix of `text` holding `NAV_LABEL_TAIL_CHARS` non-blank characters
+ *  (spaces inside it and after it ride along but do not count). 0 when
+ *  the heading has no more than that, so there is nothing to cut. */
+export function navLabelTailStart(text: string): number {
+  let seen = 0;
+  let i = text.length;
+  while (i > 0) {
+    // Step back one character, a surrogate pair as one.
+    const low = text.charCodeAt(i - 1);
+    const pair = i > 1 && low >= 0xdc00 && low <= 0xdfff;
+    const from = pair ? i - 2 : i - 1;
+    if (/\S/.test(text.slice(from, i)) && ++seen === NAV_LABEL_TAIL_CHARS) return from;
+    i = from;
+  }
+  return 0;
+}
+
+/** Fill a nav row's label with `text`, wrapping `match` (a find hit) in
+ *  a `<mark>`.
+ *
+ *  With `splitTail`, a heading longer than the tail is laid out as two
+ *  spans: a head that shrinks and ends in an ellipsis, and a tail of the
+ *  last `NAV_LABEL_TAIL_CHARS` non-blank characters that never shrinks. CSS
+ *  (`html.pmd-nav-long-middle`) does the truncation, so a heading that
+ *  fits shows whole and nothing is measured here. The label's
+ *  `textContent` is the heading either way. */
+export function fillNavLabel(
+  label: HTMLElement,
+  text: string,
+  match: { from: number; to: number } | null,
+  splitTail: boolean,
+): void {
+  const piece = (from: number, to: number): (string | HTMLElement)[] => {
+    if (to <= from) return [];
+    if (!match || match.to <= from || match.from >= to) return [text.slice(from, to)];
+    const a = Math.max(from, match.from);
+    const b = Math.min(to, match.to);
+    const mark = document.createElement('mark');
+    mark.className = 'pmd-nav-search-match';
+    mark.textContent = text.slice(a, b);
+    const out: (string | HTMLElement)[] = [];
+    if (a > from) out.push(text.slice(from, a));
+    out.push(mark);
+    if (b < to) out.push(text.slice(b, to));
+    return out;
+  };
+  const cut = splitTail ? navLabelTailStart(text) : 0;
+  if (cut <= 0) {
+    label.replaceChildren(...piece(0, text.length));
+    return;
+  }
+  const head = document.createElement('span');
+  head.className = 'pmd-nav-label-head';
+  head.append(...piece(0, cut));
+  const tail = document.createElement('span');
+  tail.className = 'pmd-nav-label-tail';
+  tail.append(...piece(cut, text.length));
+  label.replaceChildren(head, tail);
+}
+
 function anyModalOverlayShowing(): boolean {
   for (const el of document.querySelectorAll<HTMLElement>('[class$="-overlay"], [class*="-overlay "]')) {
     if (el.hidden) continue;
