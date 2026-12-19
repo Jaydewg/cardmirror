@@ -19,6 +19,8 @@ import {
   withDepth,
   type AppTheme,
   type AppThemeColor,
+  type AppThemePreset,
+  type AppThemePresetPage,
 } from './app-theme.js';
 
 export interface AppThemePickerDeps {
@@ -27,6 +29,14 @@ export interface AppThemePickerDeps {
   /** Called when the setting changes from anywhere; returns an
    *  unsubscribe. */
   subscribe(listener: () => void): () => void;
+  /** Preset pages shown before the built-in ones. */
+  extraPages?: readonly AppThemePresetPage[];
+  /** The theme a preset swatch writes. Default: the theme with the
+   *  preset's colors. */
+  pickPreset?(theme: AppTheme, preset: AppThemePreset): AppTheme;
+  /** Show the Grain slider. Default true; false when the host offers
+   *  grain elsewhere. */
+  grainSlider?: boolean;
 }
 
 /** The color a first "+" starts from when the theme has none. */
@@ -154,6 +164,7 @@ export function buildAppThemePicker(deps: AppThemePickerDeps): { el: HTMLElement
   // ── Grain ────────────────────────────────────────────────────────
   const grainLabel = document.createElement('label');
   grainLabel.className = 'pmd-app-theme-slider pmd-app-theme-grain';
+  grainLabel.hidden = deps.grainSlider === false;
   const grainText = document.createElement('span');
   grainText.textContent = 'Grain';
   const grain = document.createElement('input');
@@ -165,8 +176,9 @@ export function buildAppThemePicker(deps: AppThemePickerDeps): { el: HTMLElement
   el.appendChild(grainLabel);
 
   // ── State ────────────────────────────────────────────────────────
+  const pages: readonly AppThemePresetPage[] = [...(deps.extraPages ?? []), ...APP_THEME_PRESET_PAGES];
   const pageOf = (colors: readonly AppThemeColor[]): number =>
-    APP_THEME_PRESET_PAGES.findIndex((p) => p.presets.some((preset) => sameColors(preset.colors, colors)));
+    pages.findIndex((p) => p.presets.some((preset) => sameColors(preset.colors, colors)));
   let page = Math.max(0, pageOf(deps.get().colors));
   /** The color the Depth slider works on: the one last pressed,
    *  focused or added. */
@@ -256,11 +268,11 @@ export function buildAppThemePicker(deps: AppThemePickerDeps): { el: HTMLElement
     write(deps.get().colors.map((color, i) => (i === selected ? withDepth(color, l) : color)));
   });
   prev.addEventListener('click', () => {
-    page = (page + APP_THEME_PRESET_PAGES.length - 1) % APP_THEME_PRESET_PAGES.length;
+    page = (page + pages.length - 1) % pages.length;
     renderPresets();
   });
   next.addEventListener('click', () => {
-    page = (page + 1) % APP_THEME_PRESET_PAGES.length;
+    page = (page + 1) % pages.length;
     renderPresets();
   });
   intensity.addEventListener('input', () => {
@@ -272,7 +284,7 @@ export function buildAppThemePicker(deps: AppThemePickerDeps): { el: HTMLElement
 
   function renderPresets(): void {
     const current = deps.get().colors;
-    const p = APP_THEME_PRESET_PAGES[page]!;
+    const p = pages[page]!;
     pageLabel.textContent = p.label;
     swatches.replaceChildren(
       ...p.presets.map((preset) => {
@@ -285,7 +297,8 @@ export function buildAppThemePicker(deps: AppThemePickerDeps): { el: HTMLElement
         b.setAttribute('aria-pressed', sameColors(preset.colors, current) ? 'true' : 'false');
         b.addEventListener('click', () => {
           selected = 0;
-          write(preset.colors.map((color) => ({ ...color })));
+          if (deps.pickPreset) deps.set(deps.pickPreset(deps.get(), preset));
+          else write(preset.colors.map((color) => ({ ...color })));
         });
         return b;
       }),

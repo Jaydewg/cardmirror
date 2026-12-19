@@ -3479,27 +3479,25 @@ How things look. None of these change the file — only your view (see
 - **Theme** — light, dark, or follow the system.
 - **Theme colors** — tint the app with up to three colors (see
   [Appearance and accessibility](#18-appearance-and-accessibility)).
-  **More theme options**, under the picker, adds:
-  - **Palettes** — Sepia, Slate, Forest, and Rosé: hand-tuned light and
-    dark colors. A palette stays as it is until you change its color or
-    intensity in the picker; then it becomes an ordinary theme color
-    starting from a similar shade. Picking one also brings its paired
-    texture (or grain, for Sepia) if you haven't chosen one.
-  - **Accent color** — the color of primary buttons, focus rings, selected
-    toggles, and drag indicators, in place of the one your theme colors
-    give: Blue, Teal, Violet, Rose, Amber, Green, or **+** for any color.
-    If a color is too light for white text on it (or too faint to see),
-    CardReflex uses the nearest darker shade that passes and says so;
-    dark mode gets a lighter shade of it. **Theme** goes back to the theme
-    colors' accent.
-  - **Background texture** — a faint pattern behind the ribbon, navigation
-    pane, and status bar: Dots, Grid, Linen, or your own image. It works
-    with the built-in colors too, and alongside **Grain**. **Strength**
-    tops out where every label stays readable, worked out from the colors
+  - **Palettes** — the first page of the presets: Sepia, Slate, Forest,
+    and Rosé. Each sets all three colors (a surface tint, an accent, and
+    a third color that finishes the toolbar fade) and has hand-tuned
+    light and dark colors. Picking one also brings its paired texture
+    (Grain for Sepia) if you haven't chosen one. The hand-tuned colors
+    stay until you change the colors, Depth, or Intensity; from then on
+    the theme is generated from the same three colors, so the look
+    shifts slightly at that first change, most in the dark-mode accent
+    and in Sepia's light-mode text.
+  - **Texture** — one texture behind the ribbon, navigation pane, and
+    status bar: **Grain**, **Dots**, **Grid**, **Linen**, or your own
+    image (**Custom image**). It works with the built-in colors too. The
+    **Texture** slider sets its strength. For patterns and images it tops
+    out where every label stays readable, worked out from the colors
     actually on screen. To go past that, right-click the slider and choose
     **Allow textures that make text harder to read**: the slider then runs
     to a fixed maximum, with an amber tick where the readable range ends,
-    "past readable" beyond it, and a **Turn off** link under it. A custom
+    "past readable" beyond it, and a **Turn off** link under it. Grain
+    never sits behind text or icons, so it has no limit. A custom
     image is shrunk (longest side 1600 px, at most 250 KB) and kept in
     CardReflex's local storage, not your settings, so it isn't part of
     settings backups. **Repeat** tiles it; **Fill** stretches it across
@@ -3940,16 +3938,16 @@ everyone, apply direct formatting in the document itself).
   focus rings; with two or three, the ribbon and status bar fade between
   them. **Depth** makes the selected color deeper or paler (click a color
   on the field to select it), which darkens or lightens its tint and
-  accent. **Intensity** sets how strong the tint is, and **Grain** lays a
-  film-grain texture on bare background only: the title bar (fading out
+  accent. **Intensity** sets how strong the tint is. Under the picker,
+  **Texture** → **Grain** lays a film-grain texture on bare background only: the title bar (fading out
   behind the title), the ribbon between its buttons and the home screen's
   margins, never behind text or icons.
   Text is kept readable whatever you pick, and colors that carry meaning
   (highlights, status, aff/neg) are left alone. The document stays paper-white unless **Apply
   theme to the document area** is on. **Default colors** removes the
-  theme. **More theme options** under the picker adds curated palettes,
-  accent colors, and a pattern or your own image behind the toolbars (see
-  [Settings → Appearance](#appearance)).
+  theme. The **Palettes** preset page has ready-made three-color sets, and
+  **Texture** also offers patterns or your own image behind the toolbars
+  (see [Settings → Appearance](#appearance)).
 - **Icon sets.** Modern line icons (default) or classic emoji/text
   glyphs.
 - **Per-style colors.** Set the color of Analytics, Undertags, and other

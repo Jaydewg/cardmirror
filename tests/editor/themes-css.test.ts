@@ -1,17 +1,18 @@
 /**
- * Curated palettes, accent presets and themes.css textures: structure and
- * contrast guardrails.
+ * Curated palettes and themes.css textures: structure and contrast
+ * guardrails.
  *
- * - every curated palette sets the same tokens in light and dark (a token
- *   set in one mode only would leak the stock value into the other);
  * - the stock color blocks in style.css also target the re-schemed bars;
- * - WCAG contrast for chrome text, the accent, and text over the
- *   strongest bundled texture.
+ * - every palette's hand-tuned colors set the same tokens in light and
+ *   dark (a token set in one mode only would leak the stock value);
+ * - WCAG contrast for each palette's chrome text and accent as shown,
+ *   and for text over the strongest bundled texture.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ACCENT_PRESETS, CURATED_PALETTES, STOCK_BG, type PaletteTokens } from '../../src/editor/app-theme-extras.js';
+import { CURATED_PALETTES, PALETTE_INTENSITY, generateThemeWithExtras } from '../../src/editor/app-theme-extras.js';
+import type { AppThemeMode } from '../../src/editor/app-theme.js';
 import { MAX_TEXTURE_OPACITY, TEXTURED_BARS, TILE_COVERAGE, maxTextureOpacity } from '../../src/editor/theme-apply.js';
 import { BLACK, WHITE, contrast as contrastRgb, mix as mixRgb, parseHex } from '../../src/editor/color-math.js';
 
@@ -52,32 +53,39 @@ function norm(h: string): string {
 const stockLight = block(style, ':root');
 const stockDark = block(style, ':root[data-theme="dark"]');
 const IDS = CURATED_PALETTES.map((p) => p.id);
-const palette = (id: string) => CURATED_PALETTES.find((p) => p.id === id)!;
+
+/** A palette's tokens for one mode, as shown right after picking it
+ *  (its hand-tuned colors). */
+function paletteTokens(id: string, mode: AppThemeMode): Record<string, string> {
+  const p = CURATED_PALETTES.find((x) => x.id === id)!;
+  return generateThemeWithExtras({ colors: p.colors, intensity: PALETTE_INTENSITY, grain: 0 }, mode)!.tokens;
+}
 
 describe('curated palettes', () => {
-  it.each(IDS)('%s sets the same tokens in light and dark', (id) => {
-    const p = palette(id);
+  it('each sets three distinct colors, the second vivid enough to be the accent', () => {
+    for (const p of CURATED_PALETTES) {
+      expect(p.colors).toHaveLength(3);
+      expect(new Set(p.colors.map((c) => JSON.stringify(c))).size, p.id).toBe(3);
+      // app-theme.ts treats a seed under 0.12 as grey (stock accent).
+      expect(p.colors[1].c, p.id).toBeGreaterThanOrEqual(0.12);
+    }
+  });
+
+  it.each(IDS)('%s sets the same tokens in light and dark, all #rrggbb', (id) => {
+    const p = CURATED_PALETTES.find((x) => x.id === id)!;
     expect(Object.keys(p.dark.tokens).sort()).toEqual(Object.keys(p.light.tokens).sort());
     for (const mode of [p.light, p.dark]) {
       for (const v of [mode.accent, mode.accentHover, ...Object.values(mode.tokens)]) expect(v).toMatch(/^#[0-9a-f]{6}$/);
+      for (const token of Object.keys(mode.tokens)) expect(stockLight[`--${token}`], token).toBeTruthy();
     }
   });
 
-  it('palettes only set tokens the stock stylesheet defines', () => {
-    for (const p of CURATED_PALETTES) {
-      for (const token of Object.keys(p.light.tokens)) expect(stockLight[`--${token}`], token).toBeTruthy();
+  it.each(IDS)('%s: the accent is the palette\'s own, not the stock blue', (id) => {
+    for (const mode of ['light', 'dark'] as const) {
+      const t = paletteTokens(id, mode);
+      expect(t['pmd-c-accent']).toMatch(/^#[0-9a-f]{6}$/);
+      expect(t['pmd-c-accent']).not.toBe(norm((mode === 'light' ? stockLight : { ...stockLight, ...stockDark })['--pmd-c-accent']!));
     }
-  });
-
-  it('the stock backgrounds the custom accent is checked on match style.css', () => {
-    expect(STOCK_BG.light).toBe(norm(stockLight['--pmd-c-bg']!));
-    expect(STOCK_BG.dark).toBe(norm(stockDark['--pmd-c-bg']!));
-  });
-
-  it('the blue accent preset is the stock accent', () => {
-    const blue = ACCENT_PRESETS.find((a) => a.id === 'blue')!;
-    expect(blue.light.accent).toBe(norm(stockLight['--pmd-c-accent']!));
-    expect(blue.dark.accent).toBe(norm(stockDark['--pmd-c-accent']!));
   });
 });
 
@@ -131,7 +139,7 @@ describe('contrast', () => {
   const TEXT = ['pmd-c-text', 'pmd-c-text-secondary', 'pmd-c-text-muted'];
 
   it.each(IDS)('palette %s: chrome text >= 4.5:1 on bg and surface', (id) => {
-    for (const { tokens } of [palette(id).light, palette(id).dark]) {
+    for (const tokens of [paletteTokens(id, 'light'), paletteTokens(id, 'dark')]) {
       for (const t of TEXT) {
         for (const bgKey of ['pmd-c-bg', 'pmd-c-surface', 'pmd-c-surface-alt']) {
           expect(contrast(tokens[t]!, tokens[bgKey]!), `${id} ${t} on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
@@ -141,40 +149,34 @@ describe('contrast', () => {
   });
 
   it.each(IDS)('palette %s: accent readable as a fill and as a mark', (id) => {
-    const { light: l, dark: d } = palette(id);
-    expect(contrast('#ffffff', l.accent)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(l.accent, l.tokens['pmd-c-bg']!)).toBeGreaterThanOrEqual(3);
-    // Dark: white-on-accent meets the stock dark blue's own bar (3:1).
-    expect(contrast('#ffffff', d.accent)).toBeGreaterThanOrEqual(3);
-    expect(contrast(d.accent, d.tokens['pmd-c-bg']!)).toBeGreaterThanOrEqual(3);
+    const l = paletteTokens(id, 'light');
+    const d = paletteTokens(id, 'dark');
+    // Palettes leave text-on-accent at the stock white.
+    expect(contrast('#ffffff', l['pmd-c-accent']!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(l['pmd-c-accent']!, l['pmd-c-bg']!)).toBeGreaterThanOrEqual(3);
+    expect(contrast('#ffffff', d['pmd-c-accent']!)).toBeGreaterThanOrEqual(3);
+    expect(contrast(d['pmd-c-accent']!, d['pmd-c-bg']!)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(ACCENT_PRESETS.map((a) => a.id))('accent %s works on every palette', (id) => {
-    const a = ACCENT_PRESETS.find((x) => x.id === id)!;
-    expect(contrast('#ffffff', a.light.accent)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast('#ffffff', a.dark.accent)).toBeGreaterThanOrEqual(3);
-    const lightBgs = [STOCK_BG.light, ...CURATED_PALETTES.map((p) => p.light.tokens['pmd-c-bg']!)];
-    const darkBgs = [STOCK_BG.dark, ...CURATED_PALETTES.map((p) => p.dark.tokens['pmd-c-bg']!)];
-    for (const bg of lightBgs) expect(contrast(a.light.accent, bg), `${id} on ${bg}`).toBeGreaterThanOrEqual(3);
-    for (const bg of darkBgs) expect(contrast(a.dark.accent, bg), `${id} on ${bg}`).toBeGreaterThanOrEqual(3);
-  });
-
-  const fromPalette = (p: PaletteTokens): Record<string, string> => ({ ...p.tokens, accent: p.accent });
+  const fromPalette = (id: string, mode: AppThemeMode): Record<string, string> => {
+    const t = paletteTokens(id, mode);
+    return { ...t, accent: t['pmd-c-accent']! };
+  };
   const fromStock = (css: Record<string, string>): Record<string, string> =>
     Object.fromEntries([
       ...['pmd-c-bg', 'pmd-c-surface', ...TEXT].map((t) => [t, norm(css[`--${t}`]!)]),
       ['accent', norm(css['--pmd-c-accent']!)],
     ]);
 
-  /** Every light/dark token set the bars can show with a pattern: stock
-   *  and the curated palettes. (Generated themes are held to their own
-   *  floors in app-theme.ts; the live cap measures whatever is on screen.) */
+  /** Light/dark token sets the bars can show with a pattern: stock and
+   *  the curated palettes. (Other themes are held to their own floors in
+   *  app-theme.ts; the live cap measures whatever is on screen.) */
   const tokenSets = (): [string, Record<string, string>, boolean][] => [
     ['stock light', fromStock(stockLight), false],
     ['stock dark', fromStock({ ...stockLight, ...stockDark }), true],
     ...CURATED_PALETTES.flatMap((p): [string, Record<string, string>, boolean][] => [
-      [`${p.id} light`, fromPalette(p.light), false],
-      [`${p.id} dark`, fromPalette(p.dark), true],
+      [`${p.id} light`, fromPalette(p.id, 'light'), false],
+      [`${p.id} dark`, fromPalette(p.id, 'dark'), true],
     ]),
   ];
 

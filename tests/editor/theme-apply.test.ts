@@ -23,6 +23,7 @@ import {
 } from '../../src/editor/theme-apply.js';
 import { BLACK, WHITE, contrast, mix, parseCssColor, parseHex } from '../../src/editor/color-math.js';
 import type { ExtendedAppTheme } from '../../src/editor/app-theme-extras.js';
+import { generateAppTheme } from '../../src/editor/app-theme.js';
 import { settings, SETTING_METADATA, SETTINGS_DEFAULTS } from '../../src/editor/settings.js';
 
 const NO_THEME: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
@@ -136,8 +137,10 @@ describe('applyAppearance', () => {
 describe('applyThemeTokens (timer popout)', () => {
   it('writes the theme and overrides inline, and removes what the theme stops setting', () => {
     const root = document.createElement('html');
-    applyThemeTokens({ ...base, ...tex({ colors: [{ h: 80, c: 0.7 }], palette: 'sepia' }), customColorOverrides: { 'pmd-c-text': '#123456' } }, root);
-    expect(root.style.getPropertyValue('--pmd-c-bg')).toBe('#fbf6ec');
+    const colors = [{ h: 80, c: 0.7 }];
+    const want = generateAppTheme({ colors, intensity: 0.5, grain: 0 }, 'light')!.tokens['pmd-c-bg']!;
+    applyThemeTokens({ ...base, ...tex({ colors }), customColorOverrides: { 'pmd-c-text': '#123456' } }, root);
+    expect(root.style.getPropertyValue('--pmd-c-bg')).toBe(want);
     expect(root.style.getPropertyValue('--pmd-c-text')).toBe('#123456');
     applyThemeTokens(base, root);
     expect(root.style.getPropertyValue('--pmd-c-bg')).toBe('');
@@ -147,8 +150,11 @@ describe('applyThemeTokens (timer popout)', () => {
   it('follows the resolved light/dark', () => {
     const root = document.createElement('html');
     root.setAttribute('data-theme', 'dark');
-    applyThemeTokens({ ...base, ...tex({ accent: 'teal' }) }, root);
-    expect(root.style.getPropertyValue('--pmd-c-accent')).toBe('#2a9d8f');
+    const colors = [{ h: 0, c: 0 }, { h: 190, c: 0.8 }];
+    applyThemeTokens({ ...base, ...tex({ colors }) }, root);
+    expect(root.style.getPropertyValue('--pmd-c-accent')).toBe(
+      generateAppTheme({ colors, intensity: 0.5, grain: 0 }, 'dark')!.tokens['pmd-c-accent'],
+    );
   });
 });
 

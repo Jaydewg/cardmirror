@@ -1,9 +1,10 @@
 /**
- * "More theme options": the side menu under the Theme colors picker in
- * Settings → Appearance. Curated palettes, accent colors, and a pattern
- * or image texture behind the chrome bars — the extras of
- * app-theme-extras.ts. Collapsed by default, so the picker above reads
- * exactly as it does without them.
+ * The Texture part of the Theme colors row in Settings → Appearance,
+ * under the picker: one choice of texture for the chrome bars (None,
+ * the theme's Grain, a Dots / Grid / Linen pattern, or the user's own
+ * image) and one Texture slider for whichever is chosen. The slider's
+ * right-click menu lifts the readability limit on patterns and images.
+ * Palettes live in the picker's preset swatches (app-theme-extras.ts).
  *
  * Like the picker, every change is written to the `appTheme` setting
  * at once. The image's own settings (fit, light/dark match, the
@@ -12,16 +13,12 @@
 
 import { settings, type ChromeTextureMatch } from './settings.js';
 import {
-  ACCENT_PRESETS,
-  CURATED_PALETTES,
-  activePalette,
-  deriveCustomAccent,
-  pickPalette,
-  resolveAccent,
+  DEFAULT_GRAIN,
   textureStrengthOf,
   type ExtendedAppTheme,
   type ThemeTexture,
 } from './app-theme-extras.js';
+import { grainImage } from './app-theme.js';
 import {
   isUserDark,
   onReadableCapChange,
@@ -34,17 +31,10 @@ import { isRightClickContextMenu } from './context-menu-gate.js';
 import { registerOpenContextMenu, clearOpenContextMenu } from './context-menu-registry.js';
 import { showToast } from './toast.js';
 
-/** Reads and writes the `appTheme` setting. The sections re-draw on
- *  any settings change (light/dark changes their swatches too). */
-export interface ThemeExtrasDeps {
+/** Reads and writes the `appTheme` setting. */
+export interface ThemeTextureDeps {
   get(): ExtendedAppTheme;
   set(theme: ExtendedAppTheme): void;
-}
-
-/** Whether the chrome is currently dark (drives which swatch variant to
- *  draw). Read from the attribute so 'system' resolves for free. */
-function chromeIsDark(): boolean {
-  return document.documentElement.getAttribute('data-theme') === 'dark';
 }
 
 function without<K extends keyof ExtendedAppTheme>(theme: ExtendedAppTheme, key: K): ExtendedAppTheme {
@@ -53,242 +43,48 @@ function without<K extends keyof ExtendedAppTheme>(theme: ExtendedAppTheme, key:
   return next;
 }
 
-function sectionLabel(text: string): HTMLElement {
-  const el = document.createElement('div');
-  el.className = 'pmd-app-theme-more-label';
-  el.textContent = text;
-  return el;
-}
+type TextureChoice = ThemeTexture | 'grain' | 'none';
 
-/** Build the side menu. `destroy` drops every subscription. */
-export function buildThemeExtrasPanel(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => void } {
-  const cleanups: (() => void)[] = [];
-  const el = document.createElement('details');
-  el.className = 'pmd-app-theme-more';
-  const summary = document.createElement('summary');
-  summary.textContent = 'More theme options';
-  el.appendChild(summary);
-
-  const body = document.createElement('div');
-  body.className = 'pmd-app-theme-more-body';
-  el.appendChild(body);
-
-  const palettes = buildPalettes(deps);
-  const accent = buildAccent(deps);
-  const texture = buildTexture(deps);
-  body.append(
-    sectionLabel('Palettes'), palettes.el,
-    sectionLabel('Accent color'), accent.el,
-    sectionLabel('Background texture'), texture.el,
-  );
-  cleanups.push(palettes.destroy, accent.destroy, texture.destroy);
-
-  // Open by default when an extra is in use, so it can be found again.
-  const t = deps.get();
-  el.open = !!(t.palette || t.accent || t.texture);
-
-  return { el, destroy: () => cleanups.forEach((fn) => fn()) };
-}
-
-// ─── Palettes ──────────────────────────────────────────────────────
-
-/** A card per palette with a mini ribbon / surface / accent preview in
- *  the current light/dark variant. A card stays pressed while the
- *  palette is in effect (the first edit in the picker ends it). */
-function buildPalettes(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => void } {
-  const wrap = document.createElement('div');
-  wrap.className = 'pmd-palette-editor';
-  wrap.setAttribute('role', 'group');
-  wrap.setAttribute('aria-label', 'Palettes');
-  const cards = CURATED_PALETTES.map((p) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pmd-palette-card';
-    const preview = document.createElement('span');
-    preview.className = 'pmd-palette-preview';
-    preview.setAttribute('aria-hidden', 'true');
-    const bar = document.createElement('span');
-    bar.className = 'pmd-palette-preview-bar';
-    const dot = document.createElement('span');
-    dot.className = 'pmd-palette-preview-dot';
-    const line = document.createElement('span');
-    line.className = 'pmd-palette-preview-line';
-    bar.appendChild(dot);
-    preview.append(bar, line);
-    const label = document.createElement('span');
-    label.className = 'pmd-palette-card-label';
-    label.textContent = p.label;
-    btn.append(preview, label);
-    btn.addEventListener('click', () => deps.set(pickPalette(deps.get(), p)));
-    wrap.appendChild(btn);
-    return { btn, p, preview, bar, dot, line };
-  });
-  function refresh(): void {
-    const active = activePalette(deps.get());
-    const mode = chromeIsDark() ? 'dark' : 'light';
-    for (const c of cards) {
-      const sw = c.p[mode];
-      c.preview.style.background = sw.tokens['pmd-c-bg']!;
-      c.bar.style.background = sw.tokens['pmd-c-surface']!;
-      c.dot.style.background = sw.accent;
-      c.line.style.background = sw.tokens['pmd-c-text']!;
-      c.btn.setAttribute('aria-pressed', active === c.p ? 'true' : 'false');
-    }
-  }
-  refresh();
-  // Settings, not just the theme: the swatches follow light/dark.
-  const unsub = settings.subscribe(refresh);
-  return { el: wrap, destroy: unsub };
-}
-
-// ─── Accent ────────────────────────────────────────────────────────
-
-/** A round swatch per accent preset plus a custom color; "Theme" leaves
- *  the accent to the theme colors. */
-function buildAccent(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => void } {
-  const wrap = document.createElement('div');
-  wrap.className = 'pmd-accent-editor';
-  const row = document.createElement('div');
-  row.className = 'pmd-accent-swatches';
-  row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', 'Accent color');
-
-  const auto = document.createElement('button');
-  auto.type = 'button';
-  auto.className = 'pmd-accent-swatch pmd-accent-swatch-auto';
-  auto.title = 'Theme (from the theme colors)';
-  auto.setAttribute('aria-label', 'Theme accent');
-  auto.addEventListener('click', () => deps.set(without(deps.get(), 'accent')));
-  row.appendChild(auto);
-
-  const swatches = ACCENT_PRESETS.map((preset) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pmd-accent-swatch';
-    btn.dataset['value'] = preset.id;
-    btn.title = preset.label;
-    btn.setAttribute('aria-label', preset.label);
-    btn.addEventListener('click', () => deps.set({ ...deps.get(), accent: preset.id }));
-    row.appendChild(btn);
-    return { btn, preset };
-  });
-
-  // Custom: the swatch opens the native color picker (kept in the DOM,
-  // invisible, over the swatch so the OS picker anchors there).
-  const customWrap = document.createElement('span');
-  customWrap.className = 'pmd-accent-custom';
-  const customBtn = document.createElement('button');
-  customBtn.type = 'button';
-  customBtn.className = 'pmd-accent-swatch pmd-accent-swatch-custom';
-  customBtn.title = 'Custom color…';
-  customBtn.setAttribute('aria-label', 'Custom color');
-  const picker = document.createElement('input');
-  picker.type = 'color';
-  picker.className = 'pmd-accent-custom-input';
-  picker.tabIndex = -1;
-  picker.setAttribute('aria-hidden', 'true');
-  customWrap.append(customBtn, picker);
-  row.appendChild(customWrap);
-
-  /** The last custom color, kept while a preset is picked so the
-   *  custom swatch can return to it. */
-  let lastCustom = '#2563eb';
-  const isHex = (v: string | undefined): v is string => !!v && v.startsWith('#');
-  customBtn.addEventListener('click', () => {
-    const cur = deps.get().accent;
-    picker.value = isHex(cur) ? cur : lastCustom;
-    if (!isHex(cur)) deps.set({ ...deps.get(), accent: picker.value.toLowerCase() });
-    try {
-      picker.showPicker();
-    } catch {
-      picker.click();
-    }
-  });
-  // Live preview while dragging in the picker, at most once a frame.
-  let pendingColor: string | null = null;
-  let frame = 0;
-  picker.addEventListener('input', () => {
-    pendingColor = picker.value.toLowerCase();
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      if (pendingColor) deps.set({ ...deps.get(), accent: pendingColor });
-      pendingColor = null;
-    });
-  });
-  picker.addEventListener('change', () => {
-    pendingColor = null;
-    deps.set({ ...deps.get(), accent: picker.value.toLowerCase() });
-  });
-
-  const customNote = document.createElement('div');
-  customNote.className = 'pmd-accent-cvd-note';
-  wrap.append(row, customNote);
-
-  function refresh(): void {
-    const theme = deps.get();
-    const cur = theme.accent;
-    const mode = chromeIsDark() ? 'dark' : 'light';
-    const root = getComputedStyle(document.documentElement);
-    // "Theme" shows what the theme gives without an extra accent: read
-    // live, unless an extra accent is what's showing.
-    auto.style.background = cur ? '' : root.getPropertyValue('--pmd-c-accent').trim();
-    auto.setAttribute('aria-pressed', cur ? 'false' : 'true');
-    for (const { btn, preset } of swatches) {
-      btn.style.background = preset[mode].accent;
-      btn.setAttribute('aria-pressed', cur === preset.id ? 'true' : 'false');
-    }
-    if (isHex(cur)) lastCustom = cur;
-    const custom = deriveCustomAccent(lastCustom);
-    customBtn.style.background = resolveAccent(lastCustom, mode)?.accent ?? '';
-    customBtn.setAttribute('aria-pressed', isHex(cur) ? 'true' : 'false');
-    customNote.hidden = !isHex(cur);
-    customNote.textContent = custom.adjusted
-      ? `Adjusted so text on it stays readable: using ${custom.light} (light) and ${custom.dark} (dark) for your ${lastCustom}.`
-      : `Using ${custom.light} in light mode and a lighter ${custom.dark} in dark mode.`;
-  }
-  refresh();
-  const unsub = settings.subscribe(refresh);
-  return {
-    el: wrap,
-    destroy: () => {
-      unsub();
-      if (frame) cancelAnimationFrame(frame);
-    },
-  };
+/** What the Texture choice shows for a theme. */
+function textureChoice(theme: ExtendedAppTheme): TextureChoice {
+  return theme.texture ?? (theme.grain > 0 ? 'grain' : 'none');
 }
 
 // ─── Texture ───────────────────────────────────────────────────────
 
-const TEXTURE_TILES: readonly { value: ThemeTexture | 'none'; label: string }[] = [
+const TEXTURE_TILES: readonly { value: TextureChoice; label: string }[] = [
   { value: 'none', label: 'None' },
+  { value: 'grain', label: 'Grain' },
   { value: 'dots', label: 'Dots' },
   { value: 'grid', label: 'Grid' },
   { value: 'linen', label: 'Linen' },
   { value: 'image', label: 'Custom image' },
 ];
 
-/** Preview tiles for the patterns, a custom image slot (upload / remove
- *  / fit / light-dark match), and a strength slider whose right-click
- *  menu lifts the readability limit. */
-function buildTexture(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => void } {
+/** Preview tiles for grain and the patterns, a custom image slot
+ *  (upload / remove / fit / light-dark match), and the Texture slider
+ *  whose right-click menu lifts the readability limit. `destroy` drops
+ *  every subscription. */
+export function buildThemeTexturePanel(deps: ThemeTextureDeps): { el: HTMLElement; destroy: () => void } {
   const cleanups: (() => void)[] = [];
   const wrap = document.createElement('div');
   wrap.className = 'pmd-texture-editor';
   const tiles = document.createElement('div');
   tiles.className = 'pmd-texture-tiles';
   tiles.setAttribute('role', 'group');
-  tiles.setAttribute('aria-label', 'Background texture');
+  tiles.setAttribute('aria-label', 'Texture');
 
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.accept = 'image/*';
   fileInput.hidden = true;
 
-  const setTexture = (value: ThemeTexture | 'none'): void => {
-    const theme = deps.get();
-    if (value === 'none') deps.set(without(theme, 'texture'));
-    else deps.set({ ...theme, texture: value });
+  // One texture at a time: grain and a pattern/image never stack.
+  const setTexture = (value: TextureChoice): void => {
+    const theme = without(deps.get(), 'texture');
+    if (value === 'none') deps.set({ ...theme, grain: 0 });
+    else if (value === 'grain') deps.set({ ...theme, grain: theme.grain > 0 ? theme.grain : DEFAULT_GRAIN });
+    else deps.set({ ...theme, grain: 0, texture: value });
   };
 
   let customUrl = '';
@@ -405,11 +201,12 @@ function buildTexture(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => 
       : `${kind}: the interface switches to ${img}${s.themeAppliesToDocument ? '' : ' (the document stays paper-white)'}.`;
   }
 
-  // Strength, stored 0–1, shown as a percentage.
+  // The Texture slider: grain's strength when Grain is chosen, else the
+  // pattern / image strength. Both stored 0–1, shown as a percentage.
   const intensityRow = document.createElement('label');
   intensityRow.className = 'pmd-texture-intensity';
   const intensityLabel = document.createElement('span');
-  intensityLabel.textContent = 'Strength';
+  intensityLabel.textContent = 'Texture';
   const slider = document.createElement('input');
   slider.type = 'range';
   slider.min = '0';
@@ -428,7 +225,12 @@ function buildTexture(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => 
   const setStrength = (pct: number): void => {
     deps.set({ ...deps.get(), textureStrength: Math.max(0, Math.min(100, pct)) / 100 });
   };
-  slider.addEventListener('input', () => setStrength(Number(slider.value)));
+  slider.addEventListener('input', () => {
+    const pct = Number(slider.value);
+    // Grain at 0 would read as "None"; the None tile is the way off.
+    if (textureChoice(deps.get()) === 'grain') deps.set({ ...deps.get(), grain: Math.max(1, pct) / 100 });
+    else setStrength(pct);
+  });
   intensityRow.append(intensityLabel, sliderWrap, readout);
 
   const strengthPct = (): number => Math.round(textureStrengthOf(deps.get()) * 100);
@@ -525,13 +327,16 @@ function buildTexture(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => 
 
   function refresh(): void {
     const theme = deps.get();
-    const cur: ThemeTexture | 'none' = theme.texture ?? 'none';
+    const cur = textureChoice(theme);
+    const grain = cur === 'grain';
     for (const { btn, tex, opt } of tileEls) {
       tex.classList.toggle('pmd-texture-tile-tex-custom', opt.value === 'image');
       // Pattern tiles go through `--pmd-tile-tex` (painted faint by the
-      // ::after in style.css); the image paints the tile directly.
-      tex.style.backgroundImage = opt.value === 'image' && customUrl ? `url("${customUrl}")` : '';
-      if (opt.value === 'image' || opt.value === 'none') tex.style.removeProperty('--pmd-tile-tex');
+      // ::after in style.css); the image and grain paint the tile
+      // directly.
+      tex.style.backgroundImage =
+        opt.value === 'image' && customUrl ? `url("${customUrl}")` : opt.value === 'grain' ? (grainImage(0.8) ?? '') : '';
+      if (opt.value === 'image' || opt.value === 'none' || opt.value === 'grain') tex.style.removeProperty('--pmd-tile-tex');
       else tex.style.setProperty('--pmd-tile-tex', `var(--pmd-tex-${opt.value})`);
       btn.setAttribute('aria-pressed', opt.value === cur ? 'true' : 'false');
     }
@@ -546,19 +351,23 @@ function buildTexture(deps: ThemeExtrasDeps): { el: HTMLElement; destroy: () => 
     for (const b of fit.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
       b.setAttribute('aria-pressed', b.dataset['value'] === settings.get('chromeTextureFit') ? 'true' : 'false');
     }
-    const pct = strengthPct();
+    const pct = grain ? Math.round(theme.grain * 100) : strengthPct();
     if (document.activeElement !== slider) slider.value = String(pct);
-    const uncapped = settings.get('chromeTextureUncapped');
+    // Grain stays clear of text and icons by design, so the limit is
+    // only for patterns and images.
+    const uncapped = !grain && settings.get('chromeTextureUncapped');
     const fraction = uncapped ? readableFraction(settings.all()) : null;
     // Only ever "past" when beyond the tick (or when the limit is unknown).
     const past = uncapped && (fraction === null || pct > Math.round(fraction * 100));
     readout.textContent = past ? `${pct}% · past readable` : `${pct}%`;
     limitTick.hidden = fraction === null || fraction >= 1;
     if (fraction !== null) limitTick.style.setProperty('--pmd-limit', String(fraction));
-    slider.title = uncapped
-      ? 'The readability limit is off (right-click to turn it back on).'
-      : '100% is as strong as the texture can be while every label stays readable.';
-    uncapNote.hidden = !uncapped;
+    slider.title = grain
+      ? 'Strength of the grain.'
+      : uncapped
+        ? 'The readability limit is off (right-click to turn it back on).'
+        : '100% is as strong as the texture can be while every label stays readable.';
+    uncapNote.hidden = !settings.get('chromeTextureUncapped');
     const active = cur !== 'none';
     slider.disabled = !active;
     intensityRow.classList.toggle('pmd-texture-intensity-off', !active);

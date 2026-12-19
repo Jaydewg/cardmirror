@@ -85,7 +85,8 @@ import { launchBenchmarkOverlay } from './benchmark-ui.js';
 import { resetTimer } from './timer-state.js';
 import { applyTimerProfile } from './timer-profile.js';
 import { showToast } from './toast.js';
-import { buildThemeExtrasPanel } from './app-theme-extras-ui.js';
+import { buildThemeTexturePanel } from './app-theme-extras-ui.js';
+import { PALETTE_PRESET_PAGE, pickPreset } from './app-theme-extras.js';
 import { setIcon, CUSTOM_BUTTON_ICONS, type IconName } from './icons';
 import { availableRibbonCommandIds } from './ribbon-availability.js';
 import { commandLabelFor, RIBBON_COMMAND_LABELS, type RibbonCommandId, ribbonKeyStringFor, formatKeyForDisplay } from './ribbon-commands.js';
@@ -5266,18 +5267,22 @@ function buildAppThemeEditor(): HTMLElement {
         listener();
       });
     },
+    // Fork (app-theme-extras.ts): curated palettes as the first preset
+    // page, and grain offered with the textures below instead of as its
+    // own slider.
+    extraPages: [PALETTE_PRESET_PAGE],
+    pickPreset: (theme, preset) => pickPreset(theme, preset),
+    grainSlider: false,
   });
   registerRowCleanup(picker.el, picker.destroy);
-  // Fork: palettes, accents and textures in a side menu under the
-  // picker (app-theme-extras-ui.ts).
-  const extras = buildThemeExtrasPanel({
+  const texture = buildThemeTexturePanel({
     get: () => settings.get('appTheme'),
     set: (theme) => settings.set('appTheme', theme),
   });
-  registerRowCleanup(extras.el, extras.destroy);
+  registerRowCleanup(texture.el, texture.destroy);
   const wrap = document.createElement('div');
   wrap.className = 'pmd-app-theme-wrap';
-  wrap.append(picker.el, extras.el);
+  wrap.append(picker.el, texture.el);
   return wrap;
 }
 

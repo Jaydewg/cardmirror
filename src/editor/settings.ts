@@ -3493,14 +3493,14 @@ export const SETTING_METADATA: SettingMeta[] = [
     key: 'appTheme',
     label: 'Theme colors',
     description:
-      "Tint the app with up to three colors. The first colors the toolbars, panels and text; a second becomes the accent for buttons and focus rings; with two or three, the toolbars fade between them. Depth makes the selected color deeper or paler, Intensity sets how strong the tint is, and Grain adds a film-grain texture. Colors that carry meaning (highlights, status, aff/neg) won't change. To change one color only, use Accessibility → Color overrides, which override the theme. More theme options adds curated palettes, accent colors, and patterns or your own image behind the toolbars.",
+      "Tint the app with up to three colors. Color 1 tints the toolbars, panels and text. Color 2 is the accent: buttons, focus rings and selection. Color 3 adds a third stop to the color fade across the toolbars (two or more colors make the fade). The Palettes page of the presets has ready-made sets (Sepia, Slate, Forest, Rosé) that use all three. Depth makes the selected color deeper or paler, and Intensity sets how strong the tint is. Texture adds grain, a pattern, or your own image behind the toolbars. Colors that carry meaning (highlights, status, aff/neg) won't change. To change one color only, use Accessibility → Color overrides, which override the theme.",
     kind: 'appTheme',
     category: 'appearance',
     section: 'Theme & chrome',
     aliases: [
       'custom theme', 'accent color', 'color theme', 'tint', 'gradient', 'grain', 'noise', 'texture', 'app color', 'personalize',
-      // More theme options (app-theme-extras.ts)
-      'palette', 'sepia', 'slate', 'forest', 'rose', 'button color', 'custom color', 'color picker',
+      // Fork extras (app-theme-extras.ts)
+      'palette', 'palettes', 'sepia', 'slate', 'forest', 'rose', 'button color',
       'wallpaper', 'background image', 'pattern', 'dots', 'grid', 'linen', 'match image',
     ],
   },

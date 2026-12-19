@@ -1,31 +1,30 @@
 /**
- * Extras on top of the app theme (app-theme.ts): curated palettes,
- * accent presets, and pattern / image textures. Settings → Appearance
- * shows them under "More theme options" in the Theme colors row.
+ * Extras on top of the app theme (app-theme.ts): curated palettes and
+ * pattern / image textures, shown in the Theme colors row of
+ * Settings → Appearance.
  *
- * Every extra is an optional field on the stored `appTheme`; a theme
- * without them is exactly the upstream theme. They compose with the
- * generator rather than replacing it:
- *
- *   - `palette`: a hand-tuned light/dark token set (Sepia, Slate,
- *     Forest, Rosé). It stands in for the generated tokens only while
- *     the theme's colors and intensity still equal the palette's seed,
- *     so the first edit in the picker turns it into an ordinary
- *     generated theme, starting from a similar color.
- *   - `accent`: a preset id or `#rrggbb`. Replaces the accent family
- *     (whatever the colors would give it), with a light and a dark
- *     variant, both held to the stock accent's contrast bar.
+ *   - Palettes (Sepia, Slate, Forest, Rosé) are a page of the picker's
+ *     preset swatches. Each writes three colors (surface tint, accent,
+ *     the last stop of the toolbar fade) and has hand-tuned light and
+ *     dark colors. The hand-tuned colors are used while the theme's
+ *     colors and intensity still equal the palette's; the first edit in
+ *     the picker hands over to the generator, starting from the same
+ *     three colors. That hand-over shifts the look slightly, most in the
+ *     dark-mode accent and Sepia's light text (the generator makes one
+ *     accent for both modes; the palettes tune each mode). Picking one
+ *     can also bring a paired texture. Nothing about a palette is stored
+ *     beyond its colors.
  *   - `texture` + `textureStrength`: a pattern (dots / grid / linen) or
- *     the user's own image behind the ribbon, navigation pane and
- *     status bar. Painted by themes.css; theme-apply.ts caps its
- *     opacity so every label stays readable. Independent of the
- *     theme's own grain, and shown with built-in colors too.
+ *     the user's own image behind the ribbon, navigation pane and status
+ *     bar. Painted by themes.css; theme-apply.ts caps its opacity so
+ *     every label stays readable. The theme's own `grain` is offered as
+ *     one more texture choice: a theme has grain or a texture, never
+ *     both, and either works with the built-in colors too.
  *
- * Tokens follow the same layering as the generator's: they are written
- * inline on the root by `applyColorTokens` (index.ts), under the
- * per-token Color overrides.
+ * A theme without the extras is exactly the upstream theme.
  */
 
+import { BLACK, WHITE, mix, parseHex, toHex } from './color-math.js';
 import {
   generateAppTheme,
   grainImage,
@@ -33,27 +32,17 @@ import {
   type AppTheme,
   type AppThemeColor,
   type AppThemeMode,
+  type AppThemePreset,
+  type AppThemePresetPage,
   type GeneratedAppTheme,
 } from './app-theme.js';
-import { BLACK, WHITE, contrast, mix, parseHex, smallestPassing, toHex, type RGB } from './color-math.js';
 
 // ─── Types ─────────────────────────────────────────────────────────
-
-export const THEME_PALETTE_IDS = ['sepia', 'slate', 'forest', 'rose'] as const;
-export type ThemePaletteId = (typeof THEME_PALETTE_IDS)[number];
-
-export const THEME_ACCENT_IDS = ['blue', 'teal', 'violet', 'rose', 'amber', 'green'] as const;
-export type ThemeAccentId = (typeof THEME_ACCENT_IDS)[number];
 
 export const THEME_TEXTURES = ['dots', 'grid', 'linen', 'image'] as const;
 export type ThemeTexture = (typeof THEME_TEXTURES)[number];
 
 export interface ThemeExtras {
-  /** Curated palette, in effect while the colors and intensity equal
-   *  its seed (see `activePalette`). */
-  palette?: ThemePaletteId;
-  /** Accent preset id or `#rrggbb` (lowercase). */
-  accent?: ThemeAccentId | string;
   /** Pattern or image behind the chrome bars. */
   texture?: ThemeTexture;
   /** 0–1. 1 is as strong as keeps every label readable (unless the
@@ -65,10 +54,16 @@ export type ExtendedAppTheme = AppTheme & ThemeExtras;
 
 export const DEFAULT_TEXTURE_STRENGTH = 0.7;
 
+/** Grain a theme gets when Grain is picked as its texture. */
+export const DEFAULT_GRAIN = 0.25;
+
 // ─── Curated palettes ──────────────────────────────────────────────
 
-/** A palette's chrome colors for one mode. Tokens a palette leaves out
- *  keep their stock values. */
+export const THEME_PALETTE_IDS = ['sepia', 'slate', 'forest', 'rose'] as const;
+export type ThemePaletteId = (typeof THEME_PALETTE_IDS)[number];
+
+/** A palette's hand-tuned chrome colors for one mode. Tokens a palette
+ *  leaves out keep their stock values. */
 export interface PaletteTokens {
   accent: string;
   accentHover: string;
@@ -76,22 +71,20 @@ export interface PaletteTokens {
   tokens: Readonly<Record<string, string>>;
 }
 
-export interface CuratedPalette {
+export interface CuratedPalette extends AppThemePreset {
   id: ThemePaletteId;
-  label: string;
-  /** Where the palette sits in the picker's field. Picking the palette
-   *  writes these colors, so the handle shows a similar color and
-   *  dragging it continues from there. */
-  seed: AppThemeColor;
-  /** What the palette comes with, applied when picked if the theme
-   *  has no texture or grain yet: a pattern, or the theme's grain at
-   *  this strength. */
+  /** Surface tint, accent, and the last stop of the toolbar fade. The
+   *  generator's starting point once the palette is edited. */
+  colors: [AppThemeColor, AppThemeColor, AppThemeColor];
+  /** What the palette comes with when the theme has no texture or grain
+   *  yet: a pattern, or grain at this strength. */
   pairing: { texture: Exclude<ThemeTexture, 'image'> } | { grain: number };
   light: PaletteTokens;
   dark: PaletteTokens;
 }
 
-/** Intensity a palette is written with; part of what keeps it active. */
+/** Intensity a palette is written with; part of what keeps its
+ *  hand-tuned colors in use. */
 export const PALETTE_INTENSITY = 0.5;
 
 function surfaces(
@@ -119,12 +112,15 @@ function surfaces(
   };
 }
 
+/** The accents carry a depth so they land near the hand-tuned accents
+ *  these palettes had before Theme colors (sienna, steel blue, pine,
+ *  raspberry). */
 export const CURATED_PALETTES: readonly CuratedPalette[] = [
   {
     id: 'sepia',
     label: 'Sepia',
-    seed: { h: 80, c: 0.7 },
-    pairing: { grain: 0.25 },
+    colors: [{ h: 80, c: 0.55 }, { h: 45, c: 0.17, l: 0.63 }, { h: 60, c: 0.45 }],
+    pairing: { grain: DEFAULT_GRAIN },
     light: {
       accent: '#a0522d',
       accentHover: '#8a4424',
@@ -147,7 +143,7 @@ export const CURATED_PALETTES: readonly CuratedPalette[] = [
   {
     id: 'slate',
     label: 'Slate',
-    seed: { h: 250, c: 0.3 },
+    colors: [{ h: 250, c: 0.3 }, { h: 246, c: 0.15, l: 0.54 }, { h: 215, c: 0.3 }],
     pairing: { texture: 'grid' },
     light: {
       accent: '#33658f',
@@ -171,7 +167,7 @@ export const CURATED_PALETTES: readonly CuratedPalette[] = [
   {
     id: 'forest',
     label: 'Forest',
-    seed: { h: 140, c: 0.45 },
+    colors: [{ h: 140, c: 0.45 }, { h: 148, c: 0.15, l: 0.5 }, { h: 105, c: 0.45 }],
     pairing: { texture: 'linen' },
     light: {
       accent: '#2f6b3a',
@@ -195,7 +191,7 @@ export const CURATED_PALETTES: readonly CuratedPalette[] = [
   {
     id: 'rose',
     label: 'Rosé',
-    seed: { h: 4, c: 0.45 },
+    colors: [{ h: 4, c: 0.45 }, { h: 4, c: 0.49, l: 0.57 }, { h: 330, c: 0.4 }],
     pairing: { texture: 'dots' },
     light: {
       accent: '#a3385a',
@@ -218,133 +214,28 @@ export const CURATED_PALETTES: readonly CuratedPalette[] = [
   },
 ];
 
+/** The palettes as a page of the picker's preset swatches. */
+export const PALETTE_PRESET_PAGE: AppThemePresetPage = { label: 'Palettes', presets: [...CURATED_PALETTES] };
+
 export function curatedPalette(id: string | undefined): CuratedPalette | null {
   return CURATED_PALETTES.find((p) => p.id === id) ?? null;
 }
 
-/** The stock chrome background, the backdrop the accent is checked on
- *  when no palette is active. */
-export const STOCK_BG: Readonly<Record<AppThemeMode, string>> = { light: '#ffffff', dark: '#1a1a1a' };
-
-function sameColor(a: AppThemeColor, b: AppThemeColor): boolean {
-  return a.h === b.h && a.c === b.c && a.l === b.l;
+function sameColors(a: readonly AppThemeColor[], b: readonly AppThemeColor[]): boolean {
+  return a.length === b.length && a.every((c, i) => c.h === b[i]!.h && c.c === b[i]!.c && c.l === b[i]!.l);
 }
 
-/** The palette in effect for `theme`: named, and its colors and
- *  intensity untouched since it was picked. */
-export function activePalette(theme: ExtendedAppTheme): CuratedPalette | null {
-  const p = curatedPalette(theme.palette);
-  if (!p) return null;
-  const [only, ...rest] = theme.colors;
-  if (!only || rest.length > 0 || !sameColor(only, p.seed)) return null;
-  return Math.abs(theme.intensity - PALETTE_INTENSITY) < 1e-9 ? p : null;
+/** The palette whose colors the theme has, if any (the pressed
+ *  swatch). */
+export function matchingPalette(theme: AppTheme): CuratedPalette | null {
+  return CURATED_PALETTES.find((p) => sameColors(p.colors, theme.colors)) ?? null;
 }
 
-/** The theme that picking `p` writes: its seed and intensity, plus its
- *  pairing when the theme has no texture or grain of its own. Accent,
- *  texture and grain the user chose are kept. */
-export function pickPalette(theme: ExtendedAppTheme, p: CuratedPalette): ExtendedAppTheme {
-  const next: ExtendedAppTheme = {
-    ...theme,
-    colors: [{ ...p.seed }],
-    intensity: PALETTE_INTENSITY,
-    palette: p.id,
-  };
-  if (!theme.texture && theme.grain === 0) {
-    if ('texture' in p.pairing) next.texture = p.pairing.texture;
-    else next.grain = p.pairing.grain;
-  }
-  return next;
-}
-
-// ─── Accents ───────────────────────────────────────────────────────
-
-export interface AccentPreset {
-  id: ThemeAccentId;
-  label: string;
-  light: { accent: string; hover: string };
-  dark: { accent: string; hover: string };
-}
-
-export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'blue', label: 'Blue', light: { accent: '#2563eb', hover: '#1d4ed8' }, dark: { accent: '#5a8fff', hover: '#7aa5ff' } },
-  { id: 'teal', label: 'Teal', light: { accent: '#0f766e', hover: '#115e59' }, dark: { accent: '#2a9d8f', hover: '#3fb3a5' } },
-  { id: 'violet', label: 'Violet', light: { accent: '#6d4fd8', hover: '#5b3cc4' }, dark: { accent: '#8b74e8', hover: '#a08ced' } },
-  { id: 'rose', label: 'Rose', light: { accent: '#be2f5c', hover: '#a3264e' }, dark: { accent: '#d4577c', hover: '#de7393' } },
-  { id: 'amber', label: 'Amber', light: { accent: '#a85a06', hover: '#8f4c04' }, dark: { accent: '#c27a0e', hover: '#d18f2a' } },
-  { id: 'green', label: 'Green', light: { accent: '#18803d', hover: '#146c33' }, dark: { accent: '#2f9e55', hover: '#45b36a' } },
-];
-
-const HEX6 = /^#[0-9a-f]{6}$/i;
-
-/** Backgrounds a custom accent must show against: stock and every
- *  palette, per mode. */
-const LIGHT_BGS: readonly RGB[] = [STOCK_BG.light, ...CURATED_PALETTES.map((p) => p.light.tokens['pmd-c-bg']!)].map(
-  (h) => parseHex(h)!,
-);
-const DARK_BGS: readonly RGB[] = [STOCK_BG.dark, ...CURATED_PALETTES.map((p) => p.dark.tokens['pmd-c-bg']!)].map(
-  (h) => parseHex(h)!,
-);
-
-export interface CustomAccent {
-  light: string;
-  lightHover: string;
-  dark: string;
-  darkHover: string;
-  /** The light variant differs from the picked color (it was nudged
-   *  darker to pass). */
-  adjusted: boolean;
-}
-
-/** Light and dark accents from one picked color, held to the same bar
- *  as the presets: white text on it >= 4.5:1 in light (3:1 in dark),
- *  and >= 3:1 against every palette background. Moves only as far as
- *  needed, keeping the hue. */
-export function deriveCustomAccent(hex: string): CustomAccent {
-  const pick = parseHex(hex) ?? parseHex('#2563eb')!;
-  // Judge the color as it will be written (rounded to #rrggbb), so
-  // rounding can't drop it a hair under the bar.
-  const toward = (from: RGB, to: RGB, t: number): RGB => parseHex(toHex(mix(from, to, t)))!;
-
-  const lightFill = (c: RGB): boolean => contrast(WHITE, c) >= 4.5;
-  const lightMark = (c: RGB): boolean => LIGHT_BGS.every((b) => contrast(c, b) >= 3);
-  const light = toward(pick, BLACK, smallestPassing((t) => {
-    const c = toward(pick, BLACK, t);
-    return lightFill(c) && lightMark(c);
-  }));
-
-  // Dark mode: a lighter shade of the pick, as the presets do, then into
-  // the band where white text reads (>= 3:1) and it shows on dark
-  // backgrounds (>= 3:1). Each bound is monotone along its own direction.
-  const darkFill = (c: RGB): boolean => contrast(WHITE, c) >= 3;
-  const darkMark = (c: RGB): boolean => DARK_BGS.every((b) => contrast(c, b) >= 3);
-  let dark = toward(pick, WHITE, 0.2);
-  if (!darkFill(dark)) {
-    const start = dark;
-    dark = toward(start, BLACK, smallestPassing((t) => darkFill(toward(start, BLACK, t))));
-  } else if (!darkMark(dark)) {
-    const start = dark;
-    dark = toward(start, WHITE, smallestPassing((t) => darkMark(toward(start, WHITE, t))));
-  }
-
-  const lightHex = toHex(light);
-  return {
-    light: lightHex,
-    lightHover: toHex(mix(light, BLACK, 0.15)),
-    dark: toHex(dark),
-    darkHover: toHex(mix(dark, WHITE, 0.15)),
-    adjusted: lightHex !== toHex(pick),
-  };
-}
-
-/** The accent pair `accent` names for `mode`, or null for none. */
-export function resolveAccent(accent: string | undefined, mode: AppThemeMode): { accent: string; hover: string } | null {
-  if (!accent) return null;
-  const preset = ACCENT_PRESETS.find((p) => p.id === accent);
-  if (preset) return preset[mode];
-  if (!HEX6.test(accent)) return null;
-  const c = deriveCustomAccent(accent);
-  return mode === 'light' ? { accent: c.light, hover: c.lightHover } : { accent: c.dark, hover: c.darkHover };
+/** The palette whose hand-tuned colors are in use: its colors and the
+ *  palette intensity, untouched since it was picked. */
+export function activePalette(theme: AppTheme): CuratedPalette | null {
+  const p = matchingPalette(theme);
+  return p && Math.abs(theme.intensity - PALETTE_INTENSITY) < 1e-9 ? p : null;
 }
 
 /** The accent family from one accent pair, as the stock stylesheet
@@ -363,33 +254,54 @@ export function accentFamily(accent: string, hover: string, bg: string): Record<
   };
 }
 
+/** The theme a preset swatch writes. Every preset writes its colors;
+ *  a palette also resets the intensity and brings its pairing when the
+ *  theme has no texture or grain of its own. */
+export function pickPreset(theme: ExtendedAppTheme, preset: AppThemePreset): ExtendedAppTheme {
+  const colors = preset.colors.map((c) => ({ ...c }));
+  const p = CURATED_PALETTES.find((x) => x === preset);
+  if (!p) return { ...theme, colors };
+  const next: ExtendedAppTheme = { ...theme, colors, intensity: PALETTE_INTENSITY };
+  if (!theme.texture && theme.grain === 0) {
+    if ('texture' in p.pairing) next.texture = p.pairing.texture;
+    else next.grain = p.pairing.grain;
+  }
+  return next;
+}
+
 // ─── Generation ────────────────────────────────────────────────────
 
-/** The generator's output with the extras applied, or null when the
- *  theme sets nothing (built-in colors, no accent). Textures are not
+/** The toolbar fade for an untouched palette. The fade is drawn over
+ *  the ribbon's surface color, so it starts from the palette's own
+ *  surface, passes a hint of its accent, and ends on the surface the
+ *  generator gives the third color. */
+function paletteWash(palette: CuratedPalette, mode: AppThemeMode): string {
+  const p = palette[mode];
+  const surface = parseHex(p.tokens['pmd-c-surface']!)!;
+  const middle = toHex(mix(surface, parseHex(p.accent)!, 0.06));
+  const third = generateAppTheme({ colors: [palette.colors[2]], intensity: PALETTE_INTENSITY, grain: 0 }, mode)!;
+  return `linear-gradient(90deg, ${toHex(surface)}, ${middle}, ${third.tokens['pmd-c-surface']!})`;
+}
+
+/** The tokens for a theme: a palette's hand-tuned colors while it is
+ *  untouched (with the generator's toolbar fade from its three colors),
+ *  else the generator's output, plus grain when the theme has grain but
+ *  no colors. Null when the theme sets nothing. Textures are not
  *  tokens; theme-apply.ts paints them. */
 export function generateThemeWithExtras(theme: ExtendedAppTheme, mode: AppThemeMode): GeneratedAppTheme | null {
+  const out = generateAppTheme(theme, mode);
   const palette = activePalette(theme);
-  let out: GeneratedAppTheme | null;
-  if (palette) {
+  if (out && palette) {
     const p = palette[mode];
-    out = {
+    return {
+      ...out,
       tokens: { ...p.tokens, ...accentFamily(p.accent, p.accentHover, p.tokens['pmd-c-bg']!) },
-      wash: null,
-      grain: grainImage(theme.grain),
+      wash: paletteWash(palette, mode),
     };
-  } else {
-    out = generateAppTheme(theme, mode);
   }
-  const accent = resolveAccent(theme.accent, mode);
-  if (accent) {
-    const bg = out?.tokens['pmd-c-bg'] ?? STOCK_BG[mode];
-    const family = accentFamily(accent.accent, accent.hover, bg);
-    out = out
-      ? { ...out, tokens: { ...out.tokens, ...family } }
-      : { tokens: family, wash: null, grain: null };
-  }
-  return out;
+  if (out) return out;
+  const grain = grainImage(theme.grain);
+  return grain ? { tokens: {}, wash: null, grain } : null;
 }
 
 // ─── Persistence ───────────────────────────────────────────────────
@@ -398,21 +310,15 @@ function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
-/** `sanitizeAppTheme` plus the extras: unknown values dropped. */
+/** `sanitizeAppTheme` plus the extras: unknown values dropped, and
+ *  grain cleared when a texture is set (one texture at a time). */
 export function sanitizeExtendedAppTheme(raw: unknown): ExtendedAppTheme {
   const theme: ExtendedAppTheme = sanitizeAppTheme(raw);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return theme;
   const r = raw as Record<string, unknown>;
-  if (typeof r['palette'] === 'string' && (THEME_PALETTE_IDS as readonly string[]).includes(r['palette'])) {
-    theme.palette = r['palette'] as ThemePaletteId;
-  }
-  const accent = r['accent'];
-  if (typeof accent === 'string') {
-    if ((THEME_ACCENT_IDS as readonly string[]).includes(accent)) theme.accent = accent;
-    else if (HEX6.test(accent)) theme.accent = accent.toLowerCase();
-  }
   if (typeof r['texture'] === 'string' && (THEME_TEXTURES as readonly string[]).includes(r['texture'])) {
     theme.texture = r['texture'] as ThemeTexture;
+    theme.grain = 0;
   }
   const strength = r['textureStrength'];
   if (typeof strength === 'number' && Number.isFinite(strength)) theme.textureStrength = clamp01(strength);
@@ -437,6 +343,46 @@ const LEGACY_PALETTE_TEXTURE: Readonly<Record<string, string>> = {
   rose: 'dots',
 };
 
+/** The old accent presets' light-mode colors. */
+const LEGACY_ACCENTS: Readonly<Record<string, string>> = {
+  blue: '#2563eb',
+  teal: '#0f766e',
+  violet: '#6d4fd8',
+  rose: '#be2f5c',
+  amber: '#a85a06',
+  green: '#18803d',
+};
+
+const HEX6 = /^#[0-9a-f]{6}$/i;
+
+/** OKLCH of a `#rrggbb` color. */
+function hexToOklch(hex: string): { l: number; c: number; h: number } {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => lin(v / 255)) as [number, number, number];
+  const l_ = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m_ = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s_ = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_;
+  const A = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_;
+  const B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_;
+  const h = (Math.atan2(B, A) * 180) / Math.PI;
+  return { l: L, c: Math.hypot(A, B), h: h < 0 ? h + 360 : h };
+}
+
+/** The accent seed (a theme's second color) that comes closest to an
+ *  old accent color. Inverts the generator's light-mode accent: chroma
+ *  0.1 + 0.09 × vividness, lightness 0.56 at standard depth moving
+ *  0.385 per unit of depth. Vividness stays above the grey cut-off so
+ *  it is always used as an accent. */
+export function accentSeedFromHex(hex: string): AppThemeColor {
+  const { l, c, h } = hexToOklch(hex);
+  const vivid = Math.round(Math.min(1, Math.max(0.15, (c - 0.1) / 0.09)) * 100) / 100;
+  const depth = Math.round(Math.min(0.85, Math.max(0.3, 0.72 - (0.56 - l) / 0.385)) * 100) / 100;
+  const seed: AppThemeColor = { h: Math.round(h), c: vivid };
+  return Math.abs(depth - 0.72) < 0.005 ? seed : { ...seed, l: depth };
+}
+
 /**
  * The theme for settings saved before Theme colors existed, from the
  * old Palette / Accent / Background texture keys (`themePalette`,
@@ -444,6 +390,10 @@ const LEGACY_PALETTE_TEXTURE: Readonly<Record<string, string>> = {
  * `chromeTextureIntensity`). Returns null when there is nothing to
  * carry over. Used once: the result is saved as `appTheme` and the old
  * keys are dropped.
+ *
+ * A palette becomes its three colors; an accent becomes the second
+ * color (after a grey first color, which tints nothing, when there was
+ * no palette).
  */
 export function migrateLegacyAppearance(s: Record<string, unknown>): ExtendedAppTheme | null {
   const palette = typeof s['themePalette'] === 'string' ? s['themePalette'] : 'default';
@@ -451,15 +401,22 @@ export function migrateLegacyAppearance(s: Record<string, unknown>): ExtendedApp
   const texture = typeof s['chromeTexture'] === 'string' ? s['chromeTexture'] : 'auto';
   if (palette === 'default' && accent === 'auto' && (texture === 'auto' || texture === 'none')) return null;
 
-  let theme: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
+  const theme: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
   const curated = curatedPalette(palette);
-  if (curated) theme = { ...theme, colors: [{ ...curated.seed }], intensity: PALETTE_INTENSITY, palette: curated.id };
+  if (curated) {
+    theme.colors = curated.colors.map((c) => ({ ...c }));
+    theme.intensity = PALETTE_INTENSITY;
+  }
 
-  if ((THEME_ACCENT_IDS as readonly string[]).includes(accent)) {
-    theme.accent = accent;
-  } else if (accent === 'custom') {
+  let accentHex: string | null = LEGACY_ACCENTS[accent] ?? null;
+  if (accent === 'custom') {
     const custom = s['themeAccentCustom'];
-    theme.accent = typeof custom === 'string' && HEX6.test(custom) ? custom.toLowerCase() : '#2563eb';
+    accentHex = typeof custom === 'string' && HEX6.test(custom) ? custom.toLowerCase() : '#2563eb';
+  }
+  if (accentHex) {
+    const seed = accentSeedFromHex(accentHex);
+    if (theme.colors.length === 0) theme.colors = [{ h: 0, c: 0 }, seed];
+    else theme.colors[1] = seed;
   }
 
   const intensity = s['chromeTextureIntensity'];

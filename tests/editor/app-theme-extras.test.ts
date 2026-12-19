@@ -1,205 +1,183 @@
 /**
- * Theme extras (app-theme-extras.ts): curated palettes, accents, textures
- * on top of the generated app theme, their sanitizing, and the one-time
- * migration from the old Palette / Accent / Background texture settings.
+ * app-theme-extras.ts: palettes as three-color presets, grain as one
+ * texture choice, and the one-time migration of the pre-Theme-colors
+ * appearance keys.
  */
-import { describe, it, expect } from 'vitest';
-import { generateAppTheme, sanitizeAppTheme } from '../../src/editor/app-theme.js';
+import { describe, expect, it } from 'vitest';
 import {
-  ACCENT_PRESETS,
   CURATED_PALETTES,
-  DEFAULT_TEXTURE_STRENGTH,
+  DEFAULT_GRAIN,
   PALETTE_INTENSITY,
+  PALETTE_PRESET_PAGE,
+  accentSeedFromHex,
+  accentFamily,
   activePalette,
-  deriveCustomAccent,
   generateThemeWithExtras,
+  matchingPalette,
   migrateLegacyAppearance,
-  pickPalette,
-  resolveAccent,
+  pickPreset,
   sanitizeExtendedAppTheme,
-  STOCK_BG,
   type ExtendedAppTheme,
 } from '../../src/editor/app-theme-extras.js';
-import { WHITE, contrast, parseHex } from '../../src/editor/color-math.js';
+import { APP_THEME_PRESET_PAGES, generateAppTheme, grainImage } from '../../src/editor/app-theme.js';
+import { contrast, parseHex } from '../../src/editor/color-math.js';
 import { settings } from '../../src/editor/settings.js';
 
-const NONE: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
+const stock: ExtendedAppTheme = { colors: [], intensity: 0.5, grain: 0 };
 const sepia = CURATED_PALETTES.find((p) => p.id === 'sepia')!;
 const slate = CURATED_PALETTES.find((p) => p.id === 'slate')!;
 
-describe('activePalette / pickPalette', () => {
-  it('a picked palette is active until its colors or intensity change', () => {
-    const t = pickPalette(NONE, slate);
-    expect(t).toMatchObject({ palette: 'slate', colors: [slate.seed], intensity: PALETTE_INTENSITY });
-    expect(activePalette(t)).toBe(slate);
-    expect(activePalette({ ...t, colors: [{ ...slate.seed, h: slate.seed.h + 1 }] })).toBeNull();
-    expect(activePalette({ ...t, colors: [slate.seed, { h: 10, c: 1 }] })).toBeNull();
-    expect(activePalette({ ...t, colors: [{ ...slate.seed, l: 0.5 }] })).toBeNull();
-    expect(activePalette({ ...t, intensity: 0.6 })).toBeNull();
-    expect(activePalette({ ...NONE, colors: [slate.seed] })).toBeNull();
+describe('palette presets', () => {
+  it('the Palettes page holds the four palettes, no more than a built-in page', () => {
+    expect(PALETTE_PRESET_PAGE.label).toBe('Palettes');
+    expect(PALETTE_PRESET_PAGE.presets.map((p) => p.label)).toEqual(['Sepia', 'Slate', 'Forest', 'Rosé']);
+    expect(PALETTE_PRESET_PAGE.presets.length).toBeLessThanOrEqual(APP_THEME_PRESET_PAGES[0]!.presets.length);
   });
 
-  it('brings its pairing only when the theme has no texture or grain', () => {
-    expect(pickPalette(NONE, slate).texture).toBe('grid');
-    expect(pickPalette(NONE, sepia)).toMatchObject({ grain: 0.25 });
-    expect(pickPalette(NONE, sepia).texture).toBeUndefined();
-    expect(pickPalette({ ...NONE, texture: 'image' }, slate).texture).toBe('image');
-    expect(pickPalette({ ...NONE, grain: 0.1 }, slate)).toMatchObject({ grain: 0.1 });
-    expect(pickPalette({ ...NONE, grain: 0.1 }, slate).texture).toBeUndefined();
+  it('picking a palette writes its three colors, the palette intensity, and its pairing', () => {
+    const t = pickPreset({ ...stock, intensity: 0.9 }, slate);
+    expect(t.colors).toEqual(slate.colors);
+    expect(t.colors).not.toBe(slate.colors);
+    expect(t.intensity).toBe(PALETTE_INTENSITY);
+    expect(t.texture).toBe('grid');
+    expect(pickPreset(stock, sepia).grain).toBe(DEFAULT_GRAIN);
   });
 
-  it('keeps the accent', () => {
-    expect(pickPalette({ ...NONE, accent: 'teal' }, slate).accent).toBe('teal');
+  it('a texture or grain the user chose is kept', () => {
+    expect(pickPreset({ ...stock, texture: 'dots' }, slate).texture).toBe('dots');
+    const grained = pickPreset({ ...stock, grain: 0.6 }, slate);
+    expect(grained.grain).toBe(0.6);
+    expect(grained.texture).toBeUndefined();
+  });
+
+  it('a built-in preset writes only its colors', () => {
+    const preset = APP_THEME_PRESET_PAGES[0]!.presets[0]!;
+    const t = pickPreset({ ...stock, intensity: 0.9 }, preset);
+    expect(t).toEqual({ ...stock, intensity: 0.9, colors: preset.colors });
+  });
+
+  it('hand-tuned colors stay in use until the colors or intensity change', () => {
+    const picked = pickPreset(stock, sepia);
+    expect(activePalette(picked)).toBe(sepia);
+    expect(activePalette({ ...picked, grain: 0.9 })).toBe(sepia);
+    expect(activePalette({ ...picked, intensity: 0.6 })).toBeNull();
+    expect(matchingPalette({ ...picked, intensity: 0.6 })).toBe(sepia);
+    const dragged = pickPreset(stock, sepia);
+    dragged.colors[2] = { h: 61, c: 0.5 };
+    expect(matchingPalette(dragged)).toBeNull();
+  });
+
+  it('every palette accent is its own color, reached through color 2, and the fade is on', () => {
+    for (const p of CURATED_PALETTES) {
+      const full = generateAppTheme({ colors: p.colors, intensity: PALETTE_INTENSITY, grain: 0 }, 'light')!;
+      const baseOnly = generateAppTheme({ colors: [p.colors[0]], intensity: PALETTE_INTENSITY, grain: 0 }, 'light')!;
+      expect(full.tokens['pmd-c-accent'], p.id).not.toBe(baseOnly.tokens['pmd-c-accent']);
+      expect(full.wash, p.id).toMatch(/^linear-gradient/);
+    }
   });
 });
 
 describe('generateThemeWithExtras', () => {
-  it('without extras it is exactly the generator', () => {
-    for (const t of [NONE, { colors: [{ h: 200, c: 0.8 }], intensity: 0.7, grain: 0.3 }, { colors: [{ h: 30, c: 1 }, { h: 90, c: 1 }], intensity: 0.4, grain: 0 }]) {
-      for (const mode of ['light', 'dark'] as const) {
-        expect(generateThemeWithExtras(t, mode)).toEqual(generateAppTheme(t, mode));
-      }
-    }
-  });
-
-  it('an active palette gives its exact hand-tuned tokens in both modes', () => {
-    const t = pickPalette(NONE, sepia);
+  it('an untouched palette shows its hand-tuned colors in each mode, with a fade from its own surface', () => {
+    const t = { ...pickPreset(stock, slate), grain: 0.3 };
     for (const mode of ['light', 'dark'] as const) {
       const out = generateThemeWithExtras(t, mode)!;
-      for (const [k, v] of Object.entries(sepia[mode].tokens)) expect(out.tokens[k], k).toBe(v);
-      expect(out.tokens['pmd-c-accent']).toBe(sepia[mode].accent);
-      expect(out.tokens['pmd-c-accent-hover']).toBe(sepia[mode].accentHover);
-      expect(out.wash).toBeNull();
+      const p = slate[mode];
+      expect(out.tokens).toEqual({ ...p.tokens, ...accentFamily(p.accent, p.accentHover, p.tokens['pmd-c-bg']!) });
+      expect(out.wash!.startsWith(`linear-gradient(90deg, ${p.tokens['pmd-c-surface']},`)).toBe(true);
+      expect(out.grain).toBe(grainImage(0.3));
     }
-    expect(generateThemeWithExtras(t, 'light')!.grain).toMatch(/^url\(/);
   });
 
-  it('an edited palette falls back to the generator', () => {
-    const t = { ...pickPalette(NONE, sepia), intensity: 0.8 };
-    expect(generateThemeWithExtras(t, 'light')).toEqual(generateAppTheme(t, 'light'));
+  it('is the generator once a palette is edited, and for any other colors', () => {
+    const t = { ...pickPreset(stock, sepia), intensity: 0.7 };
+    expect(generateThemeWithExtras(t, 'dark')).toEqual(generateAppTheme(t, 'dark'));
+    const other = { ...stock, colors: [{ h: 200, c: 0.8 }] };
+    expect(generateThemeWithExtras(other, 'light')).toEqual(generateAppTheme(other, 'light'));
   });
 
-  it('an accent replaces the accent family, with or without colors', () => {
-    const plain = generateThemeWithExtras({ ...NONE, accent: 'teal' }, 'light')!;
-    expect(plain.tokens).toMatchObject({ 'pmd-c-accent': '#0f766e', 'pmd-c-focus': '#0f766e', 'pmd-c-drop': '#0f766e' });
-    expect(plain.tokens['pmd-c-bg']).toBeUndefined();
-    expect(plain.grain).toBeNull();
-
-    const colored = { colors: [{ h: 200, c: 0.8 }], intensity: 0.5, grain: 0, accent: 'violet' };
-    const out = generateThemeWithExtras(colored, 'dark')!;
-    const gen = generateAppTheme(colored, 'dark')!;
-    expect(out.tokens['pmd-c-accent']).toBe('#8b74e8');
-    expect(out.tokens['pmd-c-bg']).toBe(gen.tokens['pmd-c-bg']);
-
-    const custom = generateThemeWithExtras({ ...NONE, accent: '#ffcc00' }, 'light')!;
-    expect(custom.tokens['pmd-c-accent']).toBe(deriveCustomAccent('#ffcc00').light);
-  });
-
-  it('textures are not tokens', () => {
-    expect(generateThemeWithExtras({ ...NONE, texture: 'dots', textureStrength: 1 }, 'light')).toBeNull();
-  });
-
-  it('resolveAccent ignores junk', () => {
-    expect(resolveAccent(undefined, 'light')).toBeNull();
-    expect(resolveAccent('plaid', 'light')).toBeNull();
-    expect(resolveAccent('rose', 'dark')).toEqual(ACCENT_PRESETS.find((a) => a.id === 'rose')!.dark);
+  it('gives grain with the built-in colors, and nothing for the stock look', () => {
+    expect(generateThemeWithExtras(stock, 'light')).toBeNull();
+    expect(generateThemeWithExtras({ ...stock, grain: 0.4 }, 'light')).toEqual({ tokens: {}, wash: null, grain: grainImage(0.4) });
   });
 });
 
 describe('sanitizeExtendedAppTheme', () => {
-  it('keeps valid extras and drops the rest', () => {
-    expect(sanitizeExtendedAppTheme({ colors: [], intensity: 0.5, grain: 0, palette: 'forest', accent: '#AABBCC', texture: 'linen', textureStrength: 3 })).toEqual({
-      colors: [], intensity: 0.5, grain: 0, palette: 'forest', accent: '#aabbcc', texture: 'linen', textureStrength: 1,
-    });
-    expect(sanitizeExtendedAppTheme({ colors: [], intensity: 0.5, grain: 0, palette: 'neon', accent: 'blue-ish', texture: 'plaid', textureStrength: 'x' })).toEqual(
-      { colors: [], intensity: 0.5, grain: 0 },
-    );
-    expect(sanitizeExtendedAppTheme({ accent: 'amber' }).accent).toBe('amber');
+  it('keeps known extras and drops the rest', () => {
+    const t = sanitizeExtendedAppTheme({ ...stock, texture: 'linen', textureStrength: 3, accent: 'teal', palette: 'sepia' });
+    expect(t).toEqual({ ...stock, texture: 'linen', textureStrength: 1 });
+    expect(sanitizeExtendedAppTheme({ ...stock, texture: 'grain' }).texture).toBeUndefined();
   });
 
-  it('a theme without extras sanitizes as upstream does', () => {
-    const raw = { colors: [{ h: 400, c: 2 }], intensity: -1, grain: 0.5 };
-    expect(sanitizeExtendedAppTheme(raw)).toEqual(sanitizeAppTheme(raw));
-    expect(sanitizeExtendedAppTheme(null)).toEqual(sanitizeAppTheme(null));
+  it('one texture at a time: a texture clears grain', () => {
+    expect(sanitizeExtendedAppTheme({ ...stock, grain: 0.5, texture: 'dots' }).grain).toBe(0);
+    expect(sanitizeExtendedAppTheme({ ...stock, grain: 0.5 }).grain).toBe(0.5);
+  });
+});
+
+describe('accentSeedFromHex', () => {
+  it('lands the generated light accent near the old accent', () => {
+    for (const hex of ['#2563eb', '#be2f5c', '#18803d', '#a85a06']) {
+      const seed = accentSeedFromHex(hex);
+      const accent = generateAppTheme({ colors: [{ h: 0, c: 0 }, seed], intensity: 0.5, grain: 0 }, 'light')!.tokens['pmd-c-accent']!;
+      // Same family and weight: the two barely differ in lightness.
+      expect(contrast(parseHex(accent)!, parseHex(hex)!), hex).toBeLessThan(1.6);
+    }
+  });
+
+  it('never goes grey, even for a dull color', () => {
+    expect(accentSeedFromHex('#777777').c).toBeGreaterThanOrEqual(0.12);
   });
 });
 
 describe('migrateLegacyAppearance', () => {
-  it('nothing to carry over for the stock look', () => {
+  it('returns null for the stock look', () => {
     expect(migrateLegacyAppearance({})).toBeNull();
-    expect(migrateLegacyAppearance({ themePalette: 'default', themeAccent: 'auto', chromeTexture: 'auto' })).toBeNull();
-    expect(migrateLegacyAppearance({ chromeTexture: 'none' })).toBeNull();
+    expect(migrateLegacyAppearance({ themePalette: 'default', themeAccent: 'auto', chromeTexture: 'none' })).toBeNull();
   });
 
-  it.each(CURATED_PALETTES.map((p) => p.id))('palette %s keeps its exact look', (id) => {
-    const t = migrateLegacyAppearance({ themePalette: id, themeAccent: 'auto', chromeTexture: 'auto' })!;
-    const p = CURATED_PALETTES.find((x) => x.id === id)!;
-    expect(activePalette(t)).toBe(p);
-    expect(generateThemeWithExtras(t, 'dark')!.tokens['pmd-c-surface']).toBe(p.dark.tokens['pmd-c-surface']);
+  it('a palette becomes its three colors and paired texture', () => {
+    expect(migrateLegacyAppearance({ themePalette: 'slate' })).toEqual({
+      colors: slate.colors,
+      intensity: PALETTE_INTENSITY,
+      grain: 0,
+      texture: 'grid',
+      textureStrength: 0.7,
+    });
+    expect(migrateLegacyAppearance({ themePalette: 'sepia' })!.grain).toBeCloseTo(0.7 * 0.35);
   });
 
-  it('"auto" texture becomes the palette pairing; sepia\'s grain becomes theme grain', () => {
-    expect(migrateLegacyAppearance({ themePalette: 'slate' })).toMatchObject({ texture: 'grid', textureStrength: DEFAULT_TEXTURE_STRENGTH });
-    const s = migrateLegacyAppearance({ themePalette: 'sepia', chromeTextureIntensity: 100 })!;
-    expect(s.texture).toBeUndefined();
-    expect(s.grain).toBeCloseTo(0.35);
+  it('an accent becomes color 2: after a grey color 1, or replacing the palette accent', () => {
+    const blue = migrateLegacyAppearance({ themeAccent: 'blue' })!;
+    expect(blue.colors[0]).toEqual({ h: 0, c: 0 });
+    expect(blue.colors[1]).toEqual(accentSeedFromHex('#2563eb'));
+    const custom = migrateLegacyAppearance({ themePalette: 'forest', themeAccent: 'custom', themeAccentCustom: '#AA3300' })!;
+    expect(custom.colors).toHaveLength(3);
+    expect(custom.colors[1]).toEqual(accentSeedFromHex('#aa3300'));
+    expect(migrateLegacyAppearance({ themeAccent: 'custom', themeAccentCustom: 'junk' })!.colors[1]).toEqual(
+      accentSeedFromHex('#2563eb'),
+    );
   });
 
-  it('accents: presets keep their id, custom keeps its color', () => {
-    expect(migrateLegacyAppearance({ themeAccent: 'teal' })).toEqual({ ...NONE, accent: 'teal' });
-    expect(migrateLegacyAppearance({ themeAccent: 'custom', themeAccentCustom: '#AA3300' })!.accent).toBe('#aa3300');
-    expect(migrateLegacyAppearance({ themeAccent: 'custom', themeAccentCustom: 'junk' })!.accent).toBe('#2563eb');
+  it('textures carry their strength; custom becomes image', () => {
+    expect(migrateLegacyAppearance({ chromeTexture: 'dots', chromeTextureIntensity: 40 })).toMatchObject({
+      texture: 'dots',
+      textureStrength: 0.4,
+    });
+    expect(migrateLegacyAppearance({ chromeTexture: 'custom' })).toMatchObject({ texture: 'image' });
+    expect(migrateLegacyAppearance({ chromeTexture: 'grain', chromeTextureIntensity: 100 })!.grain).toBe(0.35);
   });
 
-  it('textures: patterns, image, grain and none, with the old intensity', () => {
-    expect(migrateLegacyAppearance({ chromeTexture: 'dots', chromeTextureIntensity: 40 })).toMatchObject({ texture: 'dots', textureStrength: 0.4 });
-    expect(migrateLegacyAppearance({ chromeTexture: 'custom', chromeTextureIntensity: 90 })).toMatchObject({ texture: 'image', textureStrength: 0.9 });
-    expect(migrateLegacyAppearance({ chromeTexture: 'grain', chromeTextureIntensity: 50 })!.grain).toBeCloseTo(0.18);
-    expect(migrateLegacyAppearance({ themePalette: 'rose', chromeTexture: 'none' })!.texture).toBeUndefined();
-  });
-
-  it('runs once through the settings boundary, then the old keys are gone', () => {
+  it('runs through the settings boundary', () => {
     const before = settings.all();
     try {
-      settings.replaceAll({ themePalette: 'forest', themeAccent: 'amber', chromeTexture: 'dots', chromeTextureIntensity: 30 });
+      settings.replaceAll({ themePalette: 'rose', themeAccent: 'teal' } as never);
       const t = settings.get('appTheme');
-      expect(t).toMatchObject({ palette: 'forest', accent: 'amber', texture: 'dots', textureStrength: 0.3 });
-      const all = settings.all() as unknown as Record<string, unknown>;
-      for (const k of ['themePalette', 'themeAccent', 'themeAccentCustom', 'chromeTexture', 'chromeTextureIntensity']) {
-        expect(k in all, k).toBe(false);
-      }
-      // A stored appTheme wins over leftover old keys.
-      settings.replaceAll({ appTheme: { colors: [], intensity: 0.5, grain: 0 }, themePalette: 'forest' });
-      expect(settings.get('appTheme').palette).toBeUndefined();
+      expect(t.colors[0]).toEqual(CURATED_PALETTES.find((p) => p.id === 'rose')!.colors[0]);
+      expect(t.colors[1]).toEqual(accentSeedFromHex('#0f766e'));
+      expect(t.texture).toBe('dots');
     } finally {
       settings.replaceAll(before);
     }
-  });
-});
-
-describe('deriveCustomAccent', () => {
-  const lightBgs = [STOCK_BG.light, ...CURATED_PALETTES.map((p) => p.light.tokens['pmd-c-bg']!)].map((h) => parseHex(h)!);
-  const darkBgs = [STOCK_BG.dark, ...CURATED_PALETTES.map((p) => p.dark.tokens['pmd-c-bg']!)].map((h) => parseHex(h)!);
-  it.each(['#2563eb', '#ffcc00', '#ffffff', '#000000', '#00ff00', '#ff00ff', '#7a3fd1', '#1a237e', '#87ceeb'])(
-    '%s meets the preset bar in light and dark',
-    (hex) => {
-      const a = deriveCustomAccent(hex);
-      const l = parseHex(a.light)!;
-      const d = parseHex(a.dark)!;
-      expect(contrast(WHITE, l)).toBeGreaterThanOrEqual(4.5);
-      for (const bg of lightBgs) expect(contrast(l, bg)).toBeGreaterThanOrEqual(3);
-      expect(contrast(WHITE, d)).toBeGreaterThanOrEqual(3);
-      for (const bg of darkBgs) expect(contrast(d, bg)).toBeGreaterThanOrEqual(3);
-    },
-  );
-
-  it('leaves a color that already passes alone, and flags a nudged one', () => {
-    expect(deriveCustomAccent('#2563eb')).toMatchObject({ light: '#2563eb', adjusted: false });
-    const y = deriveCustomAccent('#ffcc00');
-    expect(y.adjusted).toBe(true);
-    // Still recognizably the same hue: red > green > blue, like the pick.
-    const [r, g, b] = parseHex(y.light)!;
-    expect(r).toBeGreaterThan(g);
-    expect(g).toBeGreaterThan(b);
   });
 });

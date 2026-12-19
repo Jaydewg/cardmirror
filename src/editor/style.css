@@ -4165,46 +4165,14 @@ body.pmd-override-shading [data-shading] {
   color: var(--pmd-c-text-muted);
 }
 
-/* "More theme options" (app-theme-extras-ui.ts): a collapsed side menu
-   under the Theme colors picker. */
-.pmd-app-theme-more {
-  margin-top: 0.75rem;
-  max-width: 34rem;
-}
-.pmd-app-theme-more > summary {
-  cursor: pointer;
-  width: fit-content;
-  font-size: 0.85rem;
-  color: var(--pmd-c-text-secondary);
-}
-.pmd-app-theme-more > summary:hover {
-  color: var(--pmd-c-text);
-}
-.pmd-app-theme-more-body {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-  padding-left: 0.75rem;
-  border-left: 2px solid var(--pmd-c-divider);
-}
-.pmd-app-theme-more-label {
-  margin-top: 0.35rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--pmd-c-text-secondary);
-}
-
-/* Theme extras pickers (palette / accent / texture). Swatch colors are
-   set inline from app-theme-extras.ts — they preview palettes that
-   aren't live on :root, so they can't come from tokens. */
-.pmd-palette-editor,
+/* Texture choice and slider under the Theme colors picker
+   (app-theme-extras-ui.ts). Tile previews are set inline: the grain and
+   image tiles paint themselves, the patterns go through --pmd-tile-tex. */
 .pmd-texture-tiles {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
-.pmd-palette-card,
 .pmd-texture-tile {
   display: flex;
   flex-direction: column;
@@ -4219,116 +4187,27 @@ body.pmd-override-shading [data-shading] {
   font-size: 0.8rem;
   cursor: pointer;
 }
-.pmd-palette-card:hover,
 .pmd-texture-tile:hover {
   background: var(--pmd-c-hover);
 }
-.pmd-palette-card[aria-pressed='true'],
 .pmd-texture-tile[aria-pressed='true'] {
   border-color: var(--pmd-c-accent);
   box-shadow: 0 0 0 1px var(--pmd-c-accent);
 }
-.pmd-palette-preview {
-  display: flex;
-  flex-direction: column;
-  width: 4.5rem;
-  height: 2.6rem;
-  border-radius: 4px;
-  overflow: hidden;
-  border: 1px solid var(--pmd-c-border-soft);
-}
-.pmd-palette-preview-bar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  height: 0.85rem;
-  padding: 0 0.25rem;
-}
-.pmd-palette-preview-dot {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-}
-.pmd-palette-preview-line {
-  width: 55%;
-  height: 0.18rem;
-  margin: 0.45rem 0 0 0.35rem;
-  border-radius: 2px;
-  opacity: 0.75;
-}
-.pmd-palette-card-label,
 .pmd-texture-tile-label {
   text-align: center;
 }
-
-.pmd-accent-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-.pmd-accent-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
-.pmd-accent-swatch {
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
-  border-radius: 50%;
-  border: 2px solid var(--pmd-c-bg);
-  box-shadow: 0 0 0 1px var(--pmd-c-border);
-  cursor: pointer;
-}
-.pmd-accent-swatch[aria-pressed='true'] {
-  box-shadow: 0 0 0 2px var(--pmd-c-text);
-}
-/* "Palette" = follow the palette: a dashed ring marks it as automatic. */
-.pmd-accent-swatch-auto {
-  border-style: dashed;
-  border-color: var(--pmd-c-text-on-accent);
-}
-.pmd-accent-cvd-note {
-  font-size: 0.8rem;
-  color: var(--pmd-c-text-muted);
-}
-.pmd-accent-cvd-note[hidden] { display: none; }
-/* Custom accent: the swatch shows the derived color with a "+" mark; the
-   native color input sits invisibly on top so the OS picker anchors to
-   the swatch. */
-.pmd-accent-custom {
-  position: relative;
-  display: inline-flex;
-}
-.pmd-accent-swatch-custom {
-  position: relative;
-}
-.pmd-accent-swatch-custom::after {
-  content: '+';
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-size: 0.95rem;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--pmd-c-text-on-accent);
-}
-.pmd-accent-custom-input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
+/* Grain is made for hard-light over a surface, as on the bars. */
+.pmd-texture-tile[data-value='grain'] .pmd-texture-tile-tex {
+  background-blend-mode: hard-light;
 }
 
 .pmd-texture-editor {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  margin-top: 0.75rem;
+  max-width: 34rem;
 }
 .pmd-texture-tile-tex {
   position: relative;
