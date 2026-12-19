@@ -229,12 +229,25 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // disk in `app.getPath('crashDumps')`. Users who hit a crash can
 // pull the dump from there manually and attach it to a bug report.
 // No telemetry, no remote endpoint, no third-party SDK.
-crashReporter.start({
-  productName: `${BRAND.productName}`,
-  companyName: `${BRAND.productName}`,
-  submitURL: '',
-  uploadToServer: false,
-});
+//
+// Exception: AppImage. The AppImage runtime unmounts its squashfs as soon
+// as the main process exits, while chrome_crashpad_handler (spawned from
+// that mount) is still winding down; it then faults on an unmapped code
+// page (SIGBUS) and the desktop reports a crash on every quit. Skip the
+// reporter there unless CM_CRASH_DUMPS=1 asks for it (debugging a
+// real AppImage crash; the quit-time SIGBUS comes back with it).
+const crashDumpsSkipped =
+  process.platform === 'linux' &&
+  !!process.env.APPIMAGE &&
+  process.env.CM_CRASH_DUMPS !== '1';
+if (!crashDumpsSkipped) {
+  crashReporter.start({
+    productName: `${BRAND.productName}`,
+    companyName: `${BRAND.productName}`,
+    submitURL: '',
+    uploadToServer: false,
+  });
+}
 
 // Default the renderer accessibility tree OFF. Electron 42 / Chromium 148 has a
 // deterministic crash in Blink's accessibility serialization
