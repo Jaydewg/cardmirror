@@ -1,5 +1,5 @@
 /** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create`
- *  → `api.doc` (methods per permission). */
+ *  / `doc.open` → `api.doc` (methods per permission). */
 import { schema } from '../../schema/index.js';
 import { activationWindowOpen } from '../plugin-permission-requests.js';
 import { targetDocUid, targetView, type CapabilityContext } from './context.js';
@@ -166,6 +166,14 @@ export interface PluginDocApi {
    *  trigger for this plugin; `unavailable` where this build can't open
    *  another document (the web version's single-document mode). */
   create?(req?: PluginCreateRequest): Promise<PluginCreateResult>;
+  /** Open a document (.cmir or .docx) from the system file
+   *  picker, or straight from an absolute `path` (desktop only). It opens
+   *  the way File → Open does: in a new window or, in the workspace, a
+   *  pane the user picks. `docUid` is set when the document is open in
+   *  this window afterwards, including when it already was (so the other
+   *  `api.doc` methods can reach it). `doc.open`. Only within 10
+   *  seconds of a trigger for this plugin. */
+  open?(req?: PluginOpenRequest): Promise<PluginOpenResult>;
   /** Every document open in CardMirror, in every window: this window's
    *  docs first, then the others. `here` says which are in this window.
    *  `doc.read`. */
@@ -186,6 +194,22 @@ export interface PluginDocApi {
   remove?(req: PluginRemoveRequest): Promise<PluginChangeResult>;
 }
 
+/** `doc.open`'s request. Unknown fields are ignored. */
+export interface PluginOpenRequest {
+  /** An absolute path to open without asking. Absent: show the picker. */
+  path?: string;
+}
+
+export type PluginOpenResult =
+  | { ok: true; docUid: string | null }
+  | {
+      ok: false;
+      error: 'cancelled' | 'needs-user-action' | 'unavailable' | 'not-found' | 'unsupported-format' | 'bad-request';
+    };
+
+/** Longest `doc.open` path. */
+const PATH_MAX = 4096;
+
 /** `doc.jumpTo`'s target. Unknown fields are ignored. */
 export interface PluginJumpTarget {
   headingId: string;
@@ -201,7 +225,8 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
   const create = granted.has('doc.create');
   const modify = granted.has('doc.modify');
   const del = granted.has('doc.delete');
-  if (!read && !edit && !create && !modify && !del) return undefined;
+  const opens = granted.has('doc.open');
+  if (!read && !edit && !create && !modify && !del && !opens) return undefined;
   const userActive = (): boolean => activationWindowOpen(pluginId);
   const holds = (p: string): boolean => (deps.isGranted ? deps.isGranted(pluginId, p) : granted.has(p));
   const api: PluginDocApi = {};
@@ -359,6 +384,23 @@ export function buildDocApi(ctx: CapabilityContext): PluginDocApi | undefined {
         : { ok: true, docUid: opened.docUid };
     };
   }
+  if (opens) {
+    api.open = async (req) => {
+      const r = (req === undefined ? {} : req) as Partial<PluginOpenRequest> | null;
+      if (!r || typeof r !== 'object') return { ok: false, error: 'bad-request' };
+      const path = r.path;
+      if (
+        path !== undefined &&
+        (typeof path !== 'string' || !path || path.length > PATH_MAX || !isAbsolutePath(path))
+      ) {
+        return { ok: false, error: 'bad-request' };
+      }
+      if (!userActive()) return { ok: false, error: 'needs-user-action' };
+      if (!deps.openFile) return { ok: false, error: 'unavailable' };
+      const out = await deps.openFile(path ?? null);
+      return typeof out === 'string' ? { ok: false, error: out } : { ok: true, docUid: out.docUid };
+    };
+  }
   return Object.freeze(api);
 }
 
@@ -368,4 +410,9 @@ export function cleanTitle(raw: string | undefined): string {
   // eslint-disable-next-line no-control-regex
   const t = (raw ?? '').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
   return t.slice(0, PLUGIN_DOC_TITLE_MAX).trim() || 'Untitled';
+}
+
+/** POSIX `/…`, Windows `C:\…` / `C:/…`, or a UNC `\\server\share`. */
+function isAbsolutePath(p: string): boolean {
+  return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
 }

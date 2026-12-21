@@ -135,7 +135,7 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
       'Open new, unsaved documents filled with content it provides, right after you use the plugin. Nothing is saved unless you save it.',
     sensitivity: 'low',
   },
-  'files.open': {
+  'doc.open': {
     label: 'Open files from your computer',
     description:
       'Open documents from your computer, from a file picker or a file it names, right after you use the plugin. It can then work with them like your other open documents. It can\u2019t name files in folders you exclude in Settings \u2192 Plugins.',
@@ -217,9 +217,9 @@ export const PLUGIN_PERMISSION_GROUPS: readonly PluginPermissionGroup[] = Object
   {
     id: 'change',
     label: 'Change your documents',
-    members: ['doc.edit', 'doc.modify', 'doc.create', 'files.open'],
+    members: ['doc.edit', 'doc.modify', 'doc.create', 'doc.open'],
     subsets: {
-      'doc.create+files.open': 'Create and open documents',
+      'doc.create+doc.open': 'Create and open documents',
       'doc.edit+doc.modify': 'Add and change text in your documents',
     },
   },

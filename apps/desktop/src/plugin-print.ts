@@ -80,6 +80,19 @@ function withTitle(html: string, title: string | undefined): string {
   return doctype ? doctype[0] + tag + html.slice(doctype[0].length) : tag + html;
 }
 
+/** Ask the page itself to print backgrounds (highlights, shading). With
+ *  the system dialog, Chromium takes its settings from the dialog and
+ *  `printBackground` is lost, so highlighting vanished from what `show`
+ *  printed; `print-color-adjust: exact` holds whatever the dialog says.
+ *  Zero specificity, first in the page: a page that wants otherwise can
+ *  still say so. */
+const EXACT_COLORS = '<style>*{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}</style>';
+
+function withExactColors(html: string): string {
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  return doctype ? doctype[0] + EXACT_COLORS + html.slice(doctype[0].length) : EXACT_COLORS + html;
+}
+
 /** Load the page and wait until it stops loading. Not `loadURL`'s own
  *  promise: it also rejects when a blocked subframe (an `<iframe>` or
  *  `<object>` pointing at a file or the web) fails, which is exactly
@@ -202,7 +215,7 @@ async function renderImage(html: string, raw: unknown): Promise<Uint8Array | 'ba
 }
 
 async function showPrintDialog(html: string, o: CleanPrintOptions): Promise<boolean> {
-  return withPage(withTitle(html, o.title), { width: 816, height: 1056, offscreen: false }, (w) => {
+  return withPage(withTitle(withExactColors(html), o.title), { width: 816, height: 1056, offscreen: false }, (w) => {
     const title = o.title ?? '';
     // The system dialog takes plain-text header and footer lines; page
     // numbers are the dialog's own option there.

@@ -1044,7 +1044,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     value: string,
   ): Promise<{ ok: true } | { ok: false; error: 'unavailable' | 'bad-request' }> =>
     ipcRenderer.invoke('host:plugin-keychain-set', id, key, value),
-  /** Plugin `files.open({ path })`: `readFileAtPath`, minus the folders
+  /** Plugin `doc.open({ path })`: `readFileAtPath`, minus the folders
    *  excluded in Settings → Plugins (null when excluded). */
   pluginReadFileAtPath: (filePath: string) =>
     ipcRenderer.invoke('host:plugin-read-file-at-path', filePath) as Promise<{

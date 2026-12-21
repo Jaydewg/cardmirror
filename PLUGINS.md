@@ -608,13 +608,13 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data` / `files.open` / `files.pick` / `files.save` (methods per permission). */
+  /** `files.data` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
    *  builds. */
   readonly collab?: PluginCollabApi;
-  /** `doc.read` / `doc.edit` (methods per permission). */
+  /** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create` / `doc.open` (methods per permission). */
   readonly doc?: PluginDocApi;
   /** `doc.events`. */
   readonly events?: PluginEventsApi;
@@ -700,7 +700,7 @@ checkbox. The user can untick any of them before the plugin first runs.
 Related permissions share one row (for example "Use your co-editing
 sessions"), with a box for all of them and a Details dropdown for each;
 the row's name fits what you asked for ("Create and open documents" for
-`doc.create` + `files.open`, whose Details note says the user can
+`doc.create` + `doc.open`, whose Details note says the user can
 exclude folders from it). **Critical** permissions (`doc.delete`)
 always get their own row with a red Critical badge, and start
 **unticked**: the user opts in on purpose, so expect to ask for them
@@ -912,7 +912,7 @@ All text is plain. `cite` is the short cite (cite-formatted text), and `citePara
 const r = await api.doc?.insert?.({
   text: 'Line one\nLine two',   // lines become paragraphs / headings; ≤ 100,000 chars
   role: 'card',                 // 'pocket'|'hat'|'block'|'tag'|'analytic'|'body'|'card'|'cite'|'inline'
-  at: { after: headingId },     // 'cursor' (default) | 'end' | { after: headingId }
+  at: { after: headingId },     // 'cursor' (default) | 'paragraphEnd' | 'end' | { after: headingId }
   newParagraph: true,           // default true
   docUid,
 });
@@ -922,6 +922,16 @@ const r = await api.doc?.insert?.({
 Each call is one undo step, and Repeat (Mod-Y) never replays it. An insert is refused, never silently dropped, in read mode, for spectators, inside live views and linked copies, and in AI-locked regions. `{ after: id }` inserts at the end of that heading's section or card.
 
 `insert` only adds. With `at: 'cursor'` and text selected, it inserts right after the selection; it never replaces it (that takes `doc.modify` or `doc.delete`).
+
+**Cursor or paragraph end.** With `at: 'cursor'`, new paragraphs go exactly at the cursor, the way F2 paste and companion apps insert. If the cursor is in the middle of a paragraph, that paragraph is split, and the text after the cursor ends up at the end of your last new paragraph:
+
+```
+The economy will| collapse by 2030.   + insert({ text: 'Analysis' })
+→ The economy will
+  Analysis collapse by 2030.
+```
+
+That is rarely what a plugin adding its own paragraph wants, and in a card's evidence it makes the quote read as if it continued in your words. Use `at: 'paragraphEnd'` instead: the end of the paragraph the cursor (or the end of the selection) is in. New paragraphs go right after it and never split it, and inline text (`newParagraph: false`) is appended to it. Headings and cards still go to the nearest outline slot, as with `'cursor'`. Builds before beta 3 refuse `'paragraphEnd'` with `bad-request`; fall back to `'cursor'` there if you must.
 
 **Adding to a card's evidence.** Words you add to an existing card's body are put in square brackets by CardMirror, the way debaters mark words that aren't the source's:
 
@@ -949,6 +959,7 @@ const r = await api.doc?.insert?.({
 ```
 
 - `role` is `'pocket' | 'hat' | 'block' | 'tag' | 'analytic' | 'cite' | 'body' | 'undertag'`. A `tag` starts a card and an `analytic` starts an analytic unit. The `cite`, `body` and `undertag` entries after it go inside that card or unit, until the next heading.
+- A paragraph is a cite because of its cite-formatted text, as in the editor. So give a `cite` entry at least one `cite` span (the short cite, like `Smith 24` above). One without any, or whose cite characters are all under `emphasis`, becomes a `body` paragraph, and is bracketed like one when it lands in an existing card's evidence.
 - `cite`, `body` and `undertag` entries **before** the first heading go where `role: 'card'` text goes: into the card at the target, or as plain paragraphs outside a card. The headings and cards that follow are placed at the nearest outline slot, the same place a dragged heading would land, so they never split a card.
 - `text` is one paragraph, with no line breaks. Spans use `[from, to)` offsets into `text`. Different styles may overlap.
 - `cite` and `emphasis` can't overlap on the same characters. Where they do, `emphasis` wins. Either one replaces `underline` in body text, matching what the editor does.
@@ -1069,11 +1080,11 @@ paragraph; `headingId` is `null` where text has no address. Pair it
 with `events.onSelectionChange`, which only says that the selection
 moved.
 
-#### Opening files (`files.open` → `api.files.open`)
+#### Opening documents from disk (`doc.open` → `api.doc.open`)
 
 ```ts
-const r = await api.files?.open?.();                          // the system file picker
-const r2 = await api.files?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); // desktop only
+const r = await api.doc?.open?.();                          // the system file picker
+const r2 = await api.doc?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); // desktop only
 // { ok: true, docUid: string | null }
 // | { ok: false, error: 'cancelled'|'needs-user-action'|'unavailable'|'not-found'|'unsupported-format'|'bad-request' }
 ```
@@ -1081,10 +1092,12 @@ const r2 = await api.files?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); //
 - It opens the way File → Open does: in a new window in
   single-document mode, or a pane the user picks in the workspace, and
   a file already open in another window isn't opened twice. `docUid`
-  is set when it opened in **this** window (so `api.doc` can reach it),
-  and `null` otherwise.
-- `path` must be absolute and end in `.cmir` or `.docx`. Specifying a `.cmir-journal`
-  file will not work. The web version has no paths (`unavailable`).
+  is set when the document is open in **this** window afterwards,
+  including when it already was (so `api.doc` can reach it), and `null`
+  otherwise.
+- `path` must be absolute and end in `.cmir` or `.docx`; anything else,
+  including a `.cmir-journal` recovery file, is `unsupported-format`.
+  The web version has no paths (`unavailable`).
 - Like `doc.create`, only within 10 seconds of a trigger for your
   plugin; otherwise `needs-user-action`.
 - Pass a `path` only right after the user acts on your plugin (a
@@ -1096,13 +1109,15 @@ const r2 = await api.files?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); //
   under **Settings → Plugins → Folders plugins can't open**, answers
   `not-found`, as if the file didn't exist. The picker form isn't
   affected by the exclusions.
-- `files.open` sits in the consent dialog's "Change your documents"
+- It gives you a document, not a file's bytes: read it with `doc.read`
+  like any other open document. For the bytes of a file the user
+  picks, use `files.pick`.
+- `doc.open` sits in the consent dialog's "Change your documents"
   row, though it changes nothing by itself: what it opens, your other
   permissions then reach.
-- `files.open`, `files.pick`, `files.save` and `files.data` share
-  `api.files`. Without `files.data`, its methods are still there but
-  throw a `PluginPermissionError`: check
-  `api.permissions?.has('files.data')`.
+- `files.pick`, `files.save` and `files.data` share `api.files`.
+  Without `files.data`, its methods are still there but throw a
+  `PluginPermissionError`: check `api.permissions?.has('files.data')`.
 
 #### Reading a file the user picks (`files.pick` → `api.files.pick`)
 
@@ -1116,7 +1131,7 @@ const r = await api.files?.pick?.({
 // | { ok: false, error: 'cancelled'|'needs-user-action'|'too-large'|'unavailable'|'bad-request' }
 ```
 
-- It always shows the system file picker, titled with your plugin's name. There is no `path`: you get only the file the user picks. For documents (`.cmir`, `.docx`) that should open as documents, use `files.open`.
+- It always shows the system file picker, titled with your plugin's name. There is no `path`: you get only the file the user picks. For documents (`.cmir`, `.docx`) that should open as documents, use `doc.open`.
 - `name` is the file's name, never its path. The extension filter is a convenience, not a guarantee (the user can pick another file), so check what you got.
 - Only within 10 seconds of the user using your plugin: running a command, clicking its menu item, notice button or panel, or answering its dialog. An event reaching your plugin (a document opening, the focus moving) doesn't count. Otherwise `needs-user-action`, without a dialog.
 - Picking a file counts as using your plugin, so `doc.create` or `files.save` can follow even after a long browse.
@@ -1287,9 +1302,9 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 | `doc.edit` | high | Add content to your documents | `doc.insert` |
 | `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange`, `events.onDocOpen`, `events.onDocClose` |
 | `doc.modify` | high | Change text in your documents | `doc.replace` |
+| `doc.open` | high | Open files from your computer | `doc.open` |
 | `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo`, `doc.selection`, `doc.list` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
-| `files.open` | high | Open files from your computer | `files.open` |
 | `files.pick` | medium | Read files you pick | `files.pick` |
 | `files.save` | medium | Save files where you choose | `files.save` |
 | `net.fetch` | high | Connect to websites | `net.fetch` |

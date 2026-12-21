@@ -1,7 +1,7 @@
 /**
  * Folders plugins can't open by path (Settings → Plugins).
  *
- * `api.files.open({ path })` opens a document without a picker. The user
+ * `api.doc.open({ path })` opens a document without a picker. The user
  * can list folders here (a private prep folder, a team drive) that no
  * plugin may open that way. A refused open answers `not-found`, the
  * same as a missing file, so a plugin learns nothing about what's there.

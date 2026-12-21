@@ -53,6 +53,18 @@ beta 1's changed.
     can't close the bracket early. New cards, tags, cites, undertags
     and analytic units are untouched. Done in the host, not by plugin
     convention, so it holds once plugins are sandboxed.
+  - **A `cite` paragraph entry needs cite text.** The cite classifier
+    (`cite-classifier-plugin.ts`) makes a paragraph `cite_paragraph`
+    only while some of its text carries `cite_mark`. A `role: 'cite'`
+    entry with no `cite` span (or one wholly under `emphasis`, which
+    wins) was inserted as `cite_paragraph` and then demoted to
+    `card_body` by the classifier, past the bracket rule above, while
+    `doc.create` (no transaction) kept it a cite until the paragraph
+    was next touched. `cleanParagraphs` now turns such an entry into
+    `body` up front (`hasCiteText`), so `insert` and `create` agree and
+    it is bracketed in an existing card. Text-mode `role: 'cite'` was
+    already plain body paragraphs (the bridge contract) and is
+    unchanged.
   - **Invisible characters are stripped** from all plugin-added text
     (`replace`, `insert` text and paragraphs, `create`): U+200B–200F,
     U+202A–202E, U+2060–2064, U+2066–2069 and U+FEFF, with
@@ -89,6 +101,24 @@ beta 1's changed.
   `events.onDocOpen` diffs (`localUids()`); the other windows' come
   from main's `docOwners` / `docInfo` registry (`host:plugin-list-docs`),
   with `docId` null.
+  - That registry was only cleared on unregister and window close, so
+    after a reload (the crash / hang auto-reload) the old page's uids
+    stayed listed. `releaseWindowDocs` now runs on `did-navigate` (a
+    committed main-frame load; in-page navigations don't fire it) as
+    well as on `closed`, and also drops `docInfo` and a speech
+    registration the window held. Calls on such a uid already failed
+    cleanly (`no-doc`).
+- **`insert({ at: 'paragraphEnd' })`.** Targets the end of the textblock
+  holding `selection.$to` (outside a textblock, the `'cursor'` target),
+  so new paragraphs follow the paragraph instead of splitting it at the
+  cursor and gluing its tail onto the inserted text (the shared paste
+  primitive's behavior, kept for `'cursor'` and the bridge). Inline text
+  appends; the evidence bracket rule applies unchanged. Older builds
+  answer `bad-request`. No feature id (unreleased).
+- **`doc.open` details.** `docUid` is also set when the file was
+  already open in the calling window (both shells focus it instead of
+  opening it twice). A `.cmir-journal` path is `unsupported-format`
+  (main refused it, so it read as `not-found`).
 - **Cross-window `insert` and `jumpTo`.** A `docUid` open in another
   window is relayed through main (`host:plugin-doc-op` →
   `plugin:doc-op` → `plugin:doc-op-result`, 10 s timeout) to the
@@ -103,7 +133,7 @@ beta 1's changed.
   could delete or rewrite selected text (card evidence included),
   getting past `doc.delete` and the evidence rule. The target now
   collapses to the selection's end first.
-- **Folders plugins can't open** (Settings → Plugins). `files.open`
+- **Folders plugins can't open** (Settings → Plugins). `doc.open`
   with a `path` now reads through `host:plugin-read-file-at-path`,
   which refuses anything inside a listed folder before the usual
   read-scope check. Refused reads come back null, so the plugin gets
@@ -112,23 +142,24 @@ beta 1's changed.
   userData), compares realpath-canonical paths (case-insensitive on
   Windows/macOS, using read-scope's `fold`/`realOrRaw`/`within`), and
   only gains folders through a main-side folder dialog. The picker
-  form is unaffected, and so are documents the user opens. `files.open`
+  form is unaffected, and so are documents the user opens. `doc.open`
   stays in the "Change your documents" consent group; its description
   now mentions the exclusions.
 - **`api.storage.delete(key)` / `keys()`** (core, no permission).
   `keys()` is sorted and leaves out `__settings`; `delete('__settings')`
   does nothing, so a plugin can't wipe the user's setting values. Both
   are optional in the types, because older builds lack them.
-- **`files.open`** (high) → `api.files.open({ path? })`.
+- **`doc.open`** (high) → `api.doc.open({ path? })`. Called `files.open` /
+  `api.files.open` before release. Renamed because it opens a document
+  (a `docUid`, read with `doc.read`), unlike the `files.*` permissions,
+  which hand over bytes, and `api.files.open` sat beside the unrelated
+  `files.onOpen` hook.
   - With no path it shows the system picker; with an absolute path
     (POSIX, drive letter or UNC) it opens that file directly.
-  - It needs the user-action window and accepts `.cmir`,
-    `.cmir-journal` and `.docx`. Files go through `routeOpenedFile`,
+  - It needs the user-action window and accepts `.cmir` and `.docx`.
+    Files go through `routeOpenedFile`,
     and the new doc's uid comes from diffing the open-doc registry
     before and after.
-  - The `files` namespace now exists with either `files.data` or
-    `files.open`. The data methods keep their required types and throw
-    without `files.data`, so existing plugins still compile.
 - **Secrets.** A new definition field `secrets: [{ key, label,
   description? }]` (up to 8), plus `api.secrets.get(key)`, feature id
   `plugin.secrets`.
@@ -163,7 +194,7 @@ beta 1's changed.
   - A group with one declared member renders as that permission's own
     row.
   - Subset labels name the declared combination: `doc.create` +
-    `files.open` is "Create and open documents", `doc.edit` +
+    `doc.open` is "Create and open documents", `doc.edit` +
     `doc.modify` is "Add and change text in your documents",
     `doc.read` + `doc.events` is "Read your documents and notice
     changes", and `doc.read` + `doc.annotate` is "Read and mark text
@@ -225,7 +256,10 @@ in PLUGINS.md.
   - `toImage` uses an offscreen window and `capturePage`. The default
     height comes from `enablePreferredSizeMode`, since there's no
     JavaScript to measure with.
-  - `show` opens the system print dialog.
+  - `show` opens the system print dialog. The page it prints carries
+    `print-color-adjust: exact`: with the dialog, Chromium takes its
+    settings from the dialog and drops `printBackground`, so
+    highlighting and shading vanished from the printout.
   - One render per plugin at a time, at most 3 overall, 60 s, and
     64 MB results.
 - **User-only trigger.** `files.pick`, `files.save` and `print.show`

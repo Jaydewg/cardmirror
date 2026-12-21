@@ -1,6 +1,5 @@
 /** `files.data` → `api.files`: the plugin's own JSON inside `.cmir`
  *  working-copy saves (host side: ../plugin-file-data.ts).
- *  `files.open` → `api.files.open`: open documents from disk.
  *  `files.pick` / `files.save` → `api.files.pick` / `api.files.save`:
  *  read a file the user picks, write one where the user chooses (main
  *  side: apps/desktop/src/plugin-files.ts; rules: ../plugin-file-rules.ts). */
@@ -12,7 +11,7 @@ import {
   type PluginOpenHook,
   type PluginSaveHook,
 } from '../plugin-file-data.js';
-import { activationWindowOpen, notePluginActivation, userActivationOpen } from '../plugin-permission-requests.js';
+import { notePluginActivation, userActivationOpen } from '../plugin-permission-requests.js';
 import {
   PLUGIN_FILE_MAX_BYTES,
   cleanDescription,
@@ -27,10 +26,10 @@ export type { PluginDocContext, PluginOpenHook, PluginSaveHook, PluginSaveResult
 /** `files.data` permission: keep the plugin's own JSON inside `.cmir`
  *  working-copy saves (Save, Save As, autosave, crash journal — never
  *  exports), up to 64 KB per file. Other plugins' data is invisible.
- *  `files.open` adds `open`. The namespace exists with either permission;
- *  the `files.data` methods are always present (as before `files.open`
- *  existed) and throw `PluginPermissionError` without `files.data`, so
- *  check `api.permissions.has('files.data')` when declaring both. */
+ *  `files.pick` / `files.save` add `pick` / `save`. The namespace exists
+ *  with any of them; the `files.data` methods are always present and
+ *  throw `PluginPermissionError` without `files.data`, so check
+ *  `api.permissions.has('files.data')` when declaring several. */
 export interface PluginFilesApi {
   /** `files.data`. Called synchronously on every working-copy save of every doc.
    *  Return `{data, summary?}` to write (summary: a short ASCII notice
@@ -48,13 +47,6 @@ export interface PluginFilesApi {
   get(docUid?: string): unknown;
   /** `files.data`. The focused doc's identity, or null when none. */
   focusedDoc(): PluginDocContext | null;
-  /** `files.open`. Open a document (.cmir, .docx or a recovery journal)
-   *  from the system file picker, or straight from an absolute `path`
-   *  (desktop only). It opens the way File → Open does: in a new window
-   *  or, in the workspace, a pane the user picks. `docUid` is set when
-   *  it opened in this window (so the other `api.doc` methods can reach
-   *  it). Only within 10 seconds of a trigger for this plugin. */
-  open?(req?: PluginOpenRequest): Promise<PluginOpenResult>;
   /** `files.pick`. Show the system file picker and read the file the
    *  user picks (any kind of file, at most 64 MB, or `maxBytes`). Never
    *  takes a path: the plugin sees only what the user picks. Only within
@@ -104,28 +96,11 @@ export type PluginFileSaveResult =
       error: 'cancelled' | 'needs-user-action' | 'too-large' | 'refused-type' | 'unavailable' | 'bad-request';
     };
 
-/** `files.open`'s request. Unknown fields are ignored. */
-export interface PluginOpenRequest {
-  /** An absolute path to open without asking. Absent: show the picker. */
-  path?: string;
-}
-
-export type PluginOpenResult =
-  | { ok: true; docUid: string | null }
-  | {
-      ok: false;
-      error: 'cancelled' | 'needs-user-action' | 'unavailable' | 'not-found' | 'unsupported-format' | 'bad-request';
-    };
-
-/** Longest `files.open` path. */
-const PATH_MAX = 4096;
-
 export function buildFilesApi(ctx: CapabilityContext): PluginFilesApi | undefined {
   const data = ctx.granted.has('files.data');
-  const opens = ctx.granted.has('files.open');
   const picks = ctx.granted.has('files.pick');
   const saves = ctx.granted.has('files.save');
-  if (!data && !opens && !picks && !saves) return undefined;
+  if (!data && !picks && !saves) return undefined;
   const { pluginId, deps } = ctx;
   const label = clip(ctx.name || pluginId, 60);
   // The data methods are built either way: without `files.data` the
@@ -150,23 +125,6 @@ export function buildFilesApi(ctx: CapabilityContext): PluginFilesApi | undefine
       return { docUid: uid, docId: ident.docId, title: ident.docTitle };
     },
   };
-  if (opens) {
-    api.open = async (req) => {
-      const r = (req === undefined ? {} : req) as Partial<PluginOpenRequest> | null;
-      if (!r || typeof r !== 'object') return { ok: false, error: 'bad-request' };
-      const path = r.path;
-      if (
-        path !== undefined &&
-        (typeof path !== 'string' || !path || path.length > PATH_MAX || !isAbsolutePath(path))
-      ) {
-        return { ok: false, error: 'bad-request' };
-      }
-      if (!activationWindowOpen(pluginId)) return { ok: false, error: 'needs-user-action' };
-      if (!deps.openFile) return { ok: false, error: 'unavailable' };
-      const out = await deps.openFile(path ?? null);
-      return typeof out === 'string' ? { ok: false, error: out } : { ok: true, docUid: out.docUid };
-    };
-  }
   if (picks) {
     api.pick = async (req) => {
       const r = (req === undefined ? {} : req) as Partial<PluginFilePickRequest> | null;
@@ -204,9 +162,4 @@ export function buildFilesApi(ctx: CapabilityContext): PluginFilesApi | undefine
     };
   }
   return Object.freeze(api as PluginFilesApi);
-}
-
-/** POSIX `/…`, Windows `C:\…` / `C:/…`, or a UNC `\\server\share`. */
-function isAbsolutePath(p: string): boolean {
-  return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
 }

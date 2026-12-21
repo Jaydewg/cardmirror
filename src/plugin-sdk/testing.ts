@@ -169,7 +169,6 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       onOpen: record('files.onOpen'),
       get: () => null,
       focusedDoc: () => null,
-      open: async () => ({ ok: false, error: 'cancelled' }),
       pick: async () => ({ ok: false, error: 'cancelled' }),
       save: async () => ({ ok: false, error: 'cancelled' }),
     },
@@ -192,6 +191,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       insert: async () => ({ ok: false, error: 'no-doc' }),
       jumpTo: async () => ({ ok: false, error: 'doc-not-open' }),
       create: async () => ({ ok: false, error: 'unavailable' }),
+      open: async () => ({ ok: false, error: 'cancelled' }),
       selection: () => null,
       list: async () => [],
       replace: async () => ({ ok: false, error: 'no-doc' }),
@@ -245,7 +245,7 @@ export function createFakePluginApi(opts: FakePluginApiOptions = {}): FakePlugin
       // Like the host: `api.files` keeps its `files.data` methods (which
       // throw without it) whenever any files permission is granted.
       const filesNs =
-        key === 'files' && ['files.data', 'files.open', 'files.pick', 'files.save'].some((p) => minted.has(p));
+        key === 'files' && ['files.data', 'files.pick', 'files.save'].some((p) => minted.has(p));
       for (const [method, rule] of Object.entries(rules)) {
         if (omit.has(`${key}.${method}`)) continue;
         if (!minted.has(rule.permission) && !(filesNs && rule.permission === 'files.data')) continue;

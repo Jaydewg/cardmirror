@@ -85,7 +85,7 @@ function sectionTitle(text: string): HTMLElement {
 }
 
 /** "Folders plugins can't open": the user's exclusion list for plugin
- *  `files.open({ path })`, kept and enforced in main
+ *  `doc.open({ path })`, kept and enforced in main
  *  (plugin-open-exclusions.ts). Folders are added through main's folder
  *  dialog. Nothing rendered on a build without the IPC. */
 function openExclusionsSection(host: NonNullable<ReturnType<typeof getElectronHost>>): HTMLElement[] {

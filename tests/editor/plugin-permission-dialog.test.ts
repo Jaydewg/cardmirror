@@ -228,7 +228,7 @@ describe('grouped permissions', () => {
   });
 
   it('names a group by the subset declared', () => {
-    void permissionConsentDialog({ mode: 'install', name: 'X', known: ['doc.create', 'files.open'], unknown: [] });
+    void permissionConsentDialog({ mode: 'install', name: 'X', known: ['doc.create', 'doc.open'], unknown: [] });
     expect(dialog().querySelector('.pmd-plugin-perm-group-row')!.textContent).toContain('Create and open documents');
   });
 

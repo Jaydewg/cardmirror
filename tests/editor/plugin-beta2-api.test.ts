@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Beta-2 plugin API members outside api.doc: `files.open` and `api.secrets`. */
+/** Beta-2 plugin API members: `doc.open` and `api.secrets`. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/editor/toast.js', () => ({ showToast: vi.fn() }));
@@ -33,35 +33,35 @@ afterEach(() => {
   resetPluginRegistryForTests();
 });
 
-describe('files.open', () => {
+describe('doc.open', () => {
   it('needs a user action, validates the path, and reports the host outcome', async () => {
     const openFile = vi.fn(async (p: string | null) => (p === '/gone.cmir' ? ('not-found' as const) : { docUid: 'new-1' }));
     const h = makeHarness({}, { openFile });
-    h.register('opener', ['files.open']);
-    const files = h.api('opener').files!;
-    expect(await files.open!()).toEqual({ ok: false, error: 'needs-user-action' });
+    h.register('opener', ['doc.open']);
+    const doc = h.api('opener').doc!;
+    expect(await doc.open!()).toEqual({ ok: false, error: 'needs-user-action' });
     notePluginActivation('opener', 'user');
-    expect(await files.open!()).toEqual({ ok: true, docUid: 'new-1' });
+    expect(await doc.open!()).toEqual({ ok: true, docUid: 'new-1' });
     expect(openFile).toHaveBeenLastCalledWith(null);
-    expect(await files.open!({ path: '/docs/a.cmir' })).toEqual({ ok: true, docUid: 'new-1' });
-    expect(await files.open!({ path: '/gone.cmir' })).toEqual({ ok: false, error: 'not-found' });
-    expect(await files.open!({ path: 'relative.cmir' })).toEqual({ ok: false, error: 'bad-request' });
-    expect(await files.open!({ path: 'C:\\docs\\a.cmir' })).toEqual({ ok: true, docUid: 'new-1' });
+    expect(await doc.open!({ path: '/docs/a.cmir' })).toEqual({ ok: true, docUid: 'new-1' });
+    expect(await doc.open!({ path: '/gone.cmir' })).toEqual({ ok: false, error: 'not-found' });
+    expect(await doc.open!({ path: 'relative.cmir' })).toEqual({ ok: false, error: 'bad-request' });
+    expect(await doc.open!({ path: 'C:\\docs\\a.cmir' })).toEqual({ ok: true, docUid: 'new-1' });
   });
 
-  it('without files.data the data methods are present but refused', () => {
+  it('lives on api.doc alone: no files namespace, no other doc methods', () => {
     const h = makeHarness({}, {});
-    h.register('opener', ['files.open']);
-    const files = h.api('opener').files!;
-    expect(typeof files.open).toBe('function');
-    expect(() => files.get()).toThrow(/no longer granted|files\.data/);
+    h.register('opener', ['doc.open']);
+    const api = h.api('opener');
+    expect(api.files).toBeUndefined();
+    expect(Object.keys(api.doc!)).toEqual(['open']);
   });
 
   it('is unavailable without a host hook', async () => {
     const h = makeHarness({}, {});
-    h.register('opener', ['files.open']);
+    h.register('opener', ['doc.open']);
     notePluginActivation('opener', 'user');
-    expect(await h.api('opener').files!.open!()).toEqual({ ok: false, error: 'unavailable' });
+    expect(await h.api('opener').doc!.open!()).toEqual({ ok: false, error: 'unavailable' });
   });
 });
 

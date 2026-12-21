@@ -55,6 +55,16 @@ see `DETAILED_CHANGELOG.md`.
   Since plugins could first add content (1.18.30), adding text at the
   cursor while you had text selected replaced the selection. It now
   goes right after it.
+- **Plugins can add a paragraph after the one you're in** instead of
+  at the cursor, so they don't split the paragraph in two.
+- **Fix: a cite a plugin adds without cite formatting is body text.**
+  Since 1.18.30 such a cite turned into body text after the insert,
+  and a new document kept it as a cite only until it was edited. It is
+  now body text from the start, so text a plugin adds to a card's
+  evidence this way gets square brackets too.
+- **Fix: plugins no longer see documents from before a window
+  reloaded.** After a window recovered from a crash or a hang, plugins
+  listing open documents still saw the ones it had open before.
 - **Keep plugins out of folders.** In Settings → Plugins, **Folders
   plugins can't open** lists folders no plugin may open documents
   from by name. Plugins see the files there as missing. You can still

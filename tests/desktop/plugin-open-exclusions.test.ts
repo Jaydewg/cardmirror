@@ -1,5 +1,5 @@
 // @vitest-environment node
-// Folders plugins can't open (Settings → Plugins): plugin `files.open`
+// Folders plugins can't open (Settings → Plugins): plugin `doc.open`
 // with a `path` is refused inside a listed folder. See
 // plugin-open-exclusions.ts for what it does and doesn't cover.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';

@@ -618,7 +618,7 @@ interface ElectronAPI {
     key: string,
     value: string,
   ): Promise<{ ok: true } | { ok: false; error: 'unavailable' | 'bad-request' }>;
-  /** Plugin `files.open({ path })`: like `readFileAtPath`, but null for
+  /** Plugin `doc.open({ path })`: like `readFileAtPath`, but null for
    *  a folder excluded in Settings → Plugins. */
   pluginReadFileAtPath?(filePath: string): Promise<{
     name: string;

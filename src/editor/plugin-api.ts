@@ -38,8 +38,6 @@ export type {
   PluginDocContext,
   PluginFilesApi,
   PluginOpenHook,
-  PluginOpenRequest,
-  PluginOpenResult,
   PluginFilePickRequest,
   PluginFilePickResult,
   PluginFileSaveRequest,
@@ -85,6 +83,8 @@ export type {
   PluginRemoveTarget,
   PluginReplaceRequest,
   PluginOpenDoc,
+  PluginOpenRequest,
+  PluginOpenResult,
   PluginSelection,
   PluginTextEdit,
   PluginTextPart,
@@ -290,13 +290,13 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data` / `files.open` / `files.pick` / `files.save` (methods per permission). */
+  /** `files.data` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
    *  builds. */
   readonly collab?: PluginCollabApi;
-  /** `doc.read` / `doc.edit` (methods per permission). */
+  /** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create` / `doc.open` (methods per permission). */
   readonly doc?: PluginDocApi;
   /** `doc.events`. */
   readonly events?: PluginEventsApi;

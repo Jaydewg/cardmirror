@@ -1222,7 +1222,7 @@ ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
   if (typeof filePath !== 'string' || !filePath) return null;
   return readScopedDocument(filePath);
 });
-// Plugin `files.open({ path })`: the same scoped read, minus the folders
+// Plugin `doc.open({ path })`: the same scoped read, minus the folders
 // the user excluded in Settings → Plugins (plugin-open-exclusions.ts).
 // Excluded reads as missing, so the plugin sees `not-found`.
 ipcMain.handle('host:plugin-read-file-at-path', async (_event, filePath: unknown) => {
@@ -2551,6 +2551,26 @@ ipcMain.handle('host:doc-unregister', async (event, uid: string) => {
   }
 });
 
+/** Forget every doc window `winId` registered, as if each had
+ *  unregistered: on close, and when the window loads a new page (a
+ *  crashed or hung window is reloaded; the new page registers its docs
+ *  afresh). Without the reload half, `doc.list()` and the speech-doc
+ *  picker kept listing docs the old page had open. */
+function releaseWindowDocs(winId: number): void {
+  const docs = windowDocs.get(winId);
+  if (docs) {
+    for (const uid of docs) {
+      if (docOwners.get(uid) === winId) docOwners.delete(uid);
+      docInfo.delete(uid);
+    }
+    windowDocs.delete(winId);
+  }
+  if (speechRegistration?.windowId === winId) {
+    speechRegistration = null;
+    broadcastSpeechState();
+  }
+}
+
 /** Renderer pushes a uid's display info (currently just filename;
  *  the type is open for future fields). Called on doc mount and
  *  whenever the filename changes (save, save-as, rename). */
@@ -3122,16 +3142,13 @@ ipcMain.handle(
 // Clean up registrations when windows die without unregistering
 // (force-close, crash, etc.).
 app.on('browser-window-created', (_event, win) => {
+  const winId = win.id;
+  // A committed main-frame load (a reload, or the crash / hang reload
+  // above) replaces the page and with it every doc it registered.
+  // In-page navigations fire `did-navigate-in-page` instead.
+  win.webContents.on('did-navigate', () => releaseWindowDocs(winId));
   win.on('closed', () => {
-    const docs = windowDocs.get(win.id);
-    if (docs) {
-      for (const uid of docs) docOwners.delete(uid);
-      windowDocs.delete(win.id);
-    }
-    if (speechRegistration?.windowId === win.id) {
-      speechRegistration = null;
-      broadcastSpeechState();
-    }
+    releaseWindowDocs(win.id);
     // Release every open-path claim the window held — if the
     // window closed without releasing (force-quit, crash, etc.)
     // we'd otherwise leave stale entries blocking future opens.

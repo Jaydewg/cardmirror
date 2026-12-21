@@ -1085,7 +1085,7 @@ async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: st
   return { docUid: uid };
 }
 
-/** Plugin `files.open`: open a document from the system picker (no
+/** Plugin `doc.open`: open a document from the system picker (no
  *  `path`) or from an absolute path (desktop only), through the same
  *  routing as File → Open — duplicate-window guard, slot picker, new
  *  window. `docUid` is the doc when it opened in THIS window (a new
@@ -1096,7 +1096,8 @@ async function openPluginFile(
   let opened: OpenedFile | null;
   if (path != null) {
     const ext = /\.([A-Za-z0-9-]+)$/.exec(path)?.[1]?.toLowerCase();
-    if (!ext || !['cmir', 'cmir-journal', 'docx'].includes(ext)) return 'unsupported-format';
+    // Main refuses recovery journals by path; say so rather than `not-found`.
+    if (!ext || !['cmir', 'docx'].includes(ext)) return 'unsupported-format';
     const electron = getElectronHost();
     if (!electron) return 'unavailable';
     // Never the plain read: this one also refuses the folders excluded
@@ -1126,7 +1127,7 @@ async function openPluginFile(
     try {
       opened = await getHost().openFile({ filters: OPEN_FILE_FILTERS });
     } catch (err) {
-      console.error('Plugin files.open: the picker failed:', err);
+      console.error('Plugin doc.open: the picker failed:', err);
       return 'unavailable';
     }
     if (!opened) return 'cancelled';
@@ -1135,7 +1136,14 @@ async function openPluginFile(
   const before = new Set(docs.localUids());
   await routeOpenedFile(opened);
   const added = [...docs.localUids()].find((u) => !before.has(u));
-  return { docUid: added ?? null };
+  if (added) return { docUid: added };
+  // Already open in this window: both shells focus that doc instead of
+  // opening it twice, so it is the focused one.
+  const focused = activeFile().handle;
+  if (opened.handle != null && focused != null && (await isSameOpenHandle(focused, opened.handle))) {
+    return { docUid: activeDocIdentity().sessionUid ?? null };
+  }
+  return { docUid: null };
 }
 
 /** Concatenate a folder path with a filename, handling trailing

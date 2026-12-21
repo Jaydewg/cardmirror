@@ -15,7 +15,7 @@
  */
 import { closeHistory } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
-import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
+import { Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { coordinatorBlocks } from '../ai/edit-coordinator.js';
 import { collabCopresenceFor, collabPluginSourceFor } from '../collab/collab-hooks.js';
@@ -77,9 +77,11 @@ export interface PluginInsertRequest {
    *  roles insert a heading; `tag` / `analytic` insert a one-heading card
    *  or unit. */
   role?: PluginInsertRole;
-  /** Where: the cursor (default), the end of the doc, or the end of a
-   *  heading's section / card. */
-  at?: 'cursor' | 'end' | { after: string };
+  /** Where: the cursor (default), the end of the paragraph the cursor
+   *  (or the end of the selection) is in, the end of the doc, or the end
+   *  of a heading's section / card. `cursor` in the middle of a paragraph
+   *  splits it; `paragraphEnd` never does. */
+  at?: 'cursor' | 'paragraphEnd' | 'end' | { after: string };
   /** Start a new paragraph rather than joining the one at the target
    *  (body / card / cite / inline roles). Default true. */
   newParagraph?: boolean;
@@ -138,9 +140,26 @@ function cleanParagraphs(
     if (!spans) return null;
     // Invisible characters never enter a document from a plugin.
     const clean = stripInvisible(text, spans);
-    out.push({ role: role as PluginParagraphRole, text: clean.text, spans: clean.spans });
+    // A paragraph is a cite because of its cite-formatted text (the
+    // editor's cite classifier turns one without any into a body
+    // paragraph on the next edit). Decide that here, so `insert` and
+    // `create` agree and such an entry is bracketed like any body
+    // paragraph added to an existing card's evidence.
+    const r = role === 'cite' && !hasCiteText(clean.spans) ? 'body' : (role as PluginParagraphRole);
+    out.push({ role: r, text: clean.text, spans: clean.spans });
   }
   return out;
+}
+
+/** Whether some character keeps a `cite` span (emphasis wins where the
+ *  two overlap, so a cite fully under emphasis doesn't count). */
+function hasCiteText(spans: CleanParagraph['spans']): boolean {
+  const emph = spans.filter((s) => s.style === 'emphasis');
+  return spans.some((s) => {
+    if (s.style !== 'cite') return false;
+    for (let i = s.from; i < s.to; i++) if (!emph.some((e) => e.from <= i && i < e.to)) return true;
+    return false;
+  });
 }
 
 /** Whether the selection sits inside a card / analytic unit. */
@@ -301,6 +320,16 @@ export function buildPluginInsert(
     // which would be a delete/rewrite with only `doc.edit`, getting past
     // `doc.delete` and the evidence rule.)
     target = state.selection.empty ? state.selection : Selection.near(state.selection.$to, 1);
+  } else if (at === 'paragraphEnd') {
+    // After the paragraph instead of inside it: new paragraphs never
+    // split it, inline text appends to it. Outside a textblock (a node
+    // or gap selection) this is the cursor's target.
+    const $to = state.selection.$to;
+    target = $to.parent.isTextblock
+      ? TextSelection.create(state.doc, $to.end())
+      : state.selection.empty
+        ? state.selection
+        : Selection.near($to, 1);
   } else if (at === 'end') {
     target = Selection.atEnd(state.doc);
   } else if (at && typeof at === 'object' && typeof at.after === 'string') {
@@ -364,7 +393,7 @@ export function buildPluginInsert(
   tr.setMeta('addToHistory', true);
   tr.setMeta(REPEAT_IGNORE_META, true); // Mod-Y must not repeat a plugin's edit
   tr.setMeta(PLUGIN_EDIT_META, pluginId);
-  if (at === 'cursor') tr.scrollIntoView();
+  if (at === 'cursor' || at === 'paragraphEnd') tr.scrollIntoView();
   return ignored.size > 0 ? { tr, ignoredStyles: [...ignored].sort() } : { tr };
 }
 
