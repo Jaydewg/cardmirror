@@ -933,6 +933,8 @@ The economy will| collapse by 2030.   + insert({ text: 'Analysis' })
 
 That is rarely what a plugin adding its own paragraph wants, and in a card's evidence it makes the quote read as if it continued in your words. Use `at: 'paragraphEnd'` instead: the end of the paragraph the cursor (or the end of the selection) is in. New paragraphs go right after it and never split it, and inline text (`newParagraph: false`) is appended to it. Headings and cards still go to the nearest outline slot, as with `'cursor'`. Builds before beta 3 refuse `'paragraphEnd'` with `bad-request`; fall back to `'cursor'` there if you must.
 
+**No line break at all.** The default `newParagraph: true` starts a new paragraph before your text, but never adds one after it: your last line joins whatever followed the cursor (so at the very start of a paragraph, `'cursor'` gives `Analysisthe economy…`). To add words inside a paragraph instead, a correction next to a garbled word for example, pass `newParagraph: false`: the text goes in exactly at the cursor, with no paragraph created. In a card's evidence it is bracketed (below), and the original words stay: removing or rewording them takes `doc.modify` and is refused there by the evidence rule.
+
 **Adding to a card's evidence.** Words you add to an existing card's body are put in square brackets by CardMirror, the way debaters mark words that aren't the source's:
 
 - inline text (`newParagraph: false`) landing in a card body paragraph: `quoted text[ your words]`;
