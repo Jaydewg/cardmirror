@@ -29,6 +29,8 @@ interface Char {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** Inside a drawn box about one line tall (how CardMirror prints emphasis). */
+  boxed: boolean;
   highlight?: string;
   shading?: string;
 }
@@ -119,7 +121,7 @@ function styleGlyphs(page: PageGeometry): Char[] {
   const near = (y: number): Shape[] => idx.get(Math.floor(y / BAND)) ?? [];
   return page.glyphs.map((g: Glyph): Char => {
     const cx = (g.x0 + g.x1) / 2;
-    const c: Char = { ...g, underline: false };
+    const c: Char = { ...g, underline: false, boxed: false };
     // Highlight: the LAST-drawn fill that covers the glyph's middle.
     const midY = g.y + 0.3 * g.size;
     let hl: Shape | null = null;
@@ -150,6 +152,16 @@ function styleGlyphs(page: PageGeometry): Char[] {
       }
       if (c.underline) break;
     }
+    // Box: a stroked rectangle about one line tall around the glyph.
+    for (const s of near(midY)) {
+      if (s.kind !== 'stroke') continue;
+      const h = s.y1 - s.y0;
+      if (h < 0.9 * g.size || h > 2 * g.size) continue;
+      if (cx >= s.x0 && cx <= s.x1 && s.y0 <= g.y && s.y1 >= g.y + 0.6 * g.size) {
+        c.boxed = true;
+        break;
+      }
+    }
     return c;
   });
 }
@@ -166,6 +178,7 @@ function commonStyle(a: Char | undefined, b: Char | undefined, at: { x: number; 
     bold: both('bold') === true,
     italic: both('italic') === true,
     underline: both('underline') === true,
+    boxed: both('boxed') === true,
     highlight: both('highlight'),
     shading: both('shading'),
   };
@@ -409,7 +422,8 @@ function runsFor(role: ParaRole, b: Block, bodySize: number): Run[] {
       r.cite = true;
       return r;
     }
-    if (c.underline && c.bold && role !== 'undertag') r.emphasis = true;
+    // Emphasis prints underlined and bold (Verbatim) or underlined in a box (CardMirror).
+    if (c.underline && (c.bold || c.boxed) && role !== 'undertag') r.emphasis = true;
     else {
       if (c.underline) r.underline = true;
       if (c.bold) r.bold = true;
@@ -423,9 +437,39 @@ function runsFor(role: ParaRole, b: Block, bodySize: number): Run[] {
   return normalizeRuns(runs);
 }
 
+const lineText = (l: Line): string => l.chars.map((c) => c.ch).join('').trim();
+const PAGE_NUMBER = /^(page\s*)?\d{1,4}(\s*(\/|of)\s*\d{1,4})?$/i;
+
+/** Drop running headers and footers: the top or bottom line of a page,
+ *  set apart from the text by a gap, that is a page number or whose text
+ *  (digits aside) recurs at that edge on at least half the pages (two or
+ *  more). Never part of the document, and in the way of paragraphs that
+ *  continue across a page break. Exported for tests. */
+export function dropPageFurniture(pages: Line[][]): Line[][] {
+  const key = (l: Line): string => lineText(l).replace(/\d+/g, '#').replace(/\s+/g, ' ');
+  const apart = (edge: Line, next: Line | undefined): boolean =>
+    !next || Math.abs(edge.y - next.y) > 1.8 * Math.max(edge.size, next.size) * 1.15;
+  const edgeOf = (ls: Line[], top: boolean): Line | null => {
+    if (ls.length < 2) return null;
+    const edge = top ? ls[0]! : ls[ls.length - 1]!;
+    return apart(edge, top ? ls[1] : ls[ls.length - 2]) ? edge : null;
+  };
+  const drop = new Set<Line>();
+  for (const top of [true, false]) {
+    const edges = pages.map((ls) => edgeOf(ls, top));
+    const counts = new Map<string, number>();
+    for (const e of edges) if (e) counts.set(key(e), (counts.get(key(e)) ?? 0) + 1);
+    for (const e of edges) {
+      if (!e) continue;
+      const n = counts.get(key(e)) ?? 0;
+      if (PAGE_NUMBER.test(lineText(e)) || (n >= 2 && n * 2 >= pages.length)) drop.add(e);
+    }
+  }
+  return pages.map((ls) => ls.filter((l) => !drop.has(l)));
+}
+
 export function reconstruct(pages: PageGeometry[]): Para[] {
-  const lines: Line[] = [];
-  pages.forEach((p, i) => lines.push(...buildLines(styleGlyphs(p), i)));
+  const lines = dropPageFurniture(pages.map((p, i) => buildLines(styleGlyphs(p), i))).flat();
   const ladder = readLadder(lines);
   const groups: Line[][] = [];
   for (const l of lines) {

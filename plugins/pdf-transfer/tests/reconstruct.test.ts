@@ -14,10 +14,16 @@ interface Seg {
   bold?: boolean;
   highlight?: [number, number, number];
   underline?: boolean;
+  /** A stroked box around the text, as CardMirror prints emphasis. */
+  box?: boolean;
 }
 
 /** Draw lines of styled segments, top-down, like a printed debate doc. */
-async function makePdf(lines: { segs: Seg[]; gapBefore?: number }[], pages = 1): Promise<Uint8Array> {
+async function makePdf(
+  lines: { segs: Seg[]; gapBefore?: number }[],
+  pages = 1,
+  edges: { header?: string; footer?: (page: number, pages: number) => string } = {},
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const reg = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -43,8 +49,16 @@ async function makePdf(lines: { segs: Seg[]; gapBefore?: number }[], pages = 1):
       if (s.underline) {
         page!.drawRectangle({ x, y: y - 0.15 * sz, width: w, height: 0.7, color: rgb(0, 0, 0) });
       }
+      if (s.box) {
+        page!.drawRectangle({ x: x - 1, y: y - 0.3 * sz, width: w + 2, height: sz * 1.25, borderColor: rgb(0.2, 0.2, 0.2), borderWidth: 0.75 });
+      }
       x += w;
     }
+  });
+  const all = doc.getPages();
+  all.forEach((pg, i) => {
+    if (edges.header) pg.drawText(edges.header, { x: 280, y: 760, size: 9, font: reg });
+    if (edges.footer) pg.drawText(edges.footer(i + 1, all.length), { x: 300, y: 30, size: 9, font: reg });
   });
   return doc.save();
 }
@@ -121,6 +135,45 @@ describe('reconstruct', () => {
     const paras = reconstruct((await readPdf(new Uint8Array(pdf))).pages);
     expect(paras.map((p) => p.role)).toEqual(['tag', 'body', 'body']);
     expect(paraText(paras[1]!)).toBe(`${long} and ${long} more end of it.`);
+  });
+
+  it('reads boxed, underlined text as emphasis', async () => {
+    const pdf = await makePdf([
+      { segs: [{ text: 'Tag', size: 13, bold: true }] },
+      { segs: [{ text: 'It ' }, { text: 'causes', underline: true, box: true }, { text: ' ' }, { text: 'harm', underline: true }, { text: '.' }], gapBefore: 6 },
+    ]);
+    const body = reconstruct((await readPdf(new Uint8Array(pdf))).pages)[1]!.runs;
+    expect(body.find((r) => r.text === 'causes')).toEqual({ text: 'causes', emphasis: true });
+    expect(body.find((r) => r.text === 'harm')).toEqual({ text: 'harm', underline: true });
+  });
+
+  it('drops page numbers and running headers, and joins across them', async () => {
+    const long = 'word '.repeat(19).trim();
+    const pdf = await makePdf(
+      [
+        { segs: [{ text: 'Tag', size: 13, bold: true }] },
+        { segs: [{ text: long + ' and' }], gapBefore: 6 },
+        { segs: [{ text: 'end of it.' }] }, // page 2
+      ],
+      2,
+      { header: 'Aff file', footer: (n, of) => `${n} / ${of}` },
+    );
+    const paras = reconstruct((await readPdf(new Uint8Array(pdf))).pages);
+    expect(paras.map((p) => [p.role, paraText(p)])).toEqual([
+      ['tag', 'Tag'],
+      ['body', `${long} and end of it.`],
+    ]);
+  });
+
+  it('keeps a lone page number that is part of the text', async () => {
+    // One page, no gap: the "12" belongs to the text above it.
+    const pdf = await makePdf([
+      { segs: [{ text: 'Tag', size: 13, bold: true }] },
+      { segs: [{ text: 'The count was' }], gapBefore: 6 },
+      { segs: [{ text: '12' }], gapBefore: 6 },
+    ]);
+    const paras = reconstruct((await readPdf(new Uint8Array(pdf))).pages);
+    expect(paras.map(paraText).join(' ')).toContain('12');
   });
 
   it('reads a Hybrid PDF attachment exactly', async () => {
