@@ -1,6 +1,6 @@
 {
   "name": "@cardmirror/desktop",
-  "version": "1.18.30",
+  "version": "1.21.21",
   "description": "CardMirror — Electron desktop wrapper",
   "author": "Jayden Wang",
   "homepage": "https://github.com/Jaydewg/cardmirror",
@@ -142,9 +142,32 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "pacman",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "cardmirror-${version}.${ext}"
+    },
+    "pacman": {
+      "depends": [
+        "c-ares",
+        "ffmpeg",
+        "gtk3",
+        "libevent",
+        "libnotify",
+        "libvpx",
+        "libxslt",
+        "libxss",
+        "minizip",
+        "nss",
+        "re2",
+        "snappy",
+        "libxcrypt-compat"
+      ]
     },
     "publish": {
       "provider": "github",

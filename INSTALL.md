@@ -12,7 +12,7 @@ Find your system, then use the quickest option or jump to the full steps.
 |---|---|---|
 | [**Windows**](#windows) | `winget install JaydenWang.CardReflex` | [Microsoft Store](#option-2-microsoft-store) · [installer download](#option-3-download-the-installer) |
 | [**macOS**](#macos) | `brew install --cask jaydewg/tap/cardreflex` | [.dmg download](#option-2-download-the-dmg) |
-| [**Linux**](#linux) | [AppImage download](#linux) | none |
+| [**Linux**](#linux) | [AppImage download](#linux) | [.pacman (Arch)](#arch-and-arch-based-distributions) |
 | [**Chromebook**](#chromebook) (Intel/AMD) | [AppImage via the Linux environment](#chromebook) | none |
 
 Already installed? See [Updating](#updating) or [Uninstalling](#uninstalling).
@@ -111,10 +111,23 @@ That's it. Homebrew handles the Gatekeeper step below for you.
    If it complains about FUSE, install your distro's `libfuse2`
    package (`libfuse2t64` on Ubuntu 24.04 and later).
 
+### Arch and Arch-based distributions
+
+Download `cardreflex-x.x.x.pacman` from the
+[Releases page](https://github.com/Jaydewg/cardmirror/releases/latest)
+and install it:
+
+```sh
+sudo pacman -U cardreflex-x.x.x.pacman
+```
+
 > [!NOTE]
-> **Used the old `.pacman` package?** Releases don't include one
-> anymore. Remove it with `sudo pacman -R CardMirror` and switch to 
-> the AppImage. Your settings and documents stay where they are.
+> **Had the CardMirror `.pacman` installed?** The package is now named
+> CardReflex. Run the command above once yourself and answer **y** when
+> pacman asks to remove CardMirror. The app's own update can't answer
+> that for you, so it fails until you do. Your settings and documents
+> stay where they are, and later updates work from inside the app again
+> (they ask for your password).
 
 ---
 
@@ -154,6 +167,7 @@ You can also update through the package manager you installed with:
 | Homebrew | `brew uninstall --cask cardreflex`. Add `--zap` to delete your settings too. |
 | macOS .dmg | drag **CardReflex** (or **cardmirror**, on older installs) from Applications to the Trash |
 | AppImage | delete the `.AppImage` file |
+| .pacman | `sudo pacman -R CardReflex` |
 
 Uninstalling leaves your documents alone. Your settings and app data
 stay in the folder below until you delete it yourself. The folder is

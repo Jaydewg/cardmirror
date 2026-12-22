@@ -70,6 +70,23 @@ const config = {
     artifactName: `${brand.id}${lite ? '-lite' : ''}-\${version}.\${ext}`,
     ...(lite ? { executableName: `${brand.id}-lite` } : {}),
   },
+  // Arch package. pacman's package name comes from the product name, so a
+  // renamed brand ships under a new name while installing the same paths
+  // as the old package (/usr/bin/<executableName>, the .desktop file,
+  // icons, the MIME type). Without these flags `pacman -U` over an old
+  // install fails with "conflicting files"; with them pacman offers to
+  // remove the old package, and `pacman -Syu` from a repo would swap it.
+  // The old names are the renamed-from profile's ("CardMirror",
+  // "CardMirror Lite", as in the 1.17.47 .pacman files' .PKGINFO).
+  pacman: {
+    ...(base.pacman || {}),
+    ...(brand.renamedFrom
+      ? (() => {
+          const old = lite ? `${brand.renamedFrom} Lite` : brand.renamedFrom;
+          return { fpm: [...((base.pacman || {}).fpm || []), '--replaces', old, '--conflicts', old] };
+        })()
+      : {}),
+  },
   // Microsoft Store package. It is an MSIX: electron-builder just calls its
   // MSIX-capable target `appx` (config key, `--win appx`, and the fixed
   // tile folder build/appx/). `build.appx.artifactName` in package.json

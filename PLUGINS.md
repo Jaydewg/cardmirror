@@ -13,6 +13,18 @@ plugin API) are a DRAFT**: v1 plugins are full-trust code (see the
 install model below), and a future sandboxed v2 may change this surface
 — write plugins against it with that expectation.
 
+**Experimental: plugin API betas 2 and 3** (from CardReflex 1.21.21).
+The permissions `doc.modify`, `doc.delete`, `doc.open`, `files.pick`,
+`files.save` and `print.pages`, the feature `plugin.secrets`, and
+`api.doc.selection` (under `doc.read`) ship as experimental. Their
+**permission and feature ids are stable**: a plugin that declares them
+keeps working with the same names. Their **methods, options and error
+codes may still change** before they're marked final. Any such change
+is listed in CHANGELOG.md, and a plugin can always tell what a build
+offers at run time (`api.supports?.(id)`, `api.permissions?.status(p)`,
+or checking that a method exists), so don't rely on more than this page
+documents.
+
 Audience: plugin authors and authors of flowing apps. Sections 1 to 3
 and 6 cover renderer plugins. Sections 4 and 5 cover cross-app
 integration over HTTP.

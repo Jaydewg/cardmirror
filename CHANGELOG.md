@@ -5,9 +5,63 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
-## Unreleased
+## 1.21.21 — 2026-12-21
+
+> Theme colors and plugins that edit
+
+This release includes upstream CardMirror v1.19.0, v1.20.0, v1.20.1,
+v1.20.2, v1.21.0 and v1.21.1: see their sections below for what they
+bring. Below is what's new in CardReflex itself since 1.18.30.
+
+### Changed
+
+- **Theme colors replace Palette, Accent and Background texture.**
+  CardReflex now uses CardMirror's Theme colors picker (Settings →
+  Appearance), with CardReflex's palettes and textures built in:
+  - **Your old choices carry over.** A palette, accent or texture you
+    had picked is turned into the matching Theme colors setting on
+    first launch. Nothing to set up again.
+  - **Three colors, three jobs.** Color 1 tints the toolbars, panels
+    and text. Color 2 is the accent: buttons, focus rings and
+    selection. Color 3 adds a third stop to the color fade across the
+    toolbars. The separate Accent control is gone, since Color 2 does
+    that job.
+  - **Palettes** (Sepia, Slate, Forest and Rosé) are the first page of
+    the color presets. Each sets all three colors and keeps its
+    hand-tuned light and dark look until you change the colors, Depth
+    or Intensity. After that, the theme is worked out from those three
+    colors, so the look shifts slightly at that first change.
+  - **Texture** sits under the picker: Grain, Dots, Grid, Linen or your
+    own image, one at a time, with one **Texture** slider for its
+    strength. It works with the built-in colors too. Right-click the
+    slider to let patterns and images go past the point where every
+    label stays readable.
+- **Linux: no "crashpad handler was killed" message when you quit.**
+  The Linux AppImage no longer writes crash dumps, which is what caused
+  the message. To turn them back on (for example, to report a crash),
+  start CardReflex with the environment variable `CM_CRASH_DUMPS=1`.
+
+### Installing
+
+- **Homebrew on macOS:** `brew install --cask jaydewg/tap/cardreflex`.
+  A winget package for Windows (`JaydenWang.CardReflex`) is waiting for
+  review by the winget team. See INSTALL.md.
+- **The macOS app is now named CardReflex.app.** A copy that updates
+  itself keeps its old name, cardmirror.app; nothing else changes.
+- **The Arch `.pacman` package is back** (1.18.30 shipped without it),
+  now named CardReflex. If you had the CardMirror `.pacman` installed,
+  install the new one once yourself with `sudo pacman -U` and answer
+  **y** when pacman asks to remove CardMirror: the in-app update can't
+  answer that for you. Settings and documents carry over, and updates
+  work from inside the app after that. See INSTALL.md.
+- **Microsoft Store build:** the package now asks Windows only for the
+  file-system access it actually uses, as Store certification requires.
 
 ### Experimental
+
+- **Plugin API betas 2 and 3 are experimental.** Permission names are
+  fixed from this release, but plugin authors should expect the methods
+  themselves to change before they're final (see PLUGINS.md).
 
 - **Plugins can edit documents in place (plugin API beta 2).** New
   permissions, each one you approve:

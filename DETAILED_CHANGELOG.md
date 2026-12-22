@@ -5,7 +5,108 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
-## Unreleased
+## 1.21.21 — 2026-12-21
+
+Fork release. It includes upstream v1.19.0, v1.20.0, v1.20.1, v1.20.2,
+v1.21.0 and v1.21.1, whose sections follow verbatim. The fork-only
+changes since 1.18.30 are below.
+
+### Changed: one theme system (Theme colors + palettes and textures)
+
+**What.** Upstream 1.21 added Theme colors (`appTheme`: up to three
+OKLCH seed colors, intensity, grain; `app-theme.ts`). The fork already
+had its own Palette, Accent and Background texture settings. Two
+systems writing the same `--pmd-c-*` tokens couldn't both stay, so the
+fork's became extras on top of upstream's model
+(`src/editor/app-theme-extras.ts`, `app-theme-extras-ui.ts`):
+
+- **Palettes** are `CURATED_PALETTES`: three seed colors (surface tint,
+  accent, last fade stop) plus hand-tuned light and dark token sets.
+  They're the first page of the picker's presets (`PALETTE_PRESET_PAGE`
+  via the picker's new optional `extraPages` / `pickPreset` deps). The
+  hand-tuned tokens apply while the colors equal the palette's and the
+  intensity is 0.5 (`activePalette`). The first edit hands over to the
+  generator from the same colors. That hand-over shifts the look a
+  little: measured as OKLab ΔE×100, about 1–2 on surfaces, 3–6 on the
+  dark-mode accents (the generator derives one accent for both modes)
+  and 6.8 on Sepia's light text. An untouched palette's toolbar fade
+  starts from its own surface, since the fade is painted over it.
+- **Texture** (`appTheme.texture`: dots / grid / linen / image, plus
+  `textureStrength`) is painted by themes.css under the existing
+  readability cap. Upstream's grain is offered as one more texture
+  choice: the picker's Grain slider is hidden (`grainSlider: false`) and
+  one Texture slider sets `grain` or `textureStrength`. A texture clears
+  grain in `sanitizeExtendedAppTheme`, so only one is ever shown. Grain
+  now also works with the built-in colors (`generateThemeWithExtras`
+  returns grain alone when there are no colors).
+- **No accent extra.** Color 2 is upstream's accent; a second accent
+  control confused people.
+- **Migration** runs once in `sanitize` while `appTheme` is still the
+  default (`migrateLegacyAppearance`): a palette becomes its three
+  colors and paired texture; an accent becomes color 2
+  (`accentSeedFromHex` inverts the generator's accent lightness and
+  chroma), after a grey color 1 if there was no palette; a pattern or
+  custom image keeps its strength; the old grain maps to `grain` ×0.35.
+  The old keys (`themePalette`, `themeAccent`, `themeAccentCustom`,
+  `chromeTexture`, `chromeTextureIntensity`) are then dropped.
+- Image settings (`chromeTextureFit`, `…Match`, `…Uncapped`,
+  `…CustomRev`, `…CustomTones`) are unchanged.
+- The mobile layout has no theme row, matching upstream (logged in
+  WEB-RELEASE-TODO.md).
+
+### Fixed: crashpad message on quit (Linux AppImage)
+
+The AppImage runtime unmounts its squashfs as soon as the main process
+exits, while `chrome_crashpad_handler` (started from that mount) is
+still shutting down. It then faults on an unmapped page (SIGBUS) and the
+desktop reports a crash on every quit. `crashReporter.start` is now
+skipped when `APPIMAGE` is set on Linux, unless `CM_CRASH_DUMPS=1` (for
+debugging a real crash; the quit-time SIGBUS comes back with it).
+
+### Packaging
+
+- **Homebrew and winget** (`packaging/homebrew`, `packaging/winget`,
+  `.github/workflows/package-managers.yml`). When a stable release is
+  published, CI bumps the `Jaydewg/homebrew-tap` cask and opens a
+  winget-pkgs PR. Each job skips until its secret (`HOMEBREW_TAP_TOKEN`,
+  `WINGET_TOKEN`) is set, and pre-releases are skipped. The first
+  winget submission (`JaydenWang.CardReflex`) is still in moderator
+  review.
+- **macOS bundle name.** electron-builder names the bundle after
+  `executableName`, and the shared `cardmirror` (kept for Windows pins)
+  made Finder show "cardmirror". `mac.executableName` now uses the
+  product name. Existing installs keep `cardmirror.app` after a
+  self-update (mac-swap-update moves the new bundle onto the old path).
+- **The `.pacman` package is back** (dropped in 1.18.30). The rebrand
+  renamed it from `CardMirror` to `CardReflex` (pacman's pkgname is the
+  sanitized productName, because `name` is scoped), while it installs
+  the same paths (`/usr/bin/cardmirror`, `cardmirror.desktop`, icons, the
+  MIME file). That made `pacman -U` over 1.17.47 fail with "conflicting
+  files", which is why it was dropped. Now `electron-builder.config.cjs`
+  passes `--replaces <old> --conflicts <old>` to fpm whenever the brand
+  profile has `renamedFrom` (`CardMirror`, or `CardMirror Lite` for Lite;
+  the names were read from the 1.17.47 `.pacman` files' `.PKGINFO`).
+  The plain CardMirror profile gets no extra flags. Restored: the pacman
+  target and `depends` in `apps/desktop/package.json`, the
+  libarchive-tools step and the Lite `.pacman` upload in release.yml.
+  - Limit: electron-updater's PacmanUpdater runs
+    `pacman -U --noconfirm`, and `--noconfirm` answers pacman's
+    "remove conflicting package?" with its default, No. So an old
+    CardMirror install can't update itself to CardReflex: it needs one
+    manual `sudo pacman -U` (INSTALL.md and README say so). Keeping the
+    old package name would have avoided that; the package name matching
+    the app was preferred. Later updates are same-name upgrades.
+- **MSIX: registry write virtualization back on.** Certification
+  refused `unvirtualizedResources` covering both file system and
+  registry. The app never writes the registry (file associations and
+  command aliases are declared in the manifest), so only the
+  file-system exemption is requested now.
+
+### Experimental: plugin API status
+
+Betas 2 and 3 ship as experimental. Permission ids are permanent from
+this release. Method names, options and error codes may still change;
+any change is noted here and is detectable at run time (see PLUGINS.md).
 
 ### Experimental: plugin API beta 2
 

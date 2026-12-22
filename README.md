@@ -153,18 +153,28 @@ brew install --cask jaydewg/tap/cardreflex    # macOS
 
 ### Linux
 
-Download `cardreflex-x.x.x.AppImage` (works on every modern distro).
-In a terminal, in the download folder, run:
-```sh
-chmod +x cardreflex-x.x.x.AppImage
-./cardreflex-x.x.x.AppImage
-```
-For most graphical desktop environments with modern file managers, you should
-be able to run the AppImage by double-clicking after the `chmod +x` command.
+Two options for installation, depending upon distribution:
 
-**Installed CardMirror from a `.pacman` before?** Releases no longer
-include one. Remove it with `sudo pacman -R CardMirror` and use the
-AppImage instead: your settings and documents stay where they are.
+- **AppImage** (works on every modern distro): download
+  `cardreflex-x.x.x.AppImage`. In a terminal, in the download
+  folder, run:
+  ```sh
+  chmod +x cardreflex-x.x.x.AppImage
+  ./cardreflex-x.x.x.AppImage
+  ```
+  For most graphical desktop environments with modern file managers, you should
+  be able to run the AppImage by double-clicking after the `chmod +x` command.
+
+- **Arch and Arch-based distributions**: grab `cardreflex-x.x.x.pacman`
+  from the release and run:
+  ```sh
+  sudo pacman -U cardreflex-x.x.x.pacman
+  ```
+  **Had the CardMirror `.pacman` installed?** Run that command once
+  yourself and answer **y** when pacman asks to remove CardMirror (the
+  app's own update can't answer that question for you). Your settings
+  and documents stay where they are, and later updates work from inside
+  the app again.
 
 ### Modern Chromebooks
 
