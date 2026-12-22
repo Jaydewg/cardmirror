@@ -5,7 +5,13 @@ name: Package managers
 # Trigger: publishing a release (release.yml leaves releases as drafts;
 # this fires when the draft is published by hand). Pre-releases (every
 # `-f` tag, anything with a `-` in it) are skipped. `workflow_dispatch`
-# with a tag re-runs it for an already-published release.
+# with a tag re-runs it for an already-published release; `only:
+# homebrew` limits it to the Homebrew job.
+#
+# The mac build no longer blocks the release (mac-release-build.yml), so
+# a release can be published before its dmg exists. The Homebrew job
+# then skips with a notice, and mac-release-build.yml dispatches this
+# workflow with `only: homebrew` once the mac files are uploaded.
 #
 #   homebrew: renders packaging/homebrew/cardreflex.rb with the new
 #             version + the dmg's sha256 (from GitHub's asset digest),
@@ -35,6 +41,12 @@ on:
       tag:
         description: Release tag to publish (e.g. v1.18.30)
         required: true
+      only:
+        description: Which package managers to update
+        required: false
+        type: choice
+        options: [all, homebrew]
+        default: all
 
 permissions:
   contents: read
@@ -81,11 +93,29 @@ jobs:
         if: env.TAP_TOKEN == ''
         run: echo "::notice::HOMEBREW_TAP_TOKEN not set; skipping the Homebrew bump."
 
-      - uses: actions/checkout@v5
+      - name: Check mac files
+        # Published before the mac build landed: skip quietly. The mac
+        # build re-triggers this job once its files are uploaded. Both the
+        # dmg (cask sha256) and the zip (bundle name) are needed.
+        id: mac
         if: env.TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" -q '.assets[].name')
+          if grep -qxF "CardReflex-${VERSION}-universal.dmg" <<<"$names" \
+             && grep -qxF "CardReflex-${VERSION}-universal-mac.zip" <<<"$names"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$TAG has no mac dmg/zip yet; the mac build will trigger the Homebrew bump when it lands."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v5
+        if: env.TAP_TOKEN != '' && steps.mac.outputs.ready == 'true'
 
       - name: Render cask
-        if: env.TAP_TOKEN != ''
+        if: env.TAP_TOKEN != '' && steps.mac.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -111,14 +141,14 @@ jobs:
           grep -E '^  (version|sha256|app) |appdir' "$RUNNER_TEMP/cardreflex.rb"
 
       - uses: actions/checkout@v5
-        if: env.TAP_TOKEN != ''
+        if: env.TAP_TOKEN != '' && steps.mac.outputs.ready == 'true'
         with:
           repository: Jaydewg/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
 
       - name: Push to tap
-        if: env.TAP_TOKEN != ''
+        if: env.TAP_TOKEN != '' && steps.mac.outputs.ready == 'true'
         working-directory: tap
         run: |
           cp "$RUNNER_TEMP/cardreflex.rb" Casks/cardreflex.rb
@@ -134,7 +164,10 @@ jobs:
   winget:
     name: winget-pkgs PR
     needs: resolve
-    if: needs.resolve.outputs.stable == 'true'
+    # `only: homebrew` is the mac build's hand-off; winget already ran
+    # when the release was published, and a re-run would open a
+    # duplicate PR.
+    if: needs.resolve.outputs.stable == 'true' && inputs.only != 'homebrew'
     runs-on: ubuntu-latest
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

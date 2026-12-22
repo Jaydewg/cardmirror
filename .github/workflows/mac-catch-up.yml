@@ -1,0 +1,71 @@
+name: Mac catch-up
+
+# Overnight safety net for the macOS leg of releases. Hosted macOS
+# runners are scarce, so release.yml's mac build (mac-release-build.yml)
+# can fail, or get cancelled after sitting in the queue too long. Once a
+# night this finds recent releases (drafts included) still missing their
+# mac files and dispatches mac-release-build.yml for each, at an hour
+# when the mac queue is usually quieter. Homebrew follows through that
+# workflow's own hand-off.
+#
+# Schedules only fire from the default branch, so this does its work
+# from main; the dispatched build runs main's mac-release-build.yml but
+# checks out the release's own tag, so server-federation `-f` releases
+# are covered too (and never get a Lite build).
+
+on:
+  schedule:
+    # 06:17 UTC: late night in the US, before the EU working day. Off the
+    # hour on purpose: GitHub delays scheduled runs most at :00.
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  # Listing DRAFT releases needs write access for GITHUB_TOKEN.
+  contents: write
+  # Read run status and dispatch mac-release-build.yml.
+  actions: write
+
+jobs:
+  catch-up:
+    name: Dispatch missing mac builds
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          # How far back to look. Older releases missing mac files are
+          # left alone (pre-universal releases had different names).
+          DAYS: 14
+        run: |
+          since=$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          # tag <TAB> has-the-universal-dmg, for releases created since then.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" -q "
+            .[] | select(.created_at >= \"$since\")
+                | [.tag_name,
+                   ((.tag_name | ltrimstr(\"v\")) as \$v
+                    | [.assets[].name] | index(\"CardReflex-\(\$v)-universal.dmg\") != null)]
+                | @tsv" > releases.tsv
+          dispatched=0
+          while IFS=$'\t' read -r tag has_dmg; do
+            [ -n "$tag" ] || continue
+            if [ "$has_dmg" = true ]; then
+              echo "$tag: mac files present."
+              continue
+            fi
+            # Still in flight? Tag-push runs show up under release.yml
+            # (head branch = the tag); dispatched ones under
+            # mac-release-build.yml, whose run name ends in the tag.
+            busy=$(gh run list -R "$GITHUB_REPOSITORY" -w release.yml -b "$tag" \
+                     --json status -q '[.[] | select(.status != "completed")] | length')
+            busy2=$(gh run list -R "$GITHUB_REPOSITORY" -w mac-release-build.yml -L 50 \
+                      --json status,displayTitle \
+                      -q "[.[] | select(.status != \"completed\" and (.displayTitle | endswith(\" $tag\")))] | length")
+            if [ "$busy" != 0 ] || [ "$busy2" != 0 ]; then
+              echo "$tag: missing mac files, but a build is queued or running; leaving it."
+              continue
+            fi
+            gh workflow run mac-release-build.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tag="$tag"
+            echo "::notice::$tag: missing mac files; dispatched mac-release-build."
+            dispatched=$((dispatched + 1))
+          done < releases.tsv
+          echo "Dispatched $dispatched mac build(s)."
