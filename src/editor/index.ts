@@ -9370,6 +9370,7 @@ async function runSaveAsFlowInner(opts?: { defaultFormat?: 'cmir' | 'docx' }): P
   });
   if (outcome.kind === 'cancelled') return false;
   if (outcome.kind === 'failed') return failed(outcome.error);
+  bumpStat('saves'); // CardReflex: activity tally (a Save As is a save the user asked for)
   try {
     if (forkDocId) {
       if (srcDocId && hadOnDiskOriginal) {
@@ -11804,6 +11805,19 @@ async function mountFromSpawnPayload(
   if (payload.linkDoc) {
     await mountLinkedWindow(payload);
     return;
+  }
+  // CardReflex: activity tally. A file opened into a new window (an open
+  // from a busy window, an OS double-click, a recent) counts here, where
+  // it mounts; the spawning window does not count it. A carried uid means
+  // a move or a mode-switch respawn, not an open.
+  if (
+    payload.uid == null &&
+    payload.handle != null &&
+    !payload.markAsSpeech &&
+    !payload.markDirty &&
+    !payload.recoveredFromSavedAt
+  ) {
+    tallyFileOpened(payload.format ?? formatFromFilename(payload.filename));
   }
   // Genuinely-empty file (stat size 0 — main's OS-open path flags it):
   // mount as a blank document instead of erroring in parseNative. Same
