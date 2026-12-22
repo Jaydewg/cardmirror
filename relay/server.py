@@ -76,7 +76,10 @@ Rooms design notes:
   - At most MAX_STREAMS_PER_ROOM concurrent EDITOR streams per room
     (409 on the next), which is also the participant ceiling. Spectators
     (view passes) count against MAX_VIEWERS_PER_ROOM instead, and a
-    refused editor's 409 carries a view pass ("watch instead").
+    refused editor's 409 carries a view pass ("watch instead"). A
+    reconnecting session reclaims its own slot (keyed by its `sid`),
+    and no stream outlives Limits.max_stream_lifetime_seconds, so
+    streams a proxy kept open after the app vanished cannot fill a room.
   - Room passes: `guestPass` (edit) and `viewPass` (read-only) are
     bearer credentials for ONE room, accepted on that room's routes in
     place of RELAY_TOKEN (see "Room passes" below). They let someone
@@ -108,6 +111,10 @@ Env:
   RELAY_PASS_SECRET optional — signing key for room passes. Defaults to
                  one derived from RELAY_TOKEN, so changing the token
                  also invalidates every outstanding pass.
+  RELAY_MAX_STREAM_LIFETIME_SECONDS optional (default 1800; 0 disables)
+                 — the server closes any one room stream after this
+                 long and the app reconnects. Upstream's name,
+                 MAX_STREAM_LIFETIME_SECONDS, still works.
 
 Federation env (all optional; federation is OFF unless RELAY_FEDERATION
 is on, and then nothing below changes behavior for non-federating apps):
@@ -150,7 +157,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta, timezone
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, ClassVar, Optional
 from urllib.parse import urlsplit
 
 import anyio
@@ -379,6 +386,9 @@ class Limits:
     disagree. Each field can be overridden by env RELAY_<FIELD_NAME>
     (e.g. RELAY_MAX_STREAMS_PER_ROOM=20)."""
 
+    # Fields where 0 means "off" rather than an invalid limit.
+    _ZERO_DISABLES: ClassVar[frozenset[str]] = frozenset({"max_stream_lifetime_seconds"})
+
     # Mailbox (card sharing)
     max_message_bytes: int = field(default=25 * 1024 * 1024, metadata=_public("maxMessageBytes"))  # decompressed
     max_compressed_bytes: int = field(default=30 * 1024 * 1024, metadata=_public("maxCompressedBytes"))  # gzip-bomb guard
@@ -404,6 +414,14 @@ class Limits:
     max_streams_per_room: int = field(default=30, metadata=_public("maxStreamsPerRoom"))  # editor ceiling
     max_viewers_per_room: int = field(default=100, metadata=_public("maxViewersPerRoom"))  # spectator ceiling
     room_pass_ttl_seconds: int = 7 * 86400              # guest / view pass lifetime
+    # How long ONE room stream stays open before the server closes it (the
+    # app reconnects and catches up). The reap of last resort for a slot
+    # whose client vanished without the server ever seeing the socket close,
+    # which happens when a TLS-terminating proxy keeps the upstream
+    # connection open after the app drops. A reconnect from the same
+    # session reclaims its slot at once (_reclaim_room_slot), so this only
+    # has to age out true orphans. 0 disables.
+    max_stream_lifetime_seconds: int = 1800
     # Must exceed travel day + tournament weekend.
     room_idle_gc_seconds: int = field(default=7 * 86400, metadata=_public("roomIdleGcSeconds"))
 
@@ -432,6 +450,9 @@ class Limits:
         # Older name, kept working: RELAY_MESSAGE_TTL_HOURS.
         if "RELAY_MESSAGE_TTL_HOURS" in os.environ:
             overrides["message_ttl_seconds"] = int(float(os.environ["RELAY_MESSAGE_TTL_HOURS"]) * 3600)
+        # Upstream relay's name, kept working: MAX_STREAM_LIFETIME_SECONDS.
+        if "MAX_STREAM_LIFETIME_SECONDS" in os.environ:
+            overrides["max_stream_lifetime_seconds"] = int(os.environ["MAX_STREAM_LIFETIME_SECONDS"])
         for f in fields(cls):
             var = f"RELAY_{f.name.upper()}"
             if var in os.environ:
@@ -439,7 +460,7 @@ class Limits:
                     overrides[f.name] = int(os.environ[var])
                 except ValueError:
                     raise RuntimeError(f"{var} must be an integer, got {os.environ[var]!r}")
-        bad = [k for k, v in overrides.items() if v <= 0]
+        bad = [k for k, v in overrides.items() if v < 0 or (v == 0 and k not in cls._ZERO_DISABLES)]
         if bad:
             raise RuntimeError(f"limits must be positive: {', '.join(bad)}")
         return cls(**overrides)
@@ -713,6 +734,12 @@ def _push_to_streams(recipient: str, frame: str) -> None:
 # (no self-echo). No sid = never skipped (old clients unchanged).
 _room_streams: dict[str, dict[_Outbox, Optional[str]]] = {}
 
+# room id → {sid: that session's live stream outbox}. Lets a reconnecting
+# session reclaim its own slot: its previous stream (often one a proxy kept
+# open after the app dropped) is evicted instead of counted a second time.
+# The sid is per session and random, so two sessions never share one.
+_room_stream_owners: dict[str, dict[str, _Outbox]] = {}
+
 
 def _push_to_room(
     room_id: str,
@@ -740,10 +767,37 @@ def _push_to_request(room_id: str, request_id: str, frame: str) -> None:
 
 def _drop_room_stream(room_id: str, box: _Outbox) -> None:
     peers = _room_streams.get(room_id)
-    if peers is not None:
-        peers.pop(box, None)
-        if not peers:
-            _room_streams.pop(room_id, None)
+    if peers is None or box not in peers:
+        return  # already gone (a reconnect reclaimed its slot)
+    sid = peers.pop(box)
+    if not peers:
+        _room_streams.pop(room_id, None)
+    # Only while the owner entry still points here: a reconnect that
+    # replaced this stream has already pointed it at the newer one.
+    owned = _room_stream_owners.get(room_id)
+    if sid and owned is not None and owned.get(sid) is box:
+        owned.pop(sid, None)
+        if not owned:
+            _room_stream_owners.pop(room_id, None)
+
+
+def _reclaim_room_slot(room_id: str, sid: Optional[str], fed_request: Optional[str], viewer: bool) -> None:
+    """Runs ON the loop, before the cap check: a reconnecting session's
+    previous stream here (often one a proxy kept open after the app
+    dropped) is closed instead of counted against the room a second time.
+
+    Only a stream holding the same kind of access is reclaimed (same
+    remote join request, same editor/spectator role), so a spectator or
+    a cross-server joiner who learned someone's sid still can't evict
+    that person's stream."""
+    if not sid:
+        return
+    owned = _room_stream_owners.get(room_id)
+    prev = owned.get(sid) if owned is not None else None
+    if prev is None or prev.fed_request != fed_request or prev.viewer != viewer:
+        return
+    _drop_room_stream(room_id, prev)
+    prev.close()  # its gen sees `gone` and returns
 
 
 async def _close_on_disconnect(request: Request, box: _Outbox) -> None:
@@ -1747,6 +1801,7 @@ async def _room_stream_response(
     # cannot both take the last slot. Registering BEFORE reading lastSeq
     # also means an update committed during connect is either covered by
     # hello.lastSeq or buffered in the outbox — never neither.
+    _reclaim_room_slot(room_id, sid, fed_request, viewer)
     open_now = _room_streams.get(room_id, {})
     if viewer:
         if sum(1 for b in open_now if b.viewer) >= LIMITS.max_viewers_per_room:
@@ -1761,6 +1816,8 @@ async def _room_stream_response(
         return JSONResponse(body, status_code=409)
     box = _Outbox(fed_request, viewer=viewer)
     _room_streams.setdefault(room_id, {})[box] = sid
+    if sid:
+        _room_stream_owners.setdefault(room_id, {})[sid] = box
     try:
         last_seq = await run_in_threadpool(_open_room_stream, room_id)
     except BaseException:
@@ -1771,12 +1828,22 @@ async def _room_stream_response(
 
     async def gen() -> AsyncIterator[str]:
         departed = asyncio.create_task(_close_on_disconnect(request, box))
+        lifetime = LIMITS.max_stream_lifetime_seconds
+        deadline = time.monotonic() + lifetime if lifetime > 0 else None
         try:
             hello = json.dumps({"lastSeq": last_seq, "watchers": _watcher_count(room_id)}, separators=(",", ":"))
             yield f"event: hello\ndata: {hello}\n\n"
             while True:
-                frame = await box.get(LIMITS.heartbeat_seconds)
+                wait = LIMITS.heartbeat_seconds
+                if deadline is not None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return  # a live app reconnects and catches up
+                    wait = min(wait, left)
+                frame = await box.get(wait)
                 if box.gone:
+                    # The client left, or a newer stream from the same
+                    # session replaced this one (_reclaim_room_slot).
                     return
                 if box.overflowed:
                     # Plain close, NOT an end frame: the client reconnects

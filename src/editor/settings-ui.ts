@@ -52,6 +52,7 @@ import {
   applyNumberingSeparator,
   MAX_CITE_PROMPT_PRESETS,
 } from './settings.js';
+import { buildAppThemePicker } from './app-theme-picker.js';
 import { CATEGORY_TABS, visibleCategoryTabs, type SettingsTarget } from './settings-categories.js';
 import { compileSettingsQuery } from './settings-search.js';
 import { generateGroupId, normalizePairingCode, pairingCodeRelay } from './pairing/pairing-ids.js';
@@ -73,6 +74,8 @@ import {
 import { buildKeybindingsEditor } from './keybindings-editor.js';
 import { TRANSLATION_LANGUAGES } from './translate.js';
 import { getHost, getElectronHost, isWindowsHost } from './host/index.js';
+import type { PairingMirrorStatusIpc } from './host/electron-host.js';
+import { PAIRING_MIRROR_ERRORS, pairingMirrorEndedText, pairingMirrorStatusText } from './pairing/mirror-text.js';
 import { pushOverlay, popOverlay } from './overlay-stack.js';
 import {
   installModalKeys,
@@ -86,31 +89,8 @@ import { launchBenchmarkOverlay } from './benchmark-ui.js';
 import { resetTimer } from './timer-state.js';
 import { applyTimerProfile } from './timer-profile.js';
 import { showToast } from './toast.js';
-import {
-  ACCENT_OPTIONS,
-  PALETTE_OPTIONS,
-  PALETTE_TEXTURE,
-  TEXTURE_OPTIONS,
-  type AccentOption,
-  type PaletteOption,
-  type TextureOption,
-} from './theme-options.js';
-import {
-  getCustomChromeTextureUrl,
-  importChromeTexture,
-  removeChromeTexture,
-} from './chrome-texture-store.js';
-import type { ChromeTexture, ChromeTextureMatch } from './settings.js';
-import {
-  deriveCustomAccent,
-  isUserDark,
-  onReadableCapChange,
-  readableFraction,
-  rescaleIntensity,
-  resolveScheme,
-} from './theme-apply.js';
-import { isRightClickContextMenu } from './context-menu-gate.js';
-import { registerOpenContextMenu, clearOpenContextMenu } from './context-menu-registry.js';
+import { buildThemeTexturePanel } from './app-theme-extras-ui.js';
+import { PALETTE_PRESET_PAGE, pickPreset } from './app-theme-extras.js';
 import { setIcon, CUSTOM_BUTTON_ICONS, type IconName } from './icons';
 import { availableRibbonCommandIds } from './ribbon-availability.js';
 import { commandLabelFor, RIBBON_COMMAND_LABELS, type RibbonCommandId, ribbonKeyStringFor, formatKeyForDisplay } from './ribbon-commands.js';
@@ -126,6 +106,22 @@ import {
 } from './speech-filename.js';
 import { isBackdropClick } from './backdrop-click.js';
 import { BRAND } from '../brand-build.js';
+import { HOME_TIPS_AUDIENCES } from './home-tips.js';
+import { buildRoundModeSection } from './round-mode/round-mode-ui.js';
+import { buildActivityStatsSection } from './activity-stats-ui.js';
+import { checkForUpdatesNow } from './update-check.js';
+import {
+  PICKUP_CHORD_PRESETS,
+  explicitPickupChord,
+  isCustomPickupChord,
+  normalizePickupChord,
+  pickupChordKey,
+  pickupChordLabel,
+  pickupChordTokens,
+  pickupKeyLabel,
+  pickupTokenLabel,
+  type PickupChordToken,
+} from './pickup-chord.js';
 
 interface SeatCandidateUi {
   routingCode: string;
@@ -720,6 +716,10 @@ class SettingsModal {
       // because it isn't a user-editable setting. The Benchmark
       // action (run the in-app perf suite) sits alongside it.
       if (id === 'general') {
+        // CardReflex: right under the Activity tally toggle (the last General row).
+        panel.appendChild(buildActivityStatsSection());
+        const roundMode = buildRoundModeSection();
+        if (roundMode) panel.appendChild(roundMode);
         panel.appendChild(buildBenchmarkSection(() => this.close()));
         panel.appendChild(buildInstallInfoSection());
         const crashDumps = buildCrashDumpsSection();
@@ -1025,19 +1025,6 @@ class SettingsModal {
       row.appendChild(text);
       row.appendChild(buildMobileLayoutEditor());
       return row;
-    } else if (meta.kind === 'cardCutterReadTime') {
-      row.appendChild(text);
-      row.appendChild(buildCardCutterReadTimeRadio());
-      return row;
-    } else if (meta.kind === 'cardCutterDisable') {
-      row.appendChild(text);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pmd-settings-btn';
-      btn.textContent = 'Disable card cutter';
-      btn.addEventListener('click', () => settings.set('cardCutterEnabled', false));
-      row.appendChild(btn);
-      return row;
     } else if (meta.kind === 'number') {
       // Inline: the numeric input sits on the right of the label, like
       // toggles / text inputs. Falls through to `row.appendChild(label)`
@@ -1066,6 +1053,10 @@ class SettingsModal {
     } else if (meta.kind === 'voiceModel') {
       row.appendChild(text);
       row.appendChild(buildVoiceModelEditor());
+      return row;
+    } else if (meta.kind === 'citeModel') {
+      row.appendChild(text);
+      row.appendChild(buildCiteModelEditor());
       return row;
     } else if (meta.kind === 'voiceHoldKey') {
       row.appendChild(text);
@@ -1166,17 +1157,9 @@ class SettingsModal {
       row.appendChild(text);
       row.appendChild(buildThemeEditor());
       return row;
-    } else if (meta.kind === 'themePalette') {
+    } else if (meta.kind === 'appTheme') {
       row.appendChild(text);
-      row.appendChild(buildPaletteEditor());
-      return row;
-    } else if (meta.kind === 'themeAccent') {
-      row.appendChild(text);
-      row.appendChild(buildAccentEditor());
-      return row;
-    } else if (meta.kind === 'chromeTexture') {
-      row.appendChild(text);
-      row.appendChild(buildChromeTextureEditor());
+      row.appendChild(buildAppThemeEditor());
       return row;
     } else if (meta.kind === 'iconSet') {
       row.appendChild(text);
@@ -1210,6 +1193,10 @@ class SettingsModal {
       row.appendChild(text);
       row.appendChild(buildTimerPositionEditor());
       return row;
+    } else if (meta.kind === 'navLongHeadings') {
+      row.appendChild(text);
+      row.appendChild(buildNavLongHeadingsEditor());
+      return row;
     } else if (meta.kind === 'enterAfterStyle') {
       row.appendChild(text);
       row.appendChild(buildEnterAfterStyleEditor());
@@ -1221,6 +1208,14 @@ class SettingsModal {
     } else if (meta.kind === 'arrangeSpeechSide') {
       row.appendChild(text);
       row.appendChild(buildArrangeSpeechSideEditor());
+      return row;
+    } else if (meta.kind === 'homeTips') {
+      row.appendChild(text);
+      row.appendChild(buildHomeTipsEditor());
+      return row;
+    } else if (meta.kind === 'pickupChord') {
+      row.appendChild(text);
+      row.appendChild(buildPickupChordEditor());
       return row;
     } else if (meta.kind === 'colorOverrides') {
       row.appendChild(text);
@@ -1283,7 +1278,18 @@ class SettingsModal {
       // and the list fills in invisibly (its panel starts hidden).
       const slot = document.createElement('div');
       row.appendChild(slot);
-      requestAnimationFrame(() => slot.appendChild(buildKeybindingsEditor()));
+      // The drag-keys row belongs between the list and the macros, both
+      // of which this editor owns, so it is moved in from the panel.
+      let dragKeysRow: HTMLElement | null = null;
+      const beforeMacros = (): HTMLElement | null => {
+        dragKeysRow ??=
+          row.parentElement?.querySelector<HTMLElement>(
+            ':scope > .pmd-settings-row[data-setting-key="editorPickupChord"]',
+          ) ?? null;
+        dragKeysRow?.classList.add('pmd-settings-row-nested');
+        return dragKeysRow;
+      };
+      requestAnimationFrame(() => slot.appendChild(buildKeybindingsEditor({ beforeMacros })));
       return row;
     } else if (meta.kind === 'ribbonCustomButtons') {
       row.appendChild(text);
@@ -1537,47 +1543,6 @@ class SettingsModal {
       row.appendChild(text);
       row.appendChild(wrap);
       return row;
-    } else if (meta.kind === 'cardCutterEnginePath') {
-      // Like `folder`, but picks a FILE (the engine bundle) via the
-      // native file dialog. electronOnly, so the host is always present.
-      const wrap = document.createElement('div');
-      wrap.className = 'pmd-settings-folder';
-      const pathEl = document.createElement('span');
-      pathEl.className = 'pmd-settings-folder-path';
-      const refreshPath = (): void => {
-        const value = settings.get(meta.key) as string;
-        setPathCell(pathEl, value || '(default location)');
-        pathEl.classList.toggle('pmd-settings-folder-empty', !value);
-      };
-      refreshPath();
-      const browseBtn = document.createElement('button');
-      browseBtn.type = 'button';
-      browseBtn.className = 'pmd-settings-btn';
-      browseBtn.textContent = 'Browse…';
-      browseBtn.addEventListener('click', () => {
-        void (async (): Promise<void> => {
-          const electron = getElectronHost();
-          if (!electron?.cardCutterPickFile) return;
-          const picked = await electron.cardCutterPickFile();
-          if (picked == null) return;
-          settings.set(meta.key, picked as never);
-          refreshPath();
-        })();
-      });
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'pmd-settings-btn';
-      clearBtn.textContent = 'Clear';
-      clearBtn.addEventListener('click', () => {
-        settings.set(meta.key, '' as never);
-        refreshPath();
-      });
-      wrap.appendChild(pathEl);
-      wrap.appendChild(browseBtn);
-      wrap.appendChild(clearBtn);
-      row.appendChild(text);
-      row.appendChild(wrap);
-      return row;
     } else if (meta.kind === 'text' || meta.kind === 'password') {
       // Plain string input. Used for comment author / initials,
       // Anthropic API key, etc. Password kind masks the value.
@@ -1603,6 +1568,10 @@ class SettingsModal {
     } else if (meta.kind === 'pairingAccount') {
       row.appendChild(text);
       row.appendChild(buildPairingAccountEditor(row));
+      return row;
+    } else if (meta.kind === 'pairingMirror') {
+      row.appendChild(text);
+      row.appendChild(buildPairingMirrorEditor(row));
       return row;
     } else if (meta.kind === 'pairingPartners') {
       row.appendChild(text);
@@ -2132,30 +2101,8 @@ function buildInstallInfoSection(): HTMLElement {
         updatesBtn.disabled = false;
         updatesBtn.textContent = 'Check for updates';
       };
-      // .catch handles the case where the main process is older
-      // than the renderer (dev hot-reload of the renderer without
-      // restarting Electron leaves no IPC handler registered, so
-      // `invoke` rejects). Without it the button would stay in
-      // the disabled "Checking…" state forever.
-      electronHost.checkForUpdates().then((result) => {
-        restore();
-        if (result.status === 'latest') {
-          showToast("You're on the latest version.");
-        } else if (result.status === 'updating') {
-          // All platforms stage in the background now (mac via the
-          // swap updater); the chip appears when it's ready.
-          showToast('Update available — downloading in the background; watch for the status-bar chip.');
-        } else if (result.status === 'dev') {
-          showToast('Update checks are only active in packaged builds.');
-        } else if (result.status === 'store') {
-          showToast('Updates for this version come from the Microsoft Store.');
-        } else {
-          showToast(`Update check failed: ${result.message ?? 'unknown error'}`);
-        }
-      }).catch((err: unknown) => {
-        restore();
-        showToast(`Update check failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
+      // The same check the Check for Updates command runs.
+      void checkForUpdatesNow().then(restore);
     });
     actions.appendChild(updatesBtn);
     // Order (user spec, 2026-08-18): auto-check checkbox, then the
@@ -2891,6 +2838,111 @@ function buildReadersEditor(): HTMLElement {
  *  the user back to the blog page. The row waits for the main process
  *  to report the flow available, so an older main (or the web edition,
  *  which has no pairing IPC at all) leaves it hidden. */
+/** The inbox-mirroring row: paste the other machine's code to link, or
+ *  see and end the current link. Desktop only (the link, its key and
+ *  every decision live in the main process). */
+function buildPairingMirrorEditor(row: HTMLElement): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-pairing-account';
+  const electron = getElectronHost();
+  if (!electron?.pairingMirrorAvailable()) {
+    row.style.display = 'none';
+    return wrap;
+  }
+
+  const controls = document.createElement('div');
+  controls.className = 'pmd-pairing-account-controls';
+  const chip = document.createElement('div');
+  chip.className = 'pmd-pairing-account-connected';
+  controls.appendChild(chip);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'pmd-settings-text';
+  input.placeholder = 'paste the other machine\u2019s pairing code';
+  input.spellcheck = false;
+  controls.appendChild(input);
+  const linkBtn = document.createElement('button');
+  linkBtn.type = 'button';
+  linkBtn.className = 'pmd-settings-btn';
+  linkBtn.textContent = 'Link';
+  controls.appendChild(linkBtn);
+  const unlinkBtn = document.createElement('button');
+  unlinkBtn.type = 'button';
+  unlinkBtn.className = 'pmd-settings-btn';
+  controls.appendChild(unlinkBtn);
+  wrap.appendChild(controls);
+
+  const message = document.createElement('div');
+  message.className = 'pmd-pairing-account-message';
+  wrap.appendChild(message);
+
+  function render(st: PairingMirrorStatusIpc | null | undefined): void {
+    // A host that answers nothing (a shell older than the feature behind
+    // a newer page) has no mirroring to show.
+    if (!st || typeof st.state !== 'string') {
+      row.style.display = 'none';
+      return;
+    }
+    const linked = st.state !== 'none';
+    input.hidden = linked;
+    linkBtn.hidden = linked;
+    unlinkBtn.hidden = !linked;
+    unlinkBtn.textContent = st.state === 'pending' ? 'Cancel' : 'Unlink';
+    chip.replaceChildren();
+    chip.classList.toggle('pmd-pairing-account-notlinked', st.state !== 'active');
+    const glyph = document.createElement('span');
+    glyph.className =
+      st.state === 'active' ? 'pmd-pairing-account-check' : 'pmd-pairing-account-check pmd-pairing-account-cross';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.textContent = st.state === 'active' ? '\u2713' : st.state === 'pending' ? '\u2026' : '\u2715';
+    chip.append(glyph, document.createTextNode(pairingMirrorStatusText(st)));
+    const blocked = !linked && st.unavailable ? (PAIRING_MIRROR_ERRORS[st.unavailable] ?? '') : '';
+    input.disabled = blocked !== '';
+    linkBtn.disabled = blocked !== '';
+    if (blocked) message.textContent = blocked;
+    else if (Object.values(PAIRING_MIRROR_ERRORS).includes(message.textContent ?? '') && linked) message.textContent = '';
+  }
+
+  async function link(): Promise<void> {
+    const code = input.value.trim();
+    if (!code || !electron) return;
+    linkBtn.disabled = true;
+    message.textContent = 'Checking\u2026';
+    try {
+      const res = await electron.pairingMirrorLink(code);
+      if (res.ok) {
+        input.value = '';
+        message.textContent = '';
+      } else {
+        message.textContent = PAIRING_MIRROR_ERRORS[res.error ?? ''] ?? `Couldn\u2019t link (${res.error}).`;
+      }
+      render(await electron.pairingMirrorStatus());
+    } finally {
+      linkBtn.disabled = false;
+    }
+  }
+
+  linkBtn.addEventListener('click', () => void link());
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void link();
+  });
+  unlinkBtn.addEventListener('click', () => {
+    message.textContent = '';
+    void electron.pairingMirrorUnlink();
+  });
+
+  void electron.pairingMirrorStatus().then(render, () => {
+    row.style.display = 'none';
+  });
+  const off = electron.onPairingMirrorChanged(({ status, event }) => {
+    if (event?.type === 'ended' && event.reason !== 'user') message.textContent = pairingMirrorEndedText(event.reason);
+    else if (event?.type === 'linked') message.textContent = '';
+    render(status);
+  });
+  registerRowCleanup(wrap, off);
+  return wrap;
+}
+
 function buildPairingAccountEditor(row: HTMLElement): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'pmd-pairing-account';
@@ -4760,6 +4812,104 @@ function buildVoiceModelEditor(): HTMLElement {
   return wrap;
 }
 
+/** Download / delete row for the local cite model. Same shape as the
+ *  voice model row: status line, one action button, live progress. */
+function buildCiteModelEditor(): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-multi-doc-layout-mode-editor';
+  const api = (window as unknown as {
+    electronAPI?: {
+      citeModelInfo?(): Promise<{
+        supported: boolean;
+        present: boolean;
+        updateAvailable?: boolean;
+        downloading: boolean;
+        sizeMB: number;
+      }>;
+      citeModelDownload(): Promise<{ ok: boolean; error?: string }>;
+      citeModelDelete(): Promise<{ ok: boolean; error?: string }>;
+      onCiteModelDownloadProgress(
+        h: (p: { part: 'engine' | 'adapter' | 'model'; pct: number; receivedMB: number; totalMB: number; verifying: boolean }) => void,
+      ): () => void;
+    };
+  }).electronAPI;
+  const status = document.createElement('div');
+  status.className = 'pmd-voice-model-status';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'pmd-voice-model-download';
+  const deleteButton = document.createElement('button');
+  deleteButton.type = 'button';
+  deleteButton.className = 'pmd-voice-model-delete';
+  deleteButton.textContent = 'Delete model';
+  deleteButton.style.display = 'none';
+  wrap.append(status, button, deleteButton);
+  const sizeLabel = (mb: number): string => (mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`);
+  const refresh = async (): Promise<void> => {
+    if (!api?.citeModelInfo) {
+      status.textContent = 'Desktop only.';
+      button.style.display = 'none';
+      return;
+    }
+    const info = await api.citeModelInfo();
+    deleteButton.style.display = 'none';
+    if (!info.supported) {
+      status.textContent = 'Not available for this kind of computer.';
+      button.style.display = 'none';
+    } else if (info.present && info.updateAvailable) {
+      status.textContent = info.downloading
+        ? 'Downloading the update… The model you have keeps working meanwhile.'
+        : 'A newer local cite model is available. The one you have keeps working until you download it.';
+      button.style.display = info.downloading ? 'none' : '';
+      button.textContent = `Download update (~${sizeLabel(info.sizeMB)})`;
+      deleteButton.style.display = info.downloading ? 'none' : '';
+    } else if (info.present) {
+      status.textContent = 'Local cite model downloaded ✓';
+      button.style.display = 'none';
+      deleteButton.style.display = '';
+    } else {
+      status.textContent = info.downloading ? 'Downloading…' : 'Local cite model not downloaded.';
+      button.style.display = info.downloading ? 'none' : '';
+      button.textContent = `Download local cite model (~${sizeLabel(info.sizeMB)})`;
+    }
+  };
+  void refresh();
+  button.addEventListener('click', () => {
+    if (!api) return;
+    button.style.display = 'none';
+    status.textContent = 'Starting download…';
+    const unsub = api.onCiteModelDownloadProgress((p) => {
+      const what = p.part === 'engine' ? 'model engine' : p.part === 'adapter' ? 'cite tuning' : 'model';
+      status.textContent = p.verifying
+        ? `Checking ${what}…`
+        : `Downloading ${what}… ${p.pct}% (${p.receivedMB} of ${p.totalMB} MB)`;
+    });
+    void api.citeModelDownload().then((res) => {
+      unsub();
+      void refresh().then(() => {
+        if (!res.ok) status.textContent = `Download failed: ${res.error ?? 'unknown'} Click to resume.`;
+      });
+    });
+  });
+  deleteButton.addEventListener('click', () => {
+    if (!api) return;
+    void confirmDialog(
+      "Delete the local cite model? The cite tools will fail with \"Use a local model for cites\" on until you download it again.",
+      { okLabel: 'Delete' },
+    ).then((go) => {
+      if (!go) return;
+      deleteButton.style.display = 'none';
+      status.textContent = 'Deleting…';
+      void api.citeModelDelete().then((res) => {
+        void refresh().then(() => {
+          if (!res.ok) status.textContent = `Delete failed: ${res.error ?? 'unknown'}`;
+        });
+      });
+    });
+  });
+  return wrap;
+}
+
 /** Hold-to-dictate chord: a capture pill like the keybindings editor's. */
 function buildVoiceHoldKeyEditor(): HTMLElement {
   const wrap = document.createElement('div');
@@ -5156,460 +5306,35 @@ function buildThemeEditor(): HTMLElement {
   return wrap;
 }
 
-/** Whether the chrome is currently dark (drives which swatch variant the
- *  pickers draw). Read from the attribute so 'system' resolves for free. */
-function chromeIsDark(): boolean {
-  return document.documentElement.getAttribute('data-theme') === 'dark';
-}
-
-/** Palette picker — a card per palette with a mini ribbon/surface/accent
- *  preview in the current light/dark variant. */
-function buildPaletteEditor(): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'pmd-palette-editor';
-  wrap.setAttribute('role', 'group');
-  wrap.setAttribute('aria-label', 'Palette');
-  const cards: { btn: HTMLButtonElement; opt: PaletteOption; preview: HTMLElement; bar: HTMLElement; dot: HTMLElement; line: HTMLElement }[] = [];
-  for (const opt of PALETTE_OPTIONS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pmd-palette-card';
-    const preview = document.createElement('span');
-    preview.className = 'pmd-palette-preview';
-    preview.setAttribute('aria-hidden', 'true');
-    const bar = document.createElement('span');
-    bar.className = 'pmd-palette-preview-bar';
-    const dot = document.createElement('span');
-    dot.className = 'pmd-palette-preview-dot';
-    const line = document.createElement('span');
-    line.className = 'pmd-palette-preview-line';
-    bar.appendChild(dot);
-    preview.append(bar, line);
-    const label = document.createElement('span');
-    label.className = 'pmd-palette-card-label';
-    label.textContent = opt.label;
-    btn.append(preview, label);
-    btn.addEventListener('click', () => settings.set('themePalette', opt.value));
-    wrap.appendChild(btn);
-    cards.push({ btn, opt, preview, bar, dot, line });
-  }
-  function refresh(): void {
-    const cur = settings.get('themePalette');
-    const dark = chromeIsDark();
-    for (const c of cards) {
-      const sw = dark ? c.opt.dark : c.opt.light;
-      c.preview.style.background = sw.bg;
-      c.bar.style.background = sw.surface;
-      c.dot.style.background = sw.accent;
-      c.line.style.background = sw.text;
-      c.btn.setAttribute('aria-pressed', c.opt.value === cur ? 'true' : 'false');
-    }
-  }
-  refresh();
-  const unsub = settings.subscribe(refresh);
-  registerRowCleanup(wrap, () => unsub());
-  return wrap;
-}
-
-/** Accent picker — a round swatch per accent; "Palette" shows the active
- *  palette's own accent. Notes when the color-vision preset overrides it. */
-function buildAccentEditor(): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'pmd-accent-editor';
-  const row = document.createElement('div');
-  row.className = 'pmd-accent-swatches';
-  row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', 'Accent color');
-  const swatches: { btn: HTMLButtonElement; opt: AccentOption }[] = [];
-  for (const opt of ACCENT_OPTIONS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pmd-accent-swatch';
-    btn.dataset['value'] = opt.value;
-    btn.title = opt.label;
-    btn.setAttribute('aria-label', opt.label);
-    if (opt.value === 'auto') btn.classList.add('pmd-accent-swatch-auto');
-    btn.addEventListener('click', () => settings.set('themeAccent', opt.value));
-    row.appendChild(btn);
-    swatches.push({ btn, opt });
-  }
-  // Custom: the swatch opens the native color picker (kept in the DOM,
-  // invisible, over the swatch so the OS picker anchors there).
-  const customWrap = document.createElement('span');
-  customWrap.className = 'pmd-accent-custom';
-  const customBtn = document.createElement('button');
-  customBtn.type = 'button';
-  customBtn.className = 'pmd-accent-swatch pmd-accent-swatch-custom';
-  customBtn.title = 'Custom color…';
-  customBtn.setAttribute('aria-label', 'Custom color');
-  const picker = document.createElement('input');
-  picker.type = 'color';
-  picker.className = 'pmd-accent-custom-input';
-  picker.tabIndex = -1;
-  picker.setAttribute('aria-hidden', 'true');
-  customWrap.append(customBtn, picker);
-  row.appendChild(customWrap);
-  customBtn.addEventListener('click', () => {
-    picker.value = settings.get('themeAccentCustom');
-    if (settings.get('themeAccent') !== 'custom') settings.set('themeAccent', 'custom');
-    try {
-      picker.showPicker();
-    } catch {
-      picker.click();
-    }
-  });
-  // Live preview while dragging in the picker, at most once a frame.
-  let pendingColor: string | null = null;
-  picker.addEventListener('input', () => {
-    const first = pendingColor === null;
-    pendingColor = picker.value;
-    if (first) {
-      requestAnimationFrame(() => {
-        if (pendingColor) settings.set('themeAccentCustom', pendingColor);
-        pendingColor = null;
+/** The "Theme colors" picker, bound to the `appTheme` setting. */
+function buildAppThemeEditor(): HTMLElement {
+  const picker = buildAppThemePicker({
+    get: () => settings.get('appTheme'),
+    set: (theme) => settings.set('appTheme', theme),
+    subscribe: (listener) => {
+      let last = settings.get('appTheme');
+      return settings.subscribe((s) => {
+        if (s.appTheme === last) return;
+        last = s.appTheme;
+        listener();
       });
-    }
+    },
+    // Fork (app-theme-extras.ts): curated palettes as the first preset
+    // page, and grain offered with the textures below instead of as its
+    // own slider.
+    extraPages: [PALETTE_PRESET_PAGE],
+    pickPreset: (theme, preset) => pickPreset(theme, preset),
+    grainSlider: false,
   });
-  picker.addEventListener('change', () => {
-    pendingColor = null;
-    settings.set('themeAccentCustom', picker.value);
-    settings.set('themeAccent', 'custom');
+  registerRowCleanup(picker.el, picker.destroy);
+  const texture = buildThemeTexturePanel({
+    get: () => settings.get('appTheme'),
+    set: (theme) => settings.set('appTheme', theme),
   });
-  const customNote = document.createElement('div');
-  customNote.className = 'pmd-accent-cvd-note';
-  const note = document.createElement('div');
-  note.className = 'pmd-accent-cvd-note';
-  note.textContent = 'The color-vision friendly preset (Accessibility) sets the accent while it is on.';
-  wrap.append(row, customNote, note);
-  function refresh(): void {
-    const cur = settings.get('themeAccent');
-    const dark = chromeIsDark();
-    const palette = PALETTE_OPTIONS.find((p) => p.value === settings.get('themePalette')) ?? PALETTE_OPTIONS[0]!;
-    for (const { btn, opt } of swatches) {
-      const color = opt.value === 'auto'
-        ? (dark ? palette.dark.accent : palette.light.accent)
-        : (dark ? opt.dark : opt.light);
-      btn.style.background = color ?? '';
-      btn.setAttribute('aria-pressed', opt.value === cur ? 'true' : 'false');
-    }
-    const picked = settings.get('themeAccentCustom');
-    const custom = deriveCustomAccent(picked);
-    customBtn.style.background = dark ? custom.dark : custom.light;
-    customBtn.setAttribute('aria-pressed', cur === 'custom' ? 'true' : 'false');
-    customNote.hidden = cur !== 'custom';
-    customNote.textContent = custom.adjusted
-      ? `Adjusted so text on it stays readable: using ${custom.light} (light) and ${custom.dark} (dark) for your ${picked}.`
-      : `Using ${custom.light} in light mode and a lighter ${custom.dark} in dark mode.`;
-    note.hidden = !settings.get('colorVisionFriendly');
-  }
-  refresh();
-  const unsub = settings.subscribe(refresh);
-  registerRowCleanup(wrap, () => unsub());
-  return wrap;
-}
-
-/** Texture picker — preview tiles for the bundled textures, a custom
- *  image slot (upload / remove / fit), and an intensity slider. */
-function buildChromeTextureEditor(): HTMLElement {
+  registerRowCleanup(texture.el, texture.destroy);
   const wrap = document.createElement('div');
-  wrap.className = 'pmd-texture-editor';
-  const tiles = document.createElement('div');
-  tiles.className = 'pmd-texture-tiles';
-  tiles.setAttribute('role', 'group');
-  tiles.setAttribute('aria-label', 'Background texture');
-
-  const fileInput = document.createElement('input');
-  fileInput.type = 'file';
-  fileInput.accept = 'image/*';
-  fileInput.hidden = true;
-
-  let customUrl = '';
-  const tileEls: { btn: HTMLButtonElement; tex: HTMLElement; opt: TextureOption }[] = [];
-  for (const opt of TEXTURE_OPTIONS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pmd-texture-tile';
-    btn.dataset['value'] = opt.value;
-    const tex = document.createElement('span');
-    tex.className = 'pmd-texture-tile-tex';
-    tex.setAttribute('aria-hidden', 'true');
-    const label = document.createElement('span');
-    label.className = 'pmd-texture-tile-label';
-    label.textContent = opt.label;
-    btn.append(tex, label);
-    btn.addEventListener('click', () => {
-      if (opt.value === 'custom' && !customUrl) fileInput.click();
-      else settings.set('chromeTexture', opt.value);
-    });
-    tiles.appendChild(btn);
-    tileEls.push({ btn, tex, opt });
-  }
-
-  const customRow = document.createElement('div');
-  customRow.className = 'pmd-texture-custom-row';
-  const chooseBtn = document.createElement('button');
-  chooseBtn.type = 'button';
-  chooseBtn.textContent = 'Choose image…';
-  chooseBtn.addEventListener('click', () => fileInput.click());
-  const removeBtn = document.createElement('button');
-  removeBtn.type = 'button';
-  removeBtn.textContent = 'Remove image';
-  removeBtn.addEventListener('click', () => {
-    void removeChromeTexture().then(() => {
-      customUrl = '';
-      refresh();
-    });
-  });
-  const fit = document.createElement('div');
-  fit.className = 'pmd-theme-editor';
-  for (const o of [
-    { value: 'tile', label: 'Repeat' },
-    { value: 'cover', label: 'Fill' },
-  ] as const) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'pmd-theme-editor-btn';
-    b.textContent = o.label;
-    b.dataset['value'] = o.value;
-    b.addEventListener('click', () => settings.set('chromeTextureFit', o.value));
-    fit.appendChild(b);
-  }
-  customRow.append(chooseBtn, removeBtn, fit);
-
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files?.[0];
-    fileInput.value = '';
-    if (!file) return;
-    chooseBtn.disabled = true;
-    void importChromeTexture(file)
-      .then(async (res) => {
-        if (!res.ok) {
-          showToast(res.reason);
-          return;
-        }
-        customUrl = await getCustomChromeTextureUrl();
-        showToast(`Background image set (${res.width}×${res.height}, ${Math.max(1, Math.round(res.bytes / 1024))} KB).`);
-      })
-      .finally(() => {
-        chooseBtn.disabled = false;
-        refresh();
-      });
-  });
-
-  // Light/dark match for a custom image: none, just the bars, or the
-  // whole interface (theme-apply.ts resolveScheme).
-  const matchRow = document.createElement('div');
-  matchRow.className = 'pmd-texture-match';
-  const matchLabel = document.createElement('span');
-  matchLabel.className = 'pmd-texture-match-label';
-  matchLabel.textContent = 'Match light/dark to the image';
-  const matchSeg = document.createElement('div');
-  matchSeg.className = 'pmd-theme-editor';
-  matchSeg.setAttribute('role', 'group');
-  matchSeg.setAttribute('aria-label', 'Match light/dark to the image');
-  for (const o of [
-    { value: 'off', label: 'Off' },
-    { value: 'bars', label: 'Just the bars' },
-    { value: 'interface', label: 'Whole interface' },
-  ] as const satisfies readonly { value: ChromeTextureMatch; label: string }[]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'pmd-theme-editor-btn';
-    b.textContent = o.label;
-    b.dataset['value'] = o.value;
-    b.addEventListener('click', () => settings.set('chromeTextureMatch', o.value));
-    matchSeg.appendChild(b);
-  }
-  const matchStatus = document.createElement('div');
-  matchStatus.className = 'pmd-texture-match-status';
-  matchRow.append(matchLabel, matchSeg, matchStatus);
-
-  function matchStatusText(): string {
-    const s = settings.all();
-    if (!s.chromeTextureCustomTones) return 'Couldn\'t measure this image, so it\'s kept faint.';
-    if (s.chromeTextureMatch === 'off') return 'Your theme stays as it is; the image is kept faint enough for every label to stay readable.';
-    const base = isUserDark(s.theme) ? 'dark' : 'light';
-    const img = resolveScheme(s, base === 'dark').imageScheme;
-    if (!img) return 'This image has both deep darks and bright highlights, so switching wouldn\'t help; it\'s kept faint instead.';
-    const kind = img === 'dark' ? 'Dark image' : 'Bright image';
-    if (img === base) return `${kind}: it already suits your ${base} theme, so nothing switches.`;
-    return s.chromeTextureMatch === 'bars'
-      ? `${kind}: the ribbon, navigation pane, and status bar switch to ${img}.`
-      : `${kind}: the interface switches to ${img}${s.themeAppliesToDocument ? '' : ' (the document stays paper-white)'}.`;
-  }
-
-  const intensityRow = document.createElement('label');
-  intensityRow.className = 'pmd-texture-intensity';
-
-  const intensityLabel = document.createElement('span');
-  intensityLabel.textContent = 'Intensity';
-  const slider = document.createElement('input');
-  slider.type = 'range';
-  slider.min = '0';
-  slider.max = '100';
-  slider.step = '1';
-  // While uncapped, a tick marks where the readable range ends.
-  const sliderWrap = document.createElement('span');
-  sliderWrap.className = 'pmd-texture-slider';
-  const limitTick = document.createElement('span');
-  limitTick.className = 'pmd-texture-limit-tick';
-  limitTick.title = 'Readable limit';
-  limitTick.setAttribute('aria-hidden', 'true');
-  sliderWrap.append(slider, limitTick);
-  const readout = document.createElement('span');
-  readout.className = 'pmd-texture-intensity-value';
-  slider.addEventListener('input', () => {
-    settings.set('chromeTextureIntensity', Number(slider.value));
-  });
-  intensityRow.append(intensityLabel, sliderWrap, readout);
-
-  /** Turn the readability limit off/on without the texture jumping: the
-   *  two scales differ (readable range vs. the fixed ceiling), so the
-   *  stored percentage is converted to keep the same strength. */
-  const setUncapped = (on: boolean): void => {
-    if (on === settings.get('chromeTextureUncapped')) return;
-    const next = rescaleIntensity(settings.get('chromeTextureIntensity'), on, readableFraction(settings.all()));
-    settings.set('chromeTextureIntensity', next);
-    settings.set('chromeTextureUncapped', on);
-  };
-
-  // Escape hatch past the readability cap: a right-click (or the Menu key
-  // / Shift+F10) on the Intensity row. Not a settings row on purpose —
-  // you have to go looking for it — but announced under the slider while
-  // it's on, with a way back.
-  const uncapNote = document.createElement('div');
-  uncapNote.className = 'pmd-texture-uncap-note';
-  const uncapText = document.createElement('span');
-  uncapText.textContent = 'Textures can go past the point where every label stays readable. ';
-  const uncapOff = document.createElement('button');
-  uncapOff.type = 'button';
-  uncapOff.className = 'pmd-texture-uncap-off';
-  uncapOff.textContent = 'Turn off';
-  uncapOff.addEventListener('click', () => setUncapped(false));
-  uncapNote.append(uncapText, uncapOff);
-
-  let uncapMenu: HTMLElement | null = null;
-  const closeUncapMenu = (refocus: boolean): void => {
-    if (!uncapMenu) return;
-    uncapMenu.remove();
-    uncapMenu = null;
-    window.removeEventListener('keydown', onUncapMenuKey, true);
-    window.removeEventListener('mousedown', onUncapMenuPointer, true);
-    clearOpenContextMenu(closeUncapMenuQuietly);
-    if (refocus) slider.focus();
-  };
-  const closeUncapMenuQuietly = (): void => closeUncapMenu(false);
-  // Window capture runs before the Settings dialog's own (document
-  // capture) Escape handler, so Escape closes just this menu.
-  function onUncapMenuKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeUncapMenu(true);
-    } else if (e.key === 'Tab') {
-      closeUncapMenu(false);
-    }
-  }
-  function onUncapMenuPointer(e: MouseEvent): void {
-    if (uncapMenu && !uncapMenu.contains(e.target as Node)) closeUncapMenu(false);
-  }
-  intensityRow.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    if (!isRightClickContextMenu(e)) return;
-    closeUncapMenu(false);
-    const menu = document.createElement('div');
-    menu.className = 'pmd-nav-context-menu pmd-texture-uncap-menu';
-    menu.setAttribute('role', 'menu');
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'pmd-nav-context-item';
-    item.setAttribute('role', 'menuitemcheckbox');
-    const on = settings.get('chromeTextureUncapped');
-    item.setAttribute('aria-checked', on ? 'true' : 'false');
-    if (on) item.classList.add('pmd-nav-context-item-checked');
-    item.textContent = 'Allow textures that make text harder to read';
-    item.addEventListener('click', () => {
-      setUncapped(!settings.get('chromeTextureUncapped'));
-      closeUncapMenu(true);
-    });
-    menu.appendChild(item);
-    // Positioned inside the row (not on <body>) so it stays within the
-    // dialog's focus/key trap and scrolls with it. A keyboard-opened menu
-    // has no pointer position: drop it under the slider.
-    const row = intensityRow.getBoundingClientRect();
-    const fromPointer = e.button === 2 && (e.clientX !== 0 || e.clientY !== 0);
-    menu.style.left = `${fromPointer ? e.clientX - row.left : slider.offsetLeft}px`;
-    menu.style.top = `${fromPointer ? e.clientY - row.top : row.height}px`;
-    intensityRow.appendChild(menu);
-    uncapMenu = menu;
-    registerOpenContextMenu(closeUncapMenuQuietly);
-    item.focus();
-    setTimeout(() => {
-      if (uncapMenu !== menu) return;
-      window.addEventListener('keydown', onUncapMenuKey, true);
-      window.addEventListener('mousedown', onUncapMenuPointer, true);
-    });
-  });
-  registerRowCleanup(wrap, () => closeUncapMenu(false));
-
-  wrap.append(tiles, customRow, matchRow, intensityRow, uncapNote, fileInput);
-
-  function resolvedTexture(v: ChromeTexture): ChromeTexture {
-    return v === 'auto' ? PALETTE_TEXTURE[settings.get('themePalette')] : v;
-  }
-  function refresh(): void {
-    const cur = settings.get('chromeTexture');
-    for (const { btn, tex, opt } of tileEls) {
-      const shown = resolvedTexture(opt.value);
-      tex.classList.toggle('pmd-texture-tile-tex-custom', shown === 'custom');
-      // Bundled tiles go through `--pmd-tile-tex` (painted faint by the
-      // ::after in style.css); a custom image paints the tile directly.
-      tex.style.backgroundImage = shown === 'custom' && customUrl ? `url("${customUrl}")` : '';
-      if (shown === 'custom' || shown === 'none') tex.style.removeProperty('--pmd-tile-tex');
-      else tex.style.setProperty('--pmd-tile-tex', `var(--pmd-tex-${shown})`);
-      btn.setAttribute('aria-pressed', opt.value === cur ? 'true' : 'false');
-    }
-    customRow.hidden = cur !== 'custom' && !customUrl;
-    removeBtn.hidden = !customUrl;
-    fit.hidden = cur !== 'custom';
-    matchRow.hidden = cur !== 'custom' || !customUrl;
-    for (const b of matchSeg.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
-      b.setAttribute('aria-pressed', b.dataset['value'] === settings.get('chromeTextureMatch') ? 'true' : 'false');
-    }
-    matchStatus.textContent = matchStatusText();
-    for (const b of fit.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
-      b.setAttribute('aria-pressed', b.dataset['value'] === settings.get('chromeTextureFit') ? 'true' : 'false');
-    }
-    const intensity = settings.get('chromeTextureIntensity');
-    if (document.activeElement !== slider) slider.value = String(intensity);
-    const uncapped = settings.get('chromeTextureUncapped');
-    const fraction = uncapped ? readableFraction(settings.all()) : null;
-    // Only ever "past" when beyond the tick (or when the limit is unknown).
-    const past = uncapped && (fraction === null || intensity > Math.round(fraction * 100));
-    readout.textContent = past ? `${intensity}% · past readable` : `${intensity}%`;
-    limitTick.hidden = fraction === null || fraction >= 1;
-    if (fraction !== null) limitTick.style.setProperty('--pmd-limit', String(fraction));
-    slider.title = uncapped
-      ? 'The readability limit is off (right-click to turn it back on).'
-      : '100% is as strong as the texture can be while every label stays readable.';
-    uncapNote.hidden = !uncapped;
-    const active = resolvedTexture(cur) !== 'none';
-    slider.disabled = !active;
-    intensityRow.classList.toggle('pmd-texture-intensity-off', !active);
-  }
-  refresh();
-  void getCustomChromeTextureUrl().then((url) => {
-    customUrl = url;
-    refresh();
-  });
-  const unsub = settings.subscribe(refresh);
-  // The limit is measured after settings apply (a microtask later), so
-  // re-draw the tick when it lands.
-  const unsubCap = onReadableCapChange(refresh);
-  registerRowCleanup(wrap, () => {
-    unsub();
-    unsubCap();
-  });
+  wrap.className = 'pmd-app-theme-wrap';
+  wrap.append(picker.el, texture.el);
   return wrap;
 }
 
@@ -5890,6 +5615,166 @@ function buildArrangeSpeechSideEditor(): HTMLElement {
   return wrap;
 }
 
+/** Who the home-screen tips are for (or off), and a way to bring back
+ *  the tips that were checked off. */
+function buildHomeTipsEditor(): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-home-tips-setting';
+  const choices = document.createElement('div');
+  choices.className = 'pmd-theme-editor';
+  for (const a of HOME_TIPS_AUDIENCES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pmd-theme-editor-btn';
+    btn.textContent = a.label;
+    btn.title = a.description;
+    btn.dataset['value'] = a.value;
+    btn.addEventListener('click', () => settings.set('homeTips', a.value));
+    choices.appendChild(btn);
+  }
+  const restore = document.createElement('button');
+  restore.type = 'button';
+  restore.className = 'pmd-home-tips-restore';
+  restore.addEventListener('click', () => settings.set('homeTipsDismissed', []));
+  wrap.append(choices, restore);
+  function refresh(): void {
+    const cur = settings.get('homeTips');
+    for (const btn of choices.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
+      btn.setAttribute('aria-pressed', btn.dataset['value'] === cur ? 'true' : 'false');
+    }
+    const n = settings.get('homeTipsDismissed').length;
+    restore.disabled = n === 0;
+    restore.textContent = n === 0 ? 'Bring back checked-off tips' : `Bring back checked-off tips (${n})`;
+    restore.title =
+      n === 0
+        ? 'No tips have been checked off.'
+        : 'Show the tips you checked off as known again.';
+  }
+  refresh();
+  const unsub = settings.subscribe(refresh);
+  registerRowCleanup(wrap, () => unsub());
+  return wrap;
+}
+
+/** The keys held to drag off the page: three named chords, or Custom,
+ *  which opens a checkbox per modifier key. */
+function buildPickupChordEditor(): HTMLElement {
+  const mac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform ?? '');
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-pickup-chord';
+  const choices = document.createElement('div');
+  choices.className = 'pmd-theme-editor';
+  wrap.appendChild(choices);
+  const CUSTOM = 'custom';
+  const addChoice = (value: string, label: string, pick: () => void): void => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pmd-theme-editor-btn';
+    btn.textContent = label;
+    btn.dataset['value'] = value;
+    btn.addEventListener('click', pick);
+    choices.appendChild(btn);
+  };
+  for (const chord of PICKUP_CHORD_PRESETS) {
+    addChoice(chord, pickupChordLabel(chord, mac), () => settings.set('editorPickupChord', chord));
+  }
+  addChoice(CUSTOM, 'Custom', () => {
+    const cur = settings.get('editorPickupChord');
+    if (!isCustomPickupChord(cur)) settings.set('editorPickupChord', explicitPickupChord(cur, mac));
+  });
+
+  const custom = document.createElement('div');
+  custom.className = 'pmd-pickup-chord-custom';
+  const keys = document.createElement('div');
+  keys.className = 'pmd-pickup-chord-keys';
+  const tokens: PickupChordToken[] = mac ? ['meta', 'shift', 'alt', 'ctrl'] : ['ctrl', 'shift', 'alt', 'meta'];
+  const boxes = new Map<PickupChordToken, HTMLInputElement>();
+  for (const token of tokens) {
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.addEventListener('change', () => {
+      const held: string[] = tokens.filter((t) => boxes.get(t)!.checked);
+      // A chord needs a modifier; the last one stays ticked.
+      if (held.length === 0) {
+        box.checked = true;
+        return;
+      }
+      const key = pickupChordKey(settings.get('editorPickupChord'));
+      if (key) held.push(`key:${key}`);
+      settings.set('editorPickupChord', normalizePickupChord(held.join('+')));
+    });
+    boxes.set(token, box);
+    label.append(box, document.createTextNode(` ${pickupTokenLabel(token, mac)}`));
+    keys.appendChild(label);
+  }
+  // Optional extra key, recorded by pressing it.
+  const keyRow = document.createElement('div');
+  keyRow.className = 'pmd-pickup-chord-key';
+  const keyBtn = document.createElement('button');
+  keyBtn.type = 'button';
+  keyBtn.className = 'pmd-pickup-chord-key-btn';
+  const clearKey = document.createElement('button');
+  clearKey.type = 'button';
+  clearKey.className = 'pmd-pickup-chord-key-clear';
+  clearKey.textContent = 'Remove';
+  keyRow.append(document.createTextNode('Plus this key: '), keyBtn, clearKey);
+  const setKey = (code: string | null): void => {
+    const held: string[] = pickupChordTokens(settings.get('editorPickupChord'));
+    if (code) held.push(`key:${code}`);
+    settings.set('editorPickupChord', normalizePickupChord(held.join('+')));
+  };
+  let stopCapture: (() => void) | null = null;
+  keyBtn.addEventListener('click', () => {
+    if (stopCapture) return;
+    keyBtn.textContent = 'Press a key… (Esc cancels)';
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta') return;
+      e.preventDefault();
+      e.stopPropagation();
+      stopCapture?.();
+      if (e.key !== 'Escape') setKey(e.code);
+      refresh();
+    };
+    document.addEventListener('keydown', onKey, true);
+    stopCapture = () => {
+      document.removeEventListener('keydown', onKey, true);
+      stopCapture = null;
+    };
+  });
+  clearKey.addEventListener('click', () => setKey(null));
+  registerRowCleanup(keyRow, () => stopCapture?.());
+
+  const warning = document.createElement('p');
+  warning.className = 'pmd-pickup-chord-warning';
+  warning.textContent =
+    'Take care: while these keys are held, clicks on the page pick things up instead of doing what they normally do, and an extra key stops typing or running its shortcut while the checked keys are down. Some combinations already mean something else — Shift-click extends a selection, ' +
+    (mac
+      ? 'Cmd-click adds a selection or opens a link, Control-click opens the right-click menu.'
+      : 'Ctrl-click adds a selection or opens a link, Alt-click erases with a color brush.');
+  custom.append(keys, keyRow, warning);
+  wrap.appendChild(custom);
+
+  function refresh(): void {
+    const cur = settings.get('editorPickupChord');
+    const isCustom = isCustomPickupChord(cur);
+    for (const btn of choices.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
+      const on = isCustom ? btn.dataset['value'] === CUSTOM : btn.dataset['value'] === cur;
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    custom.hidden = !isCustom;
+    const held = new Set(pickupChordTokens(cur));
+    for (const [token, box] of boxes) box.checked = held.has(token);
+    const key = pickupChordKey(cur);
+    if (!stopCapture) keyBtn.textContent = key ? pickupKeyLabel(key) : 'None — click to set';
+    clearKey.hidden = !key;
+  }
+  refresh();
+  const unsub = settings.subscribe(refresh);
+  registerRowCleanup(wrap, () => unsub());
+  return wrap;
+}
+
 function buildTimerPositionEditor(): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'pmd-theme-editor';
@@ -5908,6 +5793,37 @@ function buildTimerPositionEditor(): HTMLElement {
   }
   function refresh(): void {
     const cur = settings.get('timerPosition');
+    for (const btn of wrap.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
+      btn.setAttribute('aria-pressed', btn.dataset['value'] === cur ? 'true' : 'false');
+    }
+  }
+  refresh();
+  const unsub = settings.subscribe(refresh);
+  registerRowCleanup(wrap, () => unsub());
+  return wrap;
+}
+
+/** Three-button segmented control for what a nav pane row does with a
+ *  heading too long for its width. */
+function buildNavLongHeadingsEditor(): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'pmd-theme-editor';
+  const options: { value: Settings['navLongHeadings']; label: string }[] = [
+    { value: 'end', label: 'Cut off the end' },
+    { value: 'middle', label: 'Cut off the middle' },
+    { value: 'wrap', label: 'Wrap' },
+  ];
+  for (const o of options) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pmd-theme-editor-btn';
+    btn.textContent = o.label;
+    btn.dataset['value'] = o.value;
+    btn.addEventListener('click', () => settings.set('navLongHeadings', o.value));
+    wrap.appendChild(btn);
+  }
+  function refresh(): void {
+    const cur = settings.get('navLongHeadings');
     for (const btn of wrap.querySelectorAll<HTMLButtonElement>('.pmd-theme-editor-btn')) {
       btn.setAttribute('aria-pressed', btn.dataset['value'] === cur ? 'true' : 'false');
     }
@@ -6220,7 +6136,7 @@ function buildColorOverridesEditor(): HTMLElement {
   resetAll.type = 'button';
   resetAll.className = 'pmd-color-overrides-reset-all';
   resetAll.textContent = '↺ Reset all overrides';
-  resetAll.title = 'Drop every override and fall back to defaults';
+  resetAll.title = 'Drop every override and fall back to your theme colors, or the defaults if you have none';
   resetAll.addEventListener('click', () => {
     settings.set('customColorOverrides', {});
     // The document-text rows are backed by displayColors, not the
@@ -6372,7 +6288,7 @@ function buildColorOverridesEditor(): HTMLElement {
     reset.type = 'button';
     reset.className = 'pmd-color-override-reset';
     setIcon(reset, 'reset');
-    reset.title = 'Reset to default';
+    reset.title = 'Reset to what your theme gives this color';
 
     function refresh(): void {
       if (dcKey) {
@@ -6437,14 +6353,20 @@ function buildColorOverridesEditor(): HTMLElement {
     // style, so re-running all ~37 rows on every settings change
     // would dominate settings lag on large docs; the customizable
     // tokens are independent base colors, so editing one never
-    // changes another's effective value.
+    // changes another's effective value. The exceptions are the app
+    // theme and the light/dark mode, which change what every row
+    // without an override falls back to.
     const tokenValue = (s: ReturnType<typeof settings.all>): unknown =>
       dcKey ? s.displayColors[dcKey] : s.customColorOverrides[tok.name];
     let lastBacking = tokenValue(settings.all());
+    let lastTheme = settings.get('appTheme');
+    let lastMode = settings.get('theme');
     const unsub = settings.subscribe((s) => {
       const cur = tokenValue(s);
-      if (cur !== lastBacking) {
+      if (cur !== lastBacking || s.appTheme !== lastTheme || s.theme !== lastMode) {
         lastBacking = cur;
+        lastTheme = s.appTheme;
+        lastMode = s.theme;
         refresh();
       }
     });
@@ -6919,44 +6841,6 @@ function buildFileSearchTiebreakEditor(): HTMLElement {
     labelText.className = 'pmd-multi-doc-layout-mode-row-label';
     labelText.textContent = o.label;
     row.appendChild(labelText);
-    wrap.appendChild(row);
-  }
-  return wrap;
-}
-
-/** Radio for the default read length — the same five options as the
- *  cut panel's chips (0 = Efficient / no limit), with the word counts
- *  computed at the user's reader WPM so the labels match what the
- *  panel will show. */
-function buildCardCutterReadTimeRadio(): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'pmd-heading-mode-editor';
-  const readers = settings.get('readers');
-  const wpm = readers[0]?.wpm && readers[0].wpm > 0 ? readers[0].wpm : 350;
-  const options: [number, string][] = [
-    [0, 'Efficient — no limit (default)'],
-    ...[8, 12, 20, 30].map(
-      (sec): [number, string] => [sec, `\u2264 ${sec}s \u00b7 ~${Math.round((sec * wpm) / 60)} words`],
-    ),
-  ];
-  const groupName = `pmd-cardCutterReadTimeSec-${Math.random().toString(36).slice(2, 8)}`;
-  const current = settings.get('cardCutterReadTimeSec');
-  for (const [value, label] of options) {
-    const row = document.createElement('label');
-    row.className = 'pmd-heading-mode-row';
-    const input = document.createElement('input');
-    input.type = 'radio';
-    input.name = groupName;
-    input.value = String(value);
-    input.checked = current === value;
-    input.addEventListener('change', () => {
-      if (input.checked) settings.set('cardCutterReadTimeSec', value);
-    });
-    row.appendChild(input);
-    const span = document.createElement('span');
-    span.className = 'pmd-heading-mode-row-label';
-    span.textContent = label;
-    row.appendChild(span);
     wrap.appendChild(row);
   }
   return wrap;

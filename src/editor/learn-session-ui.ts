@@ -18,6 +18,7 @@ import {
 } from './learn-store-host.js';
 import type { Scope, CardAnchor, DocRegistryEntry } from './learn-store.js';
 import { pushOverlay, popOverlay, isTopOverlay } from './overlay-stack.js';
+import { bumpStat } from './activity-stats.js';
 
 /** Pure: pick a card's openable source — the first of its anchors whose
  *  doc has a known on-disk path. Null when the card is unanchored, or no
@@ -255,6 +256,9 @@ export function openLearnSession(scope: Scope, opts: SessionOpts = {}): void {
     const cardId = work.shift()!;
     const retry = learnStore.grade(cardId, g, today, new Date().toISOString());
     reviewed += 1;
+    // CardReflex: activity tally. A session counts once a card is graded.
+    bumpStat('flashcardsReviewed');
+    if (reviewed === 1) bumpStat('learnSessions');
     if (g === 'remembered') remembered += 1;
     if (retry) work.push(cardId); // Orbit: retry later this session
     state = 'front';

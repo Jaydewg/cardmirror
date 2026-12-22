@@ -48,6 +48,13 @@ const config = {
   ),
   mac: {
     ...base.mac,
+    // On macOS electron-builder names the .app bundle after executableName
+    // (appInfo.productFilename), so the shared `cardmirror` (kept for
+    // Windows pins) produced "cardmirror.app" in Finder. Mac-only override:
+    // new installs get "<productName>.app". Existing installs keep their
+    // old bundle path: mac-swap-update.ts moves whatever .app the update
+    // zip holds onto the running bundle's path.
+    executableName: productName,
     // Shown in macOS's microphone permission prompt.
     extendInfo: {
       ...(base.mac.extendInfo || {}),
@@ -62,6 +69,23 @@ const config = {
     ...base.linux,
     artifactName: `${brand.id}${lite ? '-lite' : ''}-\${version}.\${ext}`,
     ...(lite ? { executableName: `${brand.id}-lite` } : {}),
+  },
+  // Arch package. pacman's package name comes from the product name, so a
+  // renamed brand ships under a new name while installing the same paths
+  // as the old package (/usr/bin/<executableName>, the .desktop file,
+  // icons, the MIME type). Without these flags `pacman -U` over an old
+  // install fails with "conflicting files"; with them pacman offers to
+  // remove the old package, and `pacman -Syu` from a repo would swap it.
+  // The old names are the renamed-from profile's ("CardMirror",
+  // "CardMirror Lite", as in the 1.17.47 .pacman files' .PKGINFO).
+  pacman: {
+    ...(base.pacman || {}),
+    ...(brand.renamedFrom
+      ? (() => {
+          const old = lite ? `${brand.renamedFrom} Lite` : brand.renamedFrom;
+          return { fpm: [...((base.pacman || {}).fpm || []), '--replaces', old, '--conflicts', old] };
+        })()
+      : {}),
   },
   // Microsoft Store package. It is an MSIX: electron-builder just calls its
   // MSIX-capable target `appx` (config key, `--win appx`, and the fixed

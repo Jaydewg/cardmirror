@@ -1,5 +1,6 @@
 /** `ui.dialogs` → `api.ui`: plugin-labeled choice / confirm dialogs. */
 import { confirmDialog, promptForRouteChoice } from '../text-prompt.js';
+import { notePluginActivation } from '../plugin-permission-requests.js';
 import { clip, type CapabilityContext } from './context.js';
 
 export interface PluginChoiceOption {
@@ -66,19 +67,25 @@ export function buildUiApi(ctx: CapabilityContext): PluginUiApi | undefined {
             c.description === undefined ? undefined : clip(c.description, UI_DESCRIPTION_MAX),
         };
       });
-      return promptForRouteChoice<string>({
+      const picked = await promptForRouteChoice<string>({
         message: `[${name}] ${clip(opts.message, UI_MESSAGE_MAX)}`,
         detail: opts.detail === undefined ? undefined : clip(opts.detail, UI_DETAIL_MAX),
         choices,
         cancelLabel: optionalLabel(opts.cancelLabel),
       });
+      // Answering the plugin's own dialog is using the plugin: what the
+      // user chose may need a dialog or a new document next.
+      if (picked !== null) notePluginActivation(ctx.pluginId, 'user');
+      return picked;
     },
-    confirm(message: string, opts?: { okLabel?: string; cancelLabel?: string }) {
-      return confirmDialog(clip(message, UI_DETAIL_MAX), {
+    async confirm(message: string, opts?: { okLabel?: string; cancelLabel?: string }) {
+      const ok = await confirmDialog(clip(message, UI_DETAIL_MAX), {
         title: `[${name}]`,
         okLabel: optionalLabel(opts?.okLabel),
         cancelLabel: optionalLabel(opts?.cancelLabel),
       });
+      if (ok) notePluginActivation(ctx.pluginId, 'user');
+      return ok;
     },
   });
 }

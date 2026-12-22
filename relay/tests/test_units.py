@@ -119,3 +119,21 @@ def test_room_pass_rejects_tampering_and_other_keys(monkeypatch):
     q = server.mint_room_pass("ab" * 16, "v", now=0)
     monkeypatch.setenv("RELAY_TOKEN", "rotated-again")
     assert server.parse_room_pass(q, now=1) == ("ab" * 16, "view")
+
+
+def test_stream_lifetime_limit_takes_upstreams_name_and_zero(monkeypatch):
+    for var in [v for v in os.environ if v.startswith("RELAY_MAX_") or v == "MAX_STREAM_LIFETIME_SECONDS"]:
+        monkeypatch.delenv(var)
+    assert server.Limits.from_env().max_stream_lifetime_seconds == 1800
+    monkeypatch.setenv("MAX_STREAM_LIFETIME_SECONDS", "0")  # upstream's name; 0 = off
+    assert server.Limits.from_env().max_stream_lifetime_seconds == 0
+    monkeypatch.setenv("RELAY_MAX_STREAM_LIFETIME_SECONDS", "60")  # ours wins
+    assert server.Limits.from_env().max_stream_lifetime_seconds == 60
+    monkeypatch.setenv("RELAY_MAX_STREAMS_PER_ROOM", "0")  # other limits still must be positive
+    with pytest.raises(RuntimeError):
+        server.Limits.from_env()
+    monkeypatch.delenv("RELAY_MAX_STREAMS_PER_ROOM")
+    monkeypatch.setenv("RELAY_MAX_STREAM_LIFETIME_SECONDS", "-1")
+    with pytest.raises(RuntimeError):
+        server.Limits.from_env()
+    assert "maxStreamLifetimeSeconds" not in server.Limits().public()

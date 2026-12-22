@@ -11,7 +11,7 @@
   electron-builder 26.8.1's own template
   (node_modules/app-builder-lib/templates/appx/appxmanifest.xml) with:
     - xmlns:uap3 + xmlns:desktop6 for the extensions and properties below;
-    - desktop6 write virtualization disabled (see Properties).
+    - desktop6 file-system write virtualization disabled (see Properties).
   ${...} placeholders are filled by electron-builder; identity, capabilities
   and display name come from electron-builder.config.cjs. Re-diff against
   the upstream template when upgrading electron-builder.
@@ -34,13 +34,16 @@
     <PublisherDisplayName>${publisherDisplayName}</PublisherDisplayName>
     <Description>${description}</Description>
     <Logo>${logo}</Logo>
-    <!-- Write virtualization OFF (needs rescap:unvirtualizedResources,
-         declared via appx.capabilities): the app's %APPDATA% files must be
-         the REAL ones, shared with the NSIS build (same settings/plugins)
-         and visible to other apps: Verbatim reads fast-paste-bridge.json,
-         flow apps read %APPDATA%\cardmirror-bridge. -->
+    <!-- File-system write virtualization OFF (needs
+         rescap:unvirtualizedResources, declared via appx.capabilities): the
+         app's %APPDATA% files must be the REAL ones, shared with the NSIS
+         build (same settings/plugins) and visible to other apps: Fast Debate
+         Paste reads fast-paste-bridge.json, flow apps read
+         %APPDATA%\cardmirror-bridge.
+         Registry write virtualization stays ON (the default): the app writes
+         nothing to the registry (its file associations and command aliases
+         are declared in this manifest), so it needs no exemption. -->
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
-    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
   </Properties>
   <Resources>
     ${resourceLanguages}

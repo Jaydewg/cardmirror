@@ -44,20 +44,26 @@ import {
   utilityProcess,
   session,
   nativeImage,
+  nativeTheme,
+  safeStorage,
 } from 'electron';
 import { decideNavigation, decideWindowOpen } from './navigation-guard.js';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { autoUpdater } from 'electron-updater';
 import { bundlePathFromExe, launchSwapHelper, macBundleSelfUpdatable } from './mac-swap-update.js';
 import { registerVoiceIpc } from './voice/ipc';
 import { registerFlowIpc } from './flow-bridge.js';
 import { registerPairingIpc, relayUrl } from './pairing-ipc.js';
 import { UPDATE_CHANNEL, flaggedVersion } from './federation-main.js';
+import { registerCiteModelIpc } from './cite-model/ipc.js';
+import { registerModelUpdateChipIpc } from './model-update-chip.js';
 import { LITE_BUILD } from './lite-build.js';
 import {
   readAccessibilityTreeEnabled,
   writeAccessibilityTreeEnabled,
 } from './accessibility-pref.js';
+import { readSystemTitleBar, writeSystemTitleBar } from './title-bar-pref.js';
 import { installMacAccessibilitySuppression } from './ax-suppress-mac.js';
 import { assistiveProcessesIn, describeAxState } from './ax-diagnostics.js';
 import { resolveCmirCandidates, isWithin } from './transclusion-path.js';
@@ -104,6 +110,15 @@ import {
   checkPluginUpdate,
 } from './plugin-manager.js';
 import { pluginFetch } from './plugin-net.js';
+import { nodeFileDeps, pluginPickFile, pluginSaveFile } from './plugin-files.js';
+import { pluginPrint } from './plugin-print.js';
+import { PluginSecretStore } from './plugin-keychain.js';
+import {
+  addExcludedFolder,
+  isOpenExcluded,
+  listExcludedFolders,
+  removeExcludedFolder,
+} from './plugin-open-exclusions.js';
 import {
   grantReadPath,
   grantReadDir,
@@ -122,6 +137,16 @@ import {
 } from './session-history-file.js';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
+import {
+  describeSelf,
+  handoffCommand,
+  holderAlive,
+  PASS_FOLDER_PREFIX,
+  readRunningInstance,
+  runHandoff,
+  sweepPassFolders,
+  writeRunningInstance,
+} from './instance-handoff.js';
 import { gzip as zlibGzip, gunzip as zlibGunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import {
@@ -216,12 +241,25 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // disk in `app.getPath('crashDumps')`. Users who hit a crash can
 // pull the dump from there manually and attach it to a bug report.
 // No telemetry, no remote endpoint, no third-party SDK.
-crashReporter.start({
-  productName: `${BRAND.productName}`,
-  companyName: `${BRAND.productName}`,
-  submitURL: '',
-  uploadToServer: false,
-});
+//
+// Exception: AppImage. The AppImage runtime unmounts its squashfs as soon
+// as the main process exits, while chrome_crashpad_handler (spawned from
+// that mount) is still winding down; it then faults on an unmapped code
+// page (SIGBUS) and the desktop reports a crash on every quit. Skip the
+// reporter there unless CM_CRASH_DUMPS=1 asks for it (debugging a
+// real AppImage crash; the quit-time SIGBUS comes back with it).
+const crashDumpsSkipped =
+  process.platform === 'linux' &&
+  !!process.env.APPIMAGE &&
+  process.env.CM_CRASH_DUMPS !== '1';
+if (!crashDumpsSkipped) {
+  crashReporter.start({
+    productName: `${BRAND.productName}`,
+    companyName: `${BRAND.productName}`,
+    submitURL: '',
+    uploadToServer: false,
+  });
+}
 
 // Default the renderer accessibility tree OFF. Electron 42 / Chromium 148 has a
 // deterministic crash in Blink's accessibility serialization
@@ -335,8 +373,17 @@ interface InitialDocPayload {
   /** Resume a persisted collaboration session instead of mounting a doc.
    *  Passed through opaquely, like joinShareCode. */
   resumeRoomId?: string;
+  /** Open as a Downfile window: this document is the user's copy, and
+   *  the file at `fromPath` is the canon version shown read-only beside it.
+   *  The window claims both paths, so neither opens anywhere else. */
+  downfile?: { fromPath: string; fromName: string };
 }
 const pendingInitialDocs = new Map<number, InitialDocPayload>();
+/** Windows opened as Downfile windows. They are not ordinary editor
+ *  windows: a switch to the three-pane workspace leaves them open. */
+const downfileWindows = new Set<number>();
+/** The renderer reads this off the URL before anything else boots. */
+const DOWNFILE_HASH = 'downfile';
 
 /** Window id of the first window of this app session. Set on the
  *  first `createWindow` call; re-claimable by the next created
@@ -518,10 +565,43 @@ const skipCloseConfirm = new Set<number>();
  *  the app running the way macOS expects. */
 let quitInitiated = false;
 
+/** Whether document windows drop the system title bar for the app's
+ *  own strip (title-bar.ts in the renderer). Linux keeps the system
+ *  one: its height and its buttons vary by window manager. */
+const CUSTOM_TITLE_BAR = process.platform === 'darwin' || process.platform === 'win32';
+
+/** Whether the next window gets the app's own title strip: the
+ *  platform supports it and the user has not asked for the system
+ *  title bar (the `systemTitleBar` setting, see title-bar-pref.ts). */
+function useCustomTitleBar(): boolean {
+  return CUSTOM_TITLE_BAR && !readSystemTitleBar(app.getPath('userData'));
+}
+
+/** Colors for the Windows window buttons until the page sends the
+ *  theme's (`host:set-title-bar-overlay`): the default chrome surface
+ *  and text for the system's light or dark mode. The box behind the
+ *  buttons is transparent (the `00` alpha) so the page's title strip
+ *  shows through; see `titleBarOverlayColors` in the renderer. */
+function defaultTitleBarOverlay(): { color: string; symbolColor: string } {
+  return nativeTheme.shouldUseDarkColors
+    ? { color: '#26262600', symbolColor: '#e6e6e6' }
+    : { color: '#f3f3f300', symbolColor: '#222222' };
+}
+
 function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
+    // No system title bar, but the system window buttons stay, in
+    // their usual place. `titleBarOverlay` exposes their bounds to the
+    // page (the `titlebar-area-*` CSS environment values) and, on
+    // Windows, is what draws them over it.
+    ...(useCustomTitleBar()
+      ? {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: process.platform === 'win32' ? defaultTitleBarOverlay() : true,
+        }
+      : {}),
     // Explicit 0×0 minimum: Electron + Chromium will otherwise
     // advertise its own default minimum to the WM (~800×600 on some
     // Linux compositors). Pinning both to 0 advertises "no minimum"
@@ -696,8 +776,10 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     firstWindowId = win.id;
   }
 
+  const isDownfile = !!initialDoc?.downfile;
+  if (isDownfile) downfileWindows.add(win.id);
   if (!app.isPackaged) {
-    void win.loadURL(DEV_SERVER_URL);
+    void win.loadURL(isDownfile ? `${DEV_SERVER_URL}#${DOWNFILE_HASH}` : DEV_SERVER_URL);
     win.webContents.openDevTools({ mode: 'detach' });
   } else {
     // electron-builder packages the renderer's vite-build output
@@ -708,6 +790,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     // packaged builds.
     void win.loadFile(
       path.join(process.resourcesPath, 'renderer', 'index.html'),
+      isDownfile ? { hash: DOWNFILE_HASH } : undefined,
     );
   }
 
@@ -716,6 +799,13 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
   win.on('focus', () => {
     mainWindow = win;
   });
+  // The page hides its title strip in full screen, as the system
+  // title bar would be.
+  const sendFullScreen = (fullScreen: boolean): void => {
+    if (!win.isDestroyed()) win.webContents.send('host:full-screen-changed', fullScreen);
+  };
+  win.on('enter-full-screen', () => sendFullScreen(true));
+  win.on('leave-full-screen', () => sendFullScreen(false));
   // Intercept user-initiated close (X button, Cmd-W, etc.) so the
   // renderer can prompt for unsaved-doc handling. The renderer
   // responds by either calling `host:close-self` (which adds the
@@ -740,6 +830,7 @@ function createWindow(initialDoc?: InitialDocPayload): BrowserWindow {
     pendingInitialDocs.delete(win.id);
     skipCloseConfirm.delete(win.id);
     multiPaneWindows.delete(win.id);
+    downfileWindows.delete(win.id);
     // A lone floating timer must not outlive the last document
     // window (it would block `window-all-closed` from ever firing
     // on Windows / Linux).
@@ -1040,37 +1131,9 @@ ipcMain.handle('host:open-files', async (event, opts: { filters?: FileFilter[] }
   return files;
 });
 
-// ── Card-cutter local plugin (experimental; NEVER bundled in the
-// release). The engine ships as a user-installed JS bundle on disk; the
-// renderer asks for its source here and runs it in its main world. ──
-function cardCutterDefaultPath(): string {
-  return path.join(app.getPath('userData'), 'plugins', 'cardcutter.global.js');
-}
-ipcMain.handle('host:cardcutter-pick-file', async (event) => {
-  const win = ownerWindow(event.sender);
-  const result = await dialog.showOpenDialog(win ?? new BrowserWindow({ show: false }), {
-    title: 'Select card-cutter engine file',
-    properties: ['openFile'],
-    filters: [{ name: 'JavaScript', extensions: ['js', 'mjs', 'cjs'] }],
-  });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0]!;
-});
-ipcMain.handle('host:cardcutter-read', async (_event, explicit: string | null) => {
-  const target =
-    (explicit && explicit.trim()) || process.env.CARDCUTTER_ENGINE || cardCutterDefaultPath();
-  try {
-    const source = await fs.readFile(target, 'utf8');
-    return { source, path: target };
-  } catch (err) {
-    return { error: (err as Error).message, path: target };
-  }
-});
-
 // ── Plugin manager (GitHub install; Obsidian model). Installed plugins
-// live in userData/plugins/<id>/ next to the legacy cardcutter file.
-// The renderer asks for a bundle's source and runs it in its main
-// world, same as the card-cutter path above. ──
+// live in userData/plugins/<id>/. The renderer asks for a bundle's
+// source and runs it in its main world. ──
 // Two-phase install: inspect stages the release in memory and returns what
 // the consent dialog needs (incl. the real owner/repo); commit writes only
 // after consent; discard drops the staged files on decline. The allowlist
@@ -1093,13 +1156,39 @@ ipcMain.handle('host:plugin-set-permissions', async (_e, id: string, granted: un
 );
 // `api.net.fetch` — see plugin-net.ts (Lite refuses inside).
 ipcMain.handle('host:plugin-fetch', async (_e, req: unknown) => pluginFetch(req));
+// `api.files.pick` / `api.files.save` — see plugin-files.ts (always a dialog).
+ipcMain.handle('host:plugin-pick-bytes', async (e, req: unknown) =>
+  pluginPickFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+ipcMain.handle('host:plugin-save-bytes', async (e, req: unknown) =>
+  pluginSaveFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+// `api.print.*` — see plugin-print.ts (isolated hidden window).
+ipcMain.handle('host:plugin-print', async (_e, req: unknown) => pluginPrint(req));
 ipcMain.handle('host:plugin-install-discard', async (_e, token: string) => {
   discardPendingInstall(String(token));
 });
 ipcMain.handle('host:plugin-community-installs', async (_e, on: boolean) => {
   setCommunityInstallsUnlocked(on === true);
 });
-ipcMain.handle('host:plugin-list', async () => listInstalled());
+// Plugin secrets (`api.secrets`): OS-keychain encrypted, see plugin-keychain.ts.
+const pluginSecrets = new PluginSecretStore(() => path.join(app.getPath('userData'), 'plugin-keychain'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+ipcMain.handle('host:plugin-keychain-status', async (_e, id: unknown) => pluginSecrets.status(id));
+ipcMain.handle('host:plugin-keychain-get', async (_e, id: unknown, key: unknown) => pluginSecrets.get(id, key));
+ipcMain.handle('host:plugin-keychain-set', async (_e, id: unknown, key: unknown, value: unknown) =>
+  pluginSecrets.set(id, key, value),
+);
+ipcMain.handle('host:plugin-list', async () => {
+  const installed = await listInstalled();
+  // Secrets of plugins whose install is gone (removed by hand, or an
+  // uninstall that didn't finish) go with them.
+  void pluginSecrets.prune(installed.map((p) => p.id)).catch(() => {});
+  return installed;
+});
 ipcMain.handle('host:plugin-read', async (_e, id: string) => {
   const source = await readPluginSource(String(id));
   return source === null ? { error: 'not found' } : { source };
@@ -1113,7 +1202,10 @@ ipcMain.handle('host:plugin-read-file', async (_e, filePath: string) => {
     return { error: (err as Error).message };
   }
 });
-ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => uninstallPlugin(String(id)));
+ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => {
+  await uninstallPlugin(String(id));
+  await pluginSecrets.removeAll(String(id));
+});
 ipcMain.handle('host:plugin-check-update', async (_e, id: string, repoRef: string) =>
   checkPluginUpdate(String(id), String(repoRef)),
 );
@@ -1158,8 +1250,9 @@ ipcMain.on('host:grant-dropped-path', (_event, p: unknown) => {
 ipcMain.handle('host:grant-legacy-recents', async (_event, paths: unknown) =>
   grantLegacyRecents(Array.isArray(paths) ? paths.map(String) : []),
 );
-ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
-  if (typeof filePath !== 'string' || !filePath) return null;
+/** `host:read-file-at-path`'s read: scoped (read-scope.ts), documents
+ *  only. Null (never throws) for anything it won't or can't serve. */
+async function readScopedDocument(filePath: string) {
   if (!(await isReadAllowed(filePath))) return null;
   try {
     const bytes = await readDocumentBytes(filePath);
@@ -1177,7 +1270,34 @@ ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
   } catch {
     return null;
   }
+}
+ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return readScopedDocument(filePath);
 });
+// Plugin `doc.open({ path })`: the same scoped read, minus the folders
+// the user excluded in Settings → Plugins (plugin-open-exclusions.ts).
+// Excluded reads as missing, so the plugin sees `not-found`.
+ipcMain.handle('host:plugin-read-file-at-path', async (_event, filePath: unknown) => {
+  if (typeof filePath !== 'string' || !filePath || !path.isAbsolute(filePath)) return null;
+  if (await isOpenExcluded(filePath)) return null;
+  return readScopedDocument(filePath);
+});
+ipcMain.handle('host:plugin-open-exclusions', () => listExcludedFolders());
+// Folders are only added from a dialog main shows, never from a path the
+// renderer names.
+ipcMain.handle('host:plugin-open-exclusions-add', async (event) => {
+  const win = ownerWindow(event.sender);
+  const result = await dialog.showOpenDialog(win ?? new BrowserWindow({ show: false }), {
+    title: 'Choose a folder plugins can\u2019t open',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return listExcludedFolders();
+  return addExcludedFolder(result.filePaths[0]!);
+});
+ipcMain.handle('host:plugin-open-exclusions-remove', (_event, folder: unknown) =>
+  typeof folder === 'string' ? removeExcludedFolder(folder) : listExcludedFolders(),
+);
 
 // stat a file (mtime + size) for the recovery-save staleness check. Null
 // when the path is gone / unreadable.
@@ -2138,6 +2258,9 @@ async function pruneHistoryFiles(): Promise<void> {
 }
 
 void app.whenReady().then(() => {
+  // A process that lost the single-instance lock is only passing
+  // through (it may linger a moment to hand a file on).
+  if (!gotLock) return;
   // The native About panel (Help/app menu → About) shows the version
   // people see everywhere else: with this build's feature flags
   // (`1.15.0-f`). The manifest — and so the updater — stays numeric.
@@ -2207,6 +2330,43 @@ function getLearnStoreOwner(): LearnStoreOwnerLike {
   return learnStoreOwner;
 }
 ipcMain.handle('host:read-learn-store', (): Promise<string> => getLearnStoreOwner().read());
+
+// ─── Round Mode ledger ────────────────────────────────────────────
+// One owner for the Round Mode state and its log (round-mode-owner.ts):
+// windows send operations, the owner writes `{userData}/round-mode.json`
+// and `round-mode-log.jsonl` and broadcasts the state. Kept apart from
+// settings so an import or reset there cannot end a round.
+interface RoundModeOwnerLike {
+  read(): Promise<string>;
+  apply(op: unknown): Promise<string>;
+  readLog(): Promise<string>;
+}
+let roundModeOwner: RoundModeOwnerLike | null = null;
+function getRoundModeOwner(): RoundModeOwnerLike {
+  if (!roundModeOwner) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require(path.join(__dirname, 'round-mode-owner.cjs')) as {
+      createRoundModeOwner(opts: {
+        dir: string;
+        info: { version: string; edition: string; platform: string };
+        onChanged: (json: string) => void;
+      }): RoundModeOwnerLike;
+    };
+    roundModeOwner = mod.createRoundModeOwner({
+      dir: app.getPath('userData'),
+      info: { version: app.getVersion(), edition: 'desktop', platform: process.platform },
+      onChanged: (json) => {
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w.isDestroyed()) w.webContents.send('host:round-mode-changed', json);
+        }
+      },
+    });
+  }
+  return roundModeOwner;
+}
+ipcMain.handle('host:read-round-mode', (): Promise<string> => getRoundModeOwner().read());
+ipcMain.handle('host:round-op', (_event, op: unknown): Promise<string> => getRoundModeOwner().apply(op));
+ipcMain.handle('host:read-round-log', (): Promise<string> => getRoundModeOwner().readLog());
 ipcMain.handle('host:learn-op', (_event, op: unknown): Promise<string> => getLearnStoreOwner().apply(op));
 
 // ─── Multi-window: spawn + initial-doc handshake ──────────────────
@@ -2244,6 +2404,20 @@ ipcMain.handle('host:spawn-window', async (_event, payload: InitialDocPayload | 
     if (prevOwner !== undefined && prevOwner !== newWin.id) {
       windowOpenPaths.get(prevOwner)?.delete(norm);
     }
+    openPathOwners.set(norm, newWin.id);
+    let set = windowOpenPaths.get(newWin.id);
+    if (!set) {
+      set = new Set();
+      windowOpenPaths.set(newWin.id, set);
+    }
+    set.add(norm);
+  }
+  // A Downfile window also holds its canon file: readable there, and
+  // claimed so no other window opens it while the comparison is up.
+  const canon = payload?.downfile?.fromPath;
+  if (typeof canon === 'string' && canon) {
+    grantReadPath(canon);
+    const norm = canonicalOpenPath(canon);
     openPathOwners.set(norm, newWin.id);
     let set = windowOpenPaths.get(newWin.id);
     if (!set) {
@@ -2323,8 +2497,9 @@ ipcMain.handle('host:journal-and-close-other-windows', async (event) => {
   // whose surviving window never collected them.
   modeSwitchJournaledDocs = [];
   try {
+  // Downfile windows are not editor windows and stay open.
   const others = BrowserWindow.getAllWindows().filter(
-    (w) => w !== sender && !w.isDestroyed(),
+    (w) => w !== sender && !w.isDestroyed() && !downfileWindows.has(w.id),
   );
   await Promise.all(
     others.map(
@@ -2489,6 +2664,26 @@ ipcMain.handle('host:doc-unregister', async (event, uid: string) => {
   }
 });
 
+/** Forget every doc window `winId` registered, as if each had
+ *  unregistered: on close, and when the window loads a new page (a
+ *  crashed or hung window is reloaded; the new page registers its docs
+ *  afresh). Without the reload half, `doc.list()` and the speech-doc
+ *  picker kept listing docs the old page had open. */
+function releaseWindowDocs(winId: number): void {
+  const docs = windowDocs.get(winId);
+  if (docs) {
+    for (const uid of docs) {
+      if (docOwners.get(uid) === winId) docOwners.delete(uid);
+      docInfo.delete(uid);
+    }
+    windowDocs.delete(winId);
+  }
+  if (speechRegistration?.windowId === winId) {
+    speechRegistration = null;
+    broadcastSpeechState();
+  }
+}
+
 /** Renderer pushes a uid's display info (currently just filename;
  *  the type is open for future fields). Called on doc mount and
  *  whenever the filename changes (save, save-as, rename). */
@@ -2512,6 +2707,37 @@ ipcMain.handle(
  *  into another app — Slack, Mail, Finder — and Cmd-click shows the
  *  path menu. Empty string clears it. No-op off macOS (Electron has
  *  no equivalent there). */
+ipcMain.handle('host:set-system-title-bar', (_event, on: unknown) => {
+  writeSystemTitleBar(app.getPath('userData'), on === true);
+});
+
+ipcMain.handle('host:is-full-screen', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return !!win && !win.isDestroyed() && win.isFullScreen();
+});
+
+/** A CSS color as the renderer sends it: hex, or rgb()/rgba(). */
+const TITLE_BAR_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%]+\))$/;
+
+/** Windows: recolor the system window buttons to match the page's
+ *  theme. They are drawn in a box over the right end of the page's
+ *  title strip. No-op elsewhere: macOS draws its buttons with no box,
+ *  and Linux keeps the system title bar. */
+ipcMain.handle('host:set-title-bar-overlay', (event, raw: unknown) => {
+  if (process.platform !== 'win32') return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return;
+  const { color, symbolColor } = (raw ?? {}) as { color?: unknown; symbolColor?: unknown };
+  if (typeof color !== 'string' || typeof symbolColor !== 'string') return;
+  if (color.length > 40 || symbolColor.length > 40) return;
+  if (!TITLE_BAR_COLOR_RE.test(color) || !TITLE_BAR_COLOR_RE.test(symbolColor)) return;
+  try {
+    win.setTitleBarOverlay({ color, symbolColor });
+  } catch {
+    /* a window without the overlay (the timer pop-out) has nothing to recolor */
+  }
+});
+
 ipcMain.handle('host:set-represented-file', async (event, p: unknown) => {
   if (process.platform !== 'darwin') return;
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -2924,6 +3150,11 @@ ipcMain.handle('host:flow-post', async (_event, appId: string, route: string, bo
 // never call it, and the absent handlers make any stray call reject
 // into the callers' existing catch paths.
 if (!LITE_BUILD) registerPairingIpc();
+// The downloadable local model for the cite tools. Lite registers
+// nothing: it makes no network requests, loopback included, and the
+// renderer's AI gate is already off there.
+registerModelUpdateChipIpc();
+if (!LITE_BUILD) registerCiteModelIpc();
 // The plugin installer's allowlist fetch rides the same relay (and the
 // same self-hosted override) as pairing — a getter, so a settings change
 // takes effect without a restart. The route itself is ungated.
@@ -2951,6 +3182,77 @@ ipcMain.handle('host:speech-set', async (event, uid: string | null) => {
 
 ipcMain.handle('host:speech-get', async () => {
   return speechRegistration ? { uid: speechRegistration.uid } : { uid: null };
+});
+
+// ─── Plugin api.doc across windows (doc.list, insert, jumpTo) ────────
+// The same registry as the speech doc: `docOwners` knows every doc in
+// every window. `host:plugin-list-docs` lists them for `api.doc.list()`;
+// `host:plugin-doc-op` runs an insert or a jump for a plugin in the
+// window that owns the doc, and answers with that window's result. The
+// owning window re-checks the plugin's permission before acting.
+const PLUGIN_DOC_OP_TIMEOUT_MS = 10_000;
+const pendingPluginDocOps = new Map<string, { resolve: (r: unknown) => void; timer: NodeJS.Timeout }>();
+
+ipcMain.handle('host:plugin-list-docs', async (event) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const out: { uid: string; title: string | null; here: boolean; speech: boolean }[] = [];
+  for (const [uid, windowId] of docOwners) {
+    const win = BrowserWindow.fromId(windowId);
+    if (!win || win.isDestroyed()) continue;
+    out.push({
+      uid,
+      title: docInfo.get(uid)?.filename ?? null,
+      here: !!sender && windowId === sender.id,
+      speech: speechRegistration?.uid === uid,
+    });
+  }
+  return out;
+});
+
+ipcMain.handle('host:plugin-doc-op', async (event, raw: unknown) => {
+  const req = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const { op, pluginId, uid, payload } = req;
+  if ((op !== 'insert' && op !== 'jumpTo') || typeof pluginId !== 'string' || typeof uid !== 'string') {
+    return { relayed: false, reason: 'bad-request' };
+  }
+  const ownerId = docOwners.get(uid);
+  const win = ownerId === undefined ? null : BrowserWindow.fromId(ownerId);
+  if (!win || win.isDestroyed()) return { relayed: false, reason: 'not-open' };
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (sender && sender.id === win.id) return { relayed: false, reason: 'same-window' };
+  const requestId = randomBytes(8).toString('hex');
+  const result = await new Promise<unknown>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }, PLUGIN_DOC_OP_TIMEOUT_MS);
+    pendingPluginDocOps.set(requestId, { resolve, timer });
+    try {
+      win.webContents.send('plugin:doc-op', { requestId, op, pluginId, uid, payload });
+    } catch {
+      clearTimeout(timer);
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }
+  });
+  if (result === null) return { relayed: false, reason: 'timeout' };
+  // A jump takes the user to the doc, like a /jump does.
+  if (op === 'jumpTo' && (result as { ok?: unknown }).ok === true && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  return { relayed: true, result };
+});
+
+ipcMain.on('plugin:doc-op-result', (_event, raw: unknown) => {
+  const msg = (raw && typeof raw === 'object' ? raw : {}) as { requestId?: unknown; result?: unknown };
+  if (typeof msg.requestId !== 'string') return;
+  const pending = pendingPluginDocOps.get(msg.requestId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingPluginDocOps.delete(msg.requestId);
+  pending.resolve(msg.result && typeof msg.result === 'object' ? msg.result : { ok: false, error: 'bad-request' });
 });
 
 /** Route a send-to-speech slice to whatever window owns the speech
@@ -2989,16 +3291,13 @@ ipcMain.handle(
 // Clean up registrations when windows die without unregistering
 // (force-close, crash, etc.).
 app.on('browser-window-created', (_event, win) => {
+  const winId = win.id;
+  // A committed main-frame load (a reload, or the crash / hang reload
+  // above) replaces the page and with it every doc it registered.
+  // In-page navigations fire `did-navigate-in-page` instead.
+  win.webContents.on('did-navigate', () => releaseWindowDocs(winId));
   win.on('closed', () => {
-    const docs = windowDocs.get(win.id);
-    if (docs) {
-      for (const uid of docs) docOwners.delete(uid);
-      windowDocs.delete(win.id);
-    }
-    if (speechRegistration?.windowId === win.id) {
-      speechRegistration = null;
-      broadcastSpeechState();
-    }
+    releaseWindowDocs(win.id);
     // Release every open-path claim the window held — if the
     // window closed without releasing (force-quit, crash, etc.)
     // we'd otherwise leave stale entries blocking future opens.
@@ -4111,10 +4410,73 @@ function startAutoUpdate(): void {
 // lock, a previous CardMirror process is already running and
 // will receive the file path via the `second-instance` event
 // below — bail out of this process cleanly.
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+/** Set in a process that is only passing a launch on (see
+ *  instance-handoff.ts) while it waits to learn which file it was
+ *  started for. */
+let offerLaunchFile: ((filePath: string) => void) | null = null;
+
+/** macOS: a different program already holds the data folder. We do
+ *  not ask for the lock at all (a refused process never finishes
+ *  launching, so it would never be told its file). We finish launching
+ *  on a scratch data folder, so nothing of the running copy's is
+ *  touched, take the `open-file` event, start the running program with
+ *  that file, and leave. Returns whether this process is doing that. */
+function passLaunchOnMac(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const dataDir = app.getPath('userData');
+  if (!holderAlive(dataDir)) return false;
+  const self = describeSelf(process.execPath, app.isPackaged);
+  const other = readRunningInstance(dataDir);
+  if (!handoffCommand(other, self, null)) return false;
+  const scratch = mkdtempSync(path.join(os.tmpdir(), PASS_FOLDER_PREFIX));
+  app.setPath('userData', scratch);
+  app.setPath('sessionData', scratch);
+  let done = false;
+  const finish = (file: string | null): void => {
+    if (done) return;
+    done = true;
+    offerLaunchFile = null;
+    const cmd = handoffCommand(other, self, file);
+    if (cmd) runHandoff(cmd);
+    // Chromium is still writing as the app quits; clear the scratch
+    // folder at the very end, and let the next normal start sweep any
+    // that survived.
+    process.once('exit', () => {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        /* swept later */
+      }
+    });
+    app.quit();
+  };
+  offerLaunchFile = finish;
+  // The file arrives as an `open-file` event just before the app is
+  // ready; with none, just bring the running copy forward.
+  void app.whenReady().then(() => setTimeout(() => finish(pendingLaunchFile), 300));
+  setTimeout(() => finish(pendingLaunchFile), 5000);
+  return true;
+}
+
+const passingOn = passLaunchOnMac();
+const gotLock = !passingOn && app.requestSingleInstanceLock();
+if (passingOn) {
+  // Waiting for the file; see passLaunchOnMac.
+} else if (!gotLock) {
+  // Windows and Linux name the file on the command line, so a refused
+  // process can pass it on at once. When the running copy is this same
+  // program, Electron has already delivered the launch to it.
+  const self = describeSelf(process.execPath, app.isPackaged);
+  const other = readRunningInstance(app.getPath('userData'));
+  const cmd =
+    process.platform === 'darwin' ? null : handoffCommand(other, self, pickFileFromArgv(process.argv));
+  if (cmd) runHandoff(cmd);
   app.quit();
 } else {
+  writeRunningInstance(app.getPath('userData'), describeSelf(process.execPath, app.isPackaged));
+  // Scratch folders are only ever made on macOS; look for leftovers
+  // there, and not while the app is still starting.
+  if (process.platform === 'darwin') setTimeout(() => sweepPassFolders(os.tmpdir()), 30_000).unref();
   // Another instance was launched (typically by the OS handing
   // us a file via "Open with"). Argv contains the new instance's
   // command line; mine the file path out of it and open it in a
@@ -4137,6 +4499,11 @@ if (!gotLock) {
 // path and consume it inside whenReady if we're not ready yet.
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
+  if (offerLaunchFile) {
+    offerLaunchFile(filePath);
+    return;
+  }
+  if (!gotLock) return;
   if (app.isReady()) {
     void openExternalFile(filePath);
   } else {
@@ -4145,6 +4512,7 @@ app.on('open-file', (event, filePath) => {
 });
 
 void app.whenReady().then(() => {
+  if (!gotLock) return;
   // One-time cleanup: the retired cross-window debug probe appended to
   // this log without bound in every user profile; remove it on sight.
   void fs

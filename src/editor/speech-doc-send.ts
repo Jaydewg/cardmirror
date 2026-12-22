@@ -28,6 +28,7 @@ import { getElectronHost } from './host/index.js';
 import { alertDialog } from './text-prompt.js';
 import { sectionEndFromHeading } from './headings.js';
 import { checkedSliceFromJSON } from '../schema/slice-check.js';
+import { bumpStat } from './activity-stats.js';
 
 // ── Web multi-tab slice transport ──────────────────────────────────────────
 // With no main process to route through, the speech doc may live in another
@@ -515,6 +516,7 @@ function deliverSpeechSlice(
   sourceView: EditorView | null,
   afterInsert?: AfterInsertHook,
 ): void {
+  bumpStat('sentToSpeech'); // CardReflex: activity tally
   const resolver = getSpeechDocResolver();
   const localView = resolver.viewForUid(speechUid);
   if (localView) {

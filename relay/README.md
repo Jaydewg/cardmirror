@@ -120,7 +120,15 @@ python tests/run_client_federation.py     # the app against real relays
   session (enforced at stream connect; `RELAY_MAX_STREAMS_PER_ROOM`,
   `RELAY_MAX_VIEWERS_PER_ROOM`), 5 MB per update (the app chunks bigger
   ones), 200 MB stored per room. A refused editor is offered a seat to
-  watch instead.
+  watch instead. An app that reconnects (after sleep, a network change
+  or a stalled stream) takes back its own stream slot, so reconnects
+  never stack up against the cap.
+- Optional: `RELAY_MAX_STREAM_LIFETIME_SECONDS` (default `1800`; the
+  upstream name `MAX_STREAM_LIFETIME_SECONDS` also works) closes any
+  one session stream after that long; the app reconnects and catches
+  up. It ages out streams whose app vanished without the server seeing
+  the socket close, which a TLS-terminating proxy can hide. `0`
+  disables it.
 - Room passes: each room hands out an **edit pass** (join links work
   without the relay token) and a **view pass** (spectators: they read
   and stream, every write is refused). Passes are signed, last 7 days,

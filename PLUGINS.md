@@ -13,6 +13,18 @@ plugin API) are a DRAFT**: v1 plugins are full-trust code (see the
 install model below), and a future sandboxed v2 may change this surface
 — write plugins against it with that expectation.
 
+**Experimental: plugin API betas 2 and 3** (from CardReflex 1.21.22).
+The permissions `doc.modify`, `doc.delete`, `doc.open`, `files.pick`,
+`files.save` and `print.pages`, the feature `plugin.secrets`, and
+`api.doc.selection` (under `doc.read`) ship as experimental. Their
+**permission and feature ids are stable**: a plugin that declares them
+keeps working with the same names. Their **methods, options and error
+codes may still change** before they're marked final. Any such change
+is listed in CHANGELOG.md, and a plugin can always tell what a build
+offers at run time (`api.supports?.(id)`, `api.permissions?.status(p)`,
+or checking that a method exists), so don't rely on more than this page
+documents.
+
 Audience: plugin authors and authors of flowing apps. Sections 1 to 3
 and 6 cover renderer plugins. Sections 4 and 5 cover cross-app
 integration over HTTP.
@@ -384,6 +396,39 @@ should set `minAppVersion` to `1.4.0`.
   plugin's bundle never ran, so its declared settings are unknown to
   the host.
 
+### Secrets (`secrets`)
+
+For API keys and tokens, declare a `secrets` list instead of a `text`
+setting. Check `api.supports?.('plugin.secrets')` before relying on it.
+
+```ts
+secrets: [
+  { key: 'apiKey', label: 'Crossref API key', description: 'From your Crossref account page.' },
+],
+// later, in a command or activate:
+const key = await api.secrets?.get('apiKey'); // string | null
+```
+
+- The gear modal shows a masked field per secret, with Save and Clear.
+  A saved value is never shown again; the row only says whether one is
+  saved.
+- Values are encrypted with the computer's keychain (Electron
+  `safeStorage`) and kept outside the plugin's storage bag, so they never
+  appear in `api.storage`, localStorage or a settings export. They are
+  deleted when the plugin is uninstalled.
+- Without a keychain (some Linux desktops have no keyring), secrets
+  can't be saved: the modal says so and `get` returns `null`. Nothing is
+  ever stored as plain text. Handle `null` by asking the user to set the
+  key.
+- `get` returns `null` for keys you didn't declare, keys the user
+  hasn't entered, and on builds without a desktop bridge.
+- At most 8 secrets; `key` follows the setting-key rule. Off-shape
+  entries are dropped, never fatal, and builds before it ignore the
+  field. That's why it isn't a setting `type`: an unknown setting type
+  makes older builds reject the whole plugin.
+- Like every permission, this keeps secrets safe at rest, not from other
+  plugins: bundles share the renderer's main world.
+
 ### Failure behavior
 
 Registration never throws and never crashes the app. The registry
@@ -475,6 +520,13 @@ export interface PluginStorage {
    *  modal). Writing it directly only corrupts your own settings; reads
    *  through `api.settings.get` fall back to declared defaults. */
   set(key: string, value: unknown): void;
+  /** Remove a key. `__settings` is ignored (the user's setting values
+   *  aren't the plugin's to wipe). Absent on builds before it existed:
+   *  check `typeof api.storage.delete === 'function'`. */
+  delete?(key: string): void;
+  /** Every key this plugin has stored, sorted, without `__settings`.
+   *  Absent on builds before it existed. */
+  keys?(): string[];
 }
 
 export interface PluginSettingsApi {
@@ -554,6 +606,11 @@ export interface CardMirrorPluginApi {
   showToast(message: string): void;
   storage: PluginStorage;
   settings: PluginSettingsApi;
+  /** Secrets the definition declared in `secrets` (feature id
+   *  `plugin.secrets`), kept in the OS keychain. No permission: declaring
+   *  a secret and the user entering it is the consent. Builds before it
+   *  lack it: `api.secrets?.get(key)`. */
+  readonly secrets?: PluginSecretsApi;
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
@@ -563,13 +620,13 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data`. */
+  /** `files.data` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
    *  builds. */
   readonly collab?: PluginCollabApi;
-  /** `doc.read` / `doc.edit` (methods per permission). */
+  /** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create` / `doc.open` (methods per permission). */
   readonly doc?: PluginDocApi;
   /** `doc.events`. */
   readonly events?: PluginEventsApi;
@@ -583,6 +640,8 @@ export interface CardMirrorPluginApi {
   readonly annotations?: PluginAnnotationsApi;
   /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
   readonly net?: PluginNetApi;
+  /** `print.pages`. */
+  readonly print?: PluginPrintApi;
 }
 ```
 
@@ -621,6 +680,13 @@ export interface CardMirrorPluginApi {
 - `showToast(message)` - a transient notification in the app.
 - `storage` - per-plugin persistent key-value storage. Values must be
   JSON-serializable. The `__settings` key is reserved (section 2).
+  `storage.keys()` lists your keys (sorted, without `__settings`), and
+  `storage.delete(key)` removes one (`__settings` can't be deleted).
+  Older builds lack both, so check
+  `typeof api.storage.delete === 'function'`.
+- `secrets` - values of the secrets declared in the definition's
+  `secrets` list, read with `await api.secrets.get(key)` (section 2,
+  "Secrets"). Builds before it lack it: `api.secrets?.get(key)`.
 - `settings` (since 0.1.0-beta.22) - values of the settings declared in
   the definition. `get(key)` returns the current value (the declared
   default when the user hasn't set it) or `undefined` for undeclared
@@ -643,6 +709,14 @@ Feature-detect with `api.ns?.method` and explain gaps with
 
 The install dialog lists every supported permission with a ticked
 checkbox. The user can untick any of them before the plugin first runs.
+Related permissions share one row (for example "Use your co-editing
+sessions"), with a box for all of them and a Details dropdown for each;
+the row's name fits what you asked for ("Create and open documents" for
+`doc.create` + `doc.open`, whose Details note says the user can
+exclude folders from it). **Critical** permissions (`doc.delete`)
+always get their own row with a red Critical badge, and start
+**unticked**: the user opts in on purpose, so expect to ask for them
+with `api.permissions.request` when the feature is used.
 An update lists permissions its new version adds, ticked. It also lists
 permissions the user turned off, unticked, while that plugin's "ask
 again" switch is on. The shield button in Settings → Plugins changes
@@ -760,6 +834,8 @@ const ok = await api.ui?.confirm('Replace your local copy?', { okLabel: 'Replace
 
 `choose` shows up to 9 two-line buttons, and the number keys 1 to 9 pick them. Each `value` is unique and at most 64 characters. Every dialog is labeled with your plugin's name.
 
+Answering one of your dialogs (any choice, or OK) counts as using your plugin, so a call that needs the 10-second window, such as `files.pick` or `doc.create`, still works right after it, however long the user took to answer.
+
 #### Notices (`ui.notices` → `api.notices`)
 
 ```ts
@@ -822,6 +898,24 @@ snap?.cards;     // [{ headingId, kind: 'card'|'analytic', heading, cite, citePa
 snap?.stats;     // word counts, incl. readAloudWords { body, other }
 ```
 
+To find a document other than the focused one, list them:
+
+```ts
+const docs = (await api.doc?.list?.()) ?? [];
+// [{ docUid, docId, title, focused, speech, here }]
+const speech = docs.find((d) => d.speech);
+if (speech) await api.doc?.insert?.({ text: tag, role: 'tag', at: 'end', docUid: speech.docUid });
+```
+
+`list` covers every document open in CardMirror, in every window: this window's documents first (`here: true`), then the others. `speech` marks the one the user designated as the speech document, where "Send to speech" lands. `focused` is only ever true for a document in this window.
+
+Which methods reach which documents:
+
+- `insert` and `jumpTo` work on any listed document. For one in another window, that window does the work (and re-checks your permission), and `jumpTo` brings that window to the front. This is how a "Send to speech" plugin works in the classic layout, where every document has its own window.
+- `read`, `selection`, `replace` and `remove` only work on documents `here`. For the others, `read` and `selection` answer `null`, and `replace` and `remove` answer `no-doc`.
+- `docId` is `null` for documents in other windows.
+- Something that can't be copied between windows (a function in the request, say) makes a cross-window `insert` answer `bad-request`.
+
 All text is plain. `cite` is the short cite (cite-formatted text), and `citeParagraphs` are the full cite paragraphs. Live views and linked copies are skipped, because their content lives elsewhere. The call is cheap enough to make on every `events.onDocChange`. Heading ids are what `doc.insert({ at: { after } })`, `doc.jumpTo` and `annotations.set` take. An id is `null` on a heading that doesn't have one yet.
 
 #### Adding content (`doc.edit` → `api.doc.insert`)
@@ -830,14 +924,35 @@ All text is plain. `cite` is the short cite (cite-formatted text), and `citePara
 const r = await api.doc?.insert?.({
   text: 'Line one\nLine two',   // lines become paragraphs / headings; ≤ 100,000 chars
   role: 'card',                 // 'pocket'|'hat'|'block'|'tag'|'analytic'|'body'|'card'|'cite'|'inline'
-  at: { after: headingId },     // 'cursor' (default) | 'end' | { after: headingId }
+  at: { after: headingId },     // 'cursor' (default) | 'paragraphEnd' | 'end' | { after: headingId }
   newParagraph: true,           // default true
   docUid,
 });
-// { ok: true } | { ok: false, error: 'no-doc'|'read-only'|'spectator'|'not-found'|'mirrored'|'locked'|'bad-request' }
+// { ok: true } | { ok: false, error: 'no-doc'|'read-only'|'spectator'|'not-found'|'mirrored'|'locked'|'body-text'|'bad-request' }
 ```
 
 Each call is one undo step, and Repeat (Mod-Y) never replays it. An insert is refused, never silently dropped, in read mode, for spectators, inside live views and linked copies, and in AI-locked regions. `{ after: id }` inserts at the end of that heading's section or card.
+
+`insert` only adds. With `at: 'cursor'` and text selected, it inserts right after the selection; it never replaces it (that takes `doc.modify` or `doc.delete`).
+
+**Cursor or paragraph end.** With `at: 'cursor'`, new paragraphs go exactly at the cursor, the way F2 paste and companion apps insert. If the cursor is in the middle of a paragraph, that paragraph is split, and the text after the cursor ends up at the end of your last new paragraph:
+
+```
+The economy will| collapse by 2030.   + insert({ text: 'Analysis' })
+→ The economy will
+  Analysis collapse by 2030.
+```
+
+That is rarely what a plugin adding its own paragraph wants, and in a card's evidence it makes the quote read as if it continued in your words. Use `at: 'paragraphEnd'` instead: the end of the paragraph the cursor (or the end of the selection) is in. New paragraphs go right after it and never split it, and inline text (`newParagraph: false`) is appended to it. Headings and cards still go to the nearest outline slot, as with `'cursor'`. Builds before beta 3 refuse `'paragraphEnd'` with `bad-request`; fall back to `'cursor'` there if you must.
+
+**No line break at all.** The default `newParagraph: true` starts a new paragraph before your text, but never adds one after it: your last line joins whatever followed the cursor (so at the very start of a paragraph, `'cursor'` gives `Analysisthe economy…`). To add words inside a paragraph instead, a correction next to a garbled word for example, pass `newParagraph: false`: the text goes in exactly at the cursor, with no paragraph created. In a card's evidence it is bracketed (below), and the original words stay: removing or rewording them takes `doc.modify` and is refused there by the evidence rule.
+
+**Adding to a card's evidence.** Words you add to an existing card's body are put in square brackets by CardMirror, the way debaters mark words that aren't the source's:
+
+- inline text (`newParagraph: false`) landing in a card body paragraph: `quoted text[ your words]`;
+- new body paragraphs inside an existing card (text mode, or `paragraphs` entries before the first heading): `[your paragraph]`, one pair per paragraph.
+
+So don't add brackets yourself: text bound for evidence that already contains square brackets, or characters that look like them (full-width `［］`, `⟦⟧`, `【】` and similar), fails with `body-text`. New cards you insert (a `tag` and what follows it), tags, cites, undertags and analytic units are never bracketed.
 
 ##### Formatted paragraphs (`paragraphs`)
 
@@ -858,6 +973,7 @@ const r = await api.doc?.insert?.({
 ```
 
 - `role` is `'pocket' | 'hat' | 'block' | 'tag' | 'analytic' | 'cite' | 'body' | 'undertag'`. A `tag` starts a card and an `analytic` starts an analytic unit. The `cite`, `body` and `undertag` entries after it go inside that card or unit, until the next heading.
+- A paragraph is a cite because of its cite-formatted text, as in the editor. So give a `cite` entry at least one `cite` span (the short cite, like `Smith 24` above). One without any, or whose cite characters are all under `emphasis`, becomes a `body` paragraph, and is bracketed like one when it lands in an existing card's evidence.
 - `cite`, `body` and `undertag` entries **before** the first heading go where `role: 'card'` text goes: into the card at the target, or as plain paragraphs outside a card. The headings and cards that follow are placed at the nearest outline slot, the same place a dragged heading would land, so they never split a card.
 - `text` is one paragraph, with no line breaks. Spans use `[from, to)` offsets into `text`. Different styles may overlap.
 - `cite` and `emphasis` can't overlap on the same characters. Where they do, `emphasis` wins. Either one replaces `underline` in body text, matching what the editor does.
@@ -866,6 +982,216 @@ const r = await api.doc?.insert?.({
 - Each paragraph carries only the formatting you send. Text without spans is plain.
 - The whole call is one undo step. Heading ids are new: `headingId`s from a card you read are never reused.
 - Any of these makes the call `bad-request`: both `text` and `paragraphs`, an empty or non-array `paragraphs`, more than 2,000 entries, more than 100,000 characters in total, an unknown role, a line break in `text`, or a span out of range.
+
+#### Text addresses (`PluginTextRange`)
+
+`doc.modify`, `doc.delete`, `doc.annotate` and `doc.selection` name
+existing text the way `doc.read` describes it, never by position:
+
+```ts
+{ headingId: card.headingId, part: 'body', index: 1, match: 'exact text', occurrence: 0 }
+```
+
+- `part` is `'heading'` (the heading itself) or `'cite'` / `'body'` /
+  `'undertag'`, paragraphs of the card or analytic unit the heading
+  starts. `index` is the paragraph's index in `citeParagraphs` / `body`
+  / `undertags` (default 0).
+- `match` is the exact text there now (≤ 10,000 characters);
+  `occurrence` picks among repeats in that paragraph (default 0).
+  `replace` and `remove` require `match`, so a document that changed
+  since you read it fails with `changed` instead of being edited blind.
+- Text outside cards and headings, and inside live views or linked
+  copies, has no address.
+
+#### Changing text (`doc.modify` → `api.doc.replace`)
+
+```ts
+const r = await api.doc?.replace?.({
+  edits: [
+    { range: { headingId, part: 'cite', match: 'Smith 24' }, text: 'Smith 2024' },
+    { range: { headingId, part: 'heading', match: 'Warming' }, text: 'Climate change',
+      formatting: [{ from: 0, to: 7, style: 'emphasis' }] }, // optional
+  ],
+  docUid,
+});
+// { ok: true, ignoredStyles? } | { ok: false, error, editIndex? }
+// error: 'no-doc'|'read-only'|'spectator'|'not-found'|'changed'|'mirrored'|'locked'
+//        |'bad-request'|'needs-delete'|'needs-user-action'|'body-text'
+```
+
+- All edits apply as one undo step, or none do. `editIndex` says which
+  edit failed. Overlapping edits are `bad-request`.
+- `text` is one paragraph (no line breaks) and can't be empty. Without
+  `formatting` it takes the formatting of the first character it
+  replaces; with it, exactly the spans you send.
+- **Card evidence keeps its words.** A card's body paragraphs are
+  quoted evidence, so an edit there may change how the text looks, not
+  what it says. A paragraph's letters and digits must stay the same and
+  in the same order, with word breaks where they were and any
+  punctuation that touches a digit (`90.5%`, `-5`, `1,000`). Formatting,
+  spacing, quote style, other punctuation, ligatures (`ﬁ` → `fi`) and
+  line-break hyphens (`eco- nomic` → `economic`) can change. Anything
+  else fails with `body-text`, the error upstream CardMirror's
+  `/replace` route uses for the same rule. Several edits to one
+  paragraph are judged together. Text inside balanced square brackets
+  doesn't count, since brackets mark words that aren't the source's:
+  you can reword or remove `[sic]`, or words `insert` bracketed, but
+  not move a bracket so it takes in quoted words. Analytic units, tags, cites and
+  undertags aren't evidence and can be reworded freely.
+- **No invisible characters.** Zero-width characters, direction marks
+  and overrides, and the BOM are removed from any text a plugin adds
+  with `replace`, `insert` or `create`, and `formatting` offsets are
+  moved to match. Text that is nothing but those characters is
+  `bad-request`.
+- **Replace isn't delete.** An edit that removes more than 20
+  characters *and* more than half of its `match` fails with
+  `needs-delete` unless the plugin also holds `doc.delete`.
+- **Volume budget.** More than 50 edits or 5,000 characters changed in
+  one document within 10 seconds (this call included) only runs within
+  10 seconds of a trigger for your plugin; otherwise `needs-user-action`.
+  Large changes (20+ places or 2,000+ characters) post a status-bar
+  notice, labeled with your plugin's name, with an Undo button.
+- Refused, never silently dropped, in read mode, for spectators, in
+  AI-locked regions, and at most 500 edits per call.
+
+#### Deleting content (`doc.delete` → `api.doc.remove`)
+
+```ts
+const r = await api.doc?.remove?.({
+  targets: [
+    { headingId: staleCard.headingId },                          // a whole card / analytic unit
+    { headingId, part: 'undertag', match: ' (internal note)' },  // a stretch of text
+  ],
+});
+// same result shape as replace (no 'needs-delete'; 'body-text' as below)
+```
+
+- `doc.delete` is **critical**: it starts unticked at install, so most
+  users will grant it through `api.permissions.request('doc.delete', …)`
+  when your feature needs it.
+- A target without `part` removes the card or analytic unit that
+  heading starts; pockets, hats and blocks can't be removed whole
+  (`bad-request`). Text targets require `match`.
+- Inside a card's body, a text target may remove only what doesn't
+  change what the card says (stray spaces, punctuation away from
+  digits, invisible characters). Removing words fails with
+  `body-text`; remove the whole card by its heading id instead.
+- One undo step, all or nothing, the same volume budget and Undo notice
+  as `replace`.
+
+#### Where the user is (`doc.selection`, with `doc.read`)
+
+```ts
+const sel = api.doc?.selection?.(docUid); // null when no such doc is open
+// { docUid, empty, text, truncated?, from: PluginTextPoint, to: PluginTextPoint }
+// PluginTextPoint: { headingId: string|null, part: 'heading'|'cite'|'body'|'undertag'|null, index, offset }
+```
+
+`text` is the selected text, paragraphs joined by line breaks, at most
+10,000 characters (`truncated: true` when cut). `from` / `to` use the
+text-address vocabulary, with `offset` in characters into that
+paragraph; `headingId` is `null` where text has no address. Pair it
+with `events.onSelectionChange`, which only says that the selection
+moved.
+
+#### Opening documents from disk (`doc.open` → `api.doc.open`)
+
+```ts
+const r = await api.doc?.open?.();                          // the system file picker
+const r2 = await api.doc?.open?.({ path: '/Users/me/Backfiles/Aff.cmir' }); // desktop only
+// { ok: true, docUid: string | null }
+// | { ok: false, error: 'cancelled'|'needs-user-action'|'unavailable'|'not-found'|'unsupported-format'|'bad-request' }
+```
+
+- It opens the way File → Open does: in a new window in
+  single-document mode, or a pane the user picks in the workspace, and
+  a file already open in another window isn't opened twice. `docUid`
+  is set when the document is open in **this** window afterwards,
+  including when it already was (so `api.doc` can reach it), and `null`
+  otherwise.
+- `path` must be absolute and end in `.cmir` or `.docx`; anything else,
+  including a `.cmir-journal` recovery file, is `unsupported-format`.
+  The web version has no paths (`unavailable`).
+- Like `doc.create`, only within 10 seconds of a trigger for your
+  plugin; otherwise `needs-user-action`.
+- Pass a `path` only right after the user acts on your plugin (a
+  command, a menu item, a panel click), never from an event handler.
+  The 10-second window is the only part of that CardMirror enforces.
+- Only files CardMirror already knows the user put in play open by
+  path: ones under a File search folder, or opened, picked or saved
+  before. Anything else, and anything in a folder the user excluded
+  under **Settings → Plugins → Folders plugins can't open**, answers
+  `not-found`, as if the file didn't exist. The picker form isn't
+  affected by the exclusions.
+- It gives you a document, not a file's bytes: read it with `doc.read`
+  like any other open document. For the bytes of a file the user
+  picks, use `files.pick`.
+- `doc.open` sits in the consent dialog's "Change your documents"
+  row, though it changes nothing by itself: what it opens, your other
+  permissions then reach.
+- `files.pick`, `files.save` and `files.data` share `api.files`.
+  Without `files.data`, its methods are still there but throw a
+  `PluginPermissionError`: check `api.permissions?.has('files.data')`.
+
+#### Reading a file the user picks (`files.pick` → `api.files.pick`)
+
+```ts
+const r = await api.files?.pick?.({
+  extensions: ['pdf'],          // optional: offered in the picker, without the dot
+  description: 'PDF documents', // optional: the filter's label
+  maxBytes: 20 * 1024 * 1024,   // optional: at most (and by default) 64 MB
+});
+// { ok: true, name, bytes: Uint8Array }
+// | { ok: false, error: 'cancelled'|'needs-user-action'|'too-large'|'unavailable'|'bad-request' }
+```
+
+- It always shows the system file picker, titled with your plugin's name. There is no `path`: you get only the file the user picks. For documents (`.cmir`, `.docx`) that should open as documents, use `doc.open`.
+- `name` is the file's name, never its path. The extension filter is a convenience, not a guarantee (the user can pick another file), so check what you got.
+- Only within 10 seconds of the user using your plugin: running a command, clicking its menu item, notice button or panel, or answering its dialog. An event reaching your plugin (a document opening, the focus moving) doesn't count. Otherwise `needs-user-action`, without a dialog.
+- Picking a file counts as using your plugin, so `doc.create` or `files.save` can follow even after a long browse.
+- The web version uses the browser's own picker (no title).
+
+#### Saving a file (`files.save` → `api.files.save`)
+
+```ts
+const r = await api.files?.save?.({
+  name: '1AC.pdf',           // the suggested name, not a path
+  bytes,                     // Uint8Array, at most 64 MB
+  extensions: ['pdf'],       // optional: the only extensions the saved file may have
+});
+// { ok: true, name } | { ok: false, error: 'cancelled'|'needs-user-action'|'too-large'|'refused-type'|'unavailable'|'bad-request' }
+```
+
+- It always shows the system save dialog, starting at `name`; the user decides where the file goes and what it is called (`name` in the result, never the path). The system dialog asks before replacing a file.
+- `refused-type`: programs, scripts, launchers, libraries and package or installer formats are never written (`.exe`, `.bat`, `.ps1`, `.msi`, `.sh`, `.desktop`, `.app`, `.dmg`, `.pkg`, `.deb`, `.rpm`, `.pkg.tar.zst`, `.flatpak`, `.snap`, `.AppImage`, `.jar`, `.lnk`, `.dll`, … the full list is `REFUSED_SAVE_SUFFIXES` in `src/editor/plugin-file-rules.ts`), nor hidden names (`.bashrc`). With `extensions`, any other extension is refused too. This is checked on your suggestion **and** on the name the user types in the dialog, so a file can't be renamed into one of these.
+- Same 10-second window as `files.pick`; a successful save renews it.
+- Desktop only: the web version answers `unavailable`, because a browser download is written before its final name could be checked.
+
+#### Printing and rendering pages (`print.pages` → `api.print`)
+
+```ts
+// A PDF of the whole document, as the user sees it, with bookmarks and page numbers:
+const pdf = await api.print?.toPdf({
+  source: { doc: 'all' },                 // or 'selection', or { headingId }; + docUid?
+  page: 'Letter',                         // 'A4' | 'Legal' | { widthIn, heightIn }
+  outline: true,                          // pockets/hats/blocks/tags become PDF bookmarks
+  footer: '{title} · {page} of {pages}',
+});
+// Your own page as an image:
+const png = await api.print?.toImage({ source: { html: '<div style="…">…</div>' }, width: 800, scale: 2 });
+// The system print dialog:
+const shown = await api.print?.show({ source: { doc: { headingId } } });
+// toPdf / toImage: { ok: true, bytes: Uint8Array }; show: { ok: true, printed: boolean }
+// | { ok: false, error: 'busy'|'too-large'|'failed'|'no-doc'|'needs-permission'|'needs-user-action'|'unavailable'|'bad-request' }
+```
+
+- **Sources.** `{ html }` is your own page. `{ doc }` is part of an open document (the focused one unless `docUid` names another), rendered by CardMirror the way Copy renders it: the user's sizes, colors and font, on white. `'selection'` (an empty selection is `bad-request`), `'all'`, or `{ headingId }` for the section a heading starts: a card, an analytic unit, or a pocket, hat or block with everything under it (`no-doc` when there is no such heading). A document source also needs `doc.read` (`needs-permission` otherwise), since the result carries the document's text, and its `title` defaults to the document's name.
+- **Your HTML is sealed.** It renders with JavaScript off, and nothing outside the page loads: no web requests, no local files. Inline your styles, and use `data:` URLs for images and fonts. At most 32 MB of HTML.
+- **Options.** `page` (default Letter), `landscape`, `margins` (`{ top, bottom, left, right }` in inches, 0 to 4, default 0.75), `header` / `footer` (one line of plain text; `{page}`, `{pages}` and `{title}` are filled in, and the margin grows to fit), `title` (the PDF's title). `toPdf` also takes `outline` (bookmarks from h1 to h4) and `tagged` (an accessible PDF). `toImage` takes `width` (16 to 4096 CSS pixels), `height` (default: the page's full height, at most 16384), `format` (`'png'` or `'jpeg'`) and `scale` (1 to 4). Invalid options are `bad-request`; unknown ones are ignored.
+- `show` opens the system print dialog and needs the 10-second user window (`needs-user-action`). `printed` is false when the user cancelled. The dialog does page numbers itself, so `{page}` and `{pages}` are dropped from its header and footer.
+- One render per plugin at a time (`busy`), at most 60 seconds (`failed`), and results of at most 64 MB (`too-large`).
+- Desktop only: the web version answers `unavailable`.
+- To save a PDF, pass its bytes to `files.save`.
 
 #### Opening new documents (`doc.create` → `api.doc.create`)
 
@@ -881,7 +1207,7 @@ const r = await api.doc?.create?.({
 - In the three-pane workspace it opens as a new tab in the focused slot, and `docUid` works with every other method. In single-document mode on desktop it opens in a **new window**: `docUid` names it, but methods in this window can't reach it. The web version's single-document mode can't open another document, so it returns `unavailable`.
 - Like `doc.jumpTo`, it only works within 10 seconds of a trigger for your plugin, and otherwise returns `needs-user-action`.
 - `title` is at most 120 characters. Path separators and control characters become spaces.
-- `paragraphs` follows the `doc.insert` rules. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
+- `paragraphs` follows the `doc.insert` rules, with larger limits: up to 50,000 paragraphs and 2,000,000 characters. All entries are doc-level here, so leading body paragraphs become plain paragraphs. A malformed list, or a `title` that isn't a string, returns `bad-request`.
 - `doc.create` needs neither `doc.read` nor `doc.edit`. It never touches a document that is already open.
 
 #### Events (`doc.events` → `api.events`)
@@ -986,11 +1312,17 @@ With the option, every outline item gets `formatting: PluginTextSpan[]` and ever
 | `collab.viewCode` | medium | Read your sessions’ view-only links | `collab.viewCode`, `collab.viewAddress` |
 | `doc.annotate` | low | Mark text in your documents | `annotations.set`, `annotations.clear` |
 | `doc.create` | low | Open new documents | `doc.create` |
+| `doc.delete` | critical | Delete content from your documents | `doc.remove` |
 | `doc.edit` | high | Add content to your documents | `doc.insert` |
 | `doc.events` | low | Notice when you edit or switch documents | `events.onDocChange`, `events.onSelectionChange`, `events.onFocusChange`, `events.onDocOpen`, `events.onDocClose` |
-| `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo` |
+| `doc.modify` | high | Change text in your documents | `doc.replace` |
+| `doc.open` | high | Open files from your computer | `doc.open` |
+| `doc.read` | medium | Read your open documents | `doc.read`, `doc.jumpTo`, `doc.selection`, `doc.list` |
 | `files.data` | medium | Store its own data in your documents | `files.onSave`, `files.onOpen`, `files.get`, `files.focusedDoc` |
+| `files.pick` | medium | Read files you pick | `files.pick` |
+| `files.save` | medium | Save files where you choose | `files.save` |
 | `net.fetch` | high | Connect to websites | `net.fetch` |
+| `print.pages` | low | Print and render pages | `print.toPdf`, `print.toImage`, `print.show` |
 | `ui.contextMenu` | low | Add right-click menu items | `menu.add` |
 | `ui.dialogs` | low | Show dialogs | `ui.choose`, `ui.confirm` |
 | `ui.notices` | low | Post notices in the status bar | `notices.post` |

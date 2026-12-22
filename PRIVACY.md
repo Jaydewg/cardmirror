@@ -1,6 +1,6 @@
 # CardReflex Privacy Policy
 
-**Last updated: November 26, 2026**
+**Last updated: December 21, 2026**
 
 CardReflex is a debate evidence editor. This policy explains, in plain
 language, what happens to your data when you use it.
@@ -46,7 +46,23 @@ Everything CardReflex keeps is stored on your own computer:
   history file** per session, so you can recover an earlier version. History
   files are deleted automatically after 30 days, or whenever you delete them;
 - installed plugins and the data they store;
+- a tally of your activity, kept for possible future features: counts such as
+  files opened, saves, cards sent to speech and minutes of prep used, plus
+  which days you used the app. Numbers only, with no document content, filenames or
+  names. It is never sent anywhere;
 - crash logs and crash dumps (see §8).
+
+- If you turn on **Round Mode**: a log of outside contributions made while it
+  is on — for each co‑editing session open on your device, who its
+  participants say they are and each edit another person made (who, when,
+  which file, how much was added and removed, and an excerpt of up to 200
+  characters); the cards you sent and received (the other person's name and
+  personal code, the title, the time); and when the app was started. Your own
+  edits are not logged. **The log is never uploaded or sent anywhere.** It
+  leaves your device only if *you* export it and hand the file to someone.
+  **Turning Round Mode off deletes the log**; the start and end time of each
+  past round is kept until you clear that record (Settings → General → Round
+  Mode). Round Mode is not part of CardReflex Lite.
 
 **Retention:** this data stays on your device until you delete it or
 uninstall the app (session history files also expire after 30 days). I have
@@ -80,6 +96,12 @@ that you, your team or your school runs (Settings → Collaboration).
   inactivity. A relay's operator can change these settings.
 - **Your display name**, if you set one, travels inside the encrypted content
   to the people you share with; a relay can't read it.
+- **Machine id.** When you join a co-editing session, the app tells the
+  session a one-way hash of your pairing code (not the code itself, so it
+  can't be used to send you cards). It is stored inside the session's
+  encrypted data, so every participant can read it for as long as the session
+  exists and the relay can't. It lets a participant who has Round Mode on
+  record which machine made an edit.
 - **Invite links.** A co-editing invite link opens the **CardMirror web app at
   cardmirror.app**, which is run by the CardMirror project, not by me. The
   session key and any guest pass are in the part of the link after `#`, which
@@ -111,6 +133,11 @@ some surrounding document text, any image you ask about, and the prompt) goes
 
 None of this passes through me. If you don't add a key, nothing is ever sent
 to an AI provider.
+
+**Local model for cites (desktop, optional).** If you turn on **Use a local
+model for cites**, the cite tools run on a small model on your own computer
+instead, and the text they work on never leaves it (see §7 for the one-time
+download).
 
 ---
 
@@ -150,6 +177,12 @@ Plugins are off until you enable them, and none are installed by default.
   device: **no audio ever leaves it.** If you also turn on AI dictation
   clean-up, the dictated *text* (never the audio) goes to your AI provider as
   in §4.
+- **Local cite model**, if you turn it on, downloads once (about 2.1 GB): the
+  model from the CardMirror project's `cardmirror-models` releases on GitHub,
+  and the llama.cpp engine from the `ggml-org/llama.cpp` releases on GitHub.
+  GitHub sees your IP address. After that it runs entirely on your device.
+  A newer app version may offer a cite model update (usually a few dozen MB),
+  downloaded from the same place only when you click it.
 - **Microphone:** CardReflex uses the microphone only for voice control and
   dictation, and only while you have one of them turned on. Windows controls
   whether it may use the microphone at all: Windows Settings → Privacy &
@@ -218,6 +251,11 @@ CardReflex, its own policies also apply.
 - **Co-editing:** the host's **End session** deletes the session's data from
   the relay (per the relay's settings); you can clear a session's local
   record any time.
+- **Round Mode log:** turning Round Mode off deletes it. The record of past
+  rounds' start and end times is cleared with **Clear this record** in
+  Settings → General → Round Mode.
+- **Activity tally:** turn off **Keep a private tally of your activity** in
+  Settings → General to stop counting, and use **Clear tally…** to erase it.
 - **AI and translation:** remove your API key, or just don't use those
   features.
 - **Microphone:** Windows Settings → Privacy & security → Microphone.

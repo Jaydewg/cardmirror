@@ -34,6 +34,7 @@
  * of an analytic_unit.
  */
 
+import { BRAND } from '../brand-build.js';
 import { linkUrls } from './autolink.js';
 import { Fragment, type Mark, type MarkType, type Node as PMNode, type ResolvedPos } from 'prosemirror-model';
 import { EditorState, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state';
@@ -1783,8 +1784,11 @@ function withGapFix(
       // left dangling as a side effect of formatting a WORD, not for
       // whitespace/punctuation the user selected directly.
       if (!WORD_CHAR_RE.test(tr.doc.textBetween(r.from, r.to))) continue;
+      // A filtered paint can leave a painted symbol the gap matcher does
+      // not know as a word edge ("50%", "word —"); there any painted
+      // non-gap character is an edge, so the space beside it still fills.
       const span = expandToAdjacentBookends(tr.doc, r.from, r.to);
-      forEachGap(tr.doc, span.from, span.to, (hit) => {
+      forEachGap(tr.doc, span.from, span.to, { anyEdge: !!painted }, (hit) => {
         // Only the gaps at the EDGES of the selection get the merge treatment
         // — where it meets an adjacent word. A gap INTERNAL to the selection
         // (both bookends inside it) is part of what the user just styled;
@@ -1836,10 +1840,10 @@ const UNDERLINED_MARKS = new Set(['underline_mark', 'underline_direct', 'emphasi
 /**
  * "Highlight underlined text only" (Settings → Editing): narrow the ranges a
  * highlight / shading paint touches to the text that is underlined or
- * emphasized. Two rules, per word — the SAME word a double-click selects
- * (`word-break.ts`: a maximal run of letters, digits and apostrophes;
- * punctuation, dashes, spaces and inline leaves all end a word, so
- * "nuclear—armed" is two words and "weapons," is a word plus a comma):
+ * emphasized. Two rules, per word — a maximal run of letters and digits,
+ * with apostrophes inside it (`word-break.ts`; punctuation, dashes, spaces
+ * and inline leaves all end a word, so "nuclear—armed" is two words and
+ * "weapons," is a word plus a comma):
  *
  *   1. A word with no emphasis keeps its underlined characters.
  *   2. A word with ANY emphasis keeps only its emphasized characters — so
@@ -1847,17 +1851,19 @@ const UNDERLINED_MARKS = new Set(['underline_mark', 'underline_direct', 'emphasi
  *      weapons", painting the words highlights just the emphasized part.
  *      The whole word decides, even the part outside the selection.
  *
- * Non-word characters — spaces, punctuation, dashes — are gap content and
- * are not kept on their own: the gap bridger (when on) fills the gaps
- * between two painted neighbors, which is how the setting composes with
- * "Bridge formatting across gaps". One exception: an underlined
- * punctuation run with no whitespace that JOINS two kept words
- * ("nuclear—armed") is kept with them, because the bridger never bridges
- * dashes and a hole there would be wrong. (Before 2026-10-29 a word was
- * any run of non-whitespace, so an em-dash-joined pair counted as one
- * word and emphasis in one half suppressed the plain underline in the
- * other.) Returns the kept pieces clipped to the input ranges, merged
- * where contiguous; an empty list when nothing in the selection qualifies.
+ * Punctuation and symbols (quotes, %, dashes, commas) are not part of any
+ * word and are judged on their own: kept when underlined, even beside a
+ * word whose emphasis rule dropped the adjacent letter, and even when the
+ * selection is nothing but the mark. A tick is punctuation unless it sits
+ * between two letters ("don't"). Whitespace is never kept: the gap
+ * bridger (when on) fills the space between two painted neighbors, which
+ * is how the setting composes with "Bridge formatting across gaps".
+ * (History: before 2026-10-29 a word was any run of non-whitespace, so
+ * "nuclear—armed" was one word and emphasis in one half suppressed the
+ * underline in the other; from then until 2026-12-12 punctuation was
+ * never kept except a dash joining two kept words, which made quotes and
+ * percent signs unpaintable.) Returns the kept pieces clipped to the input
+ * ranges, merged where contiguous; an empty list when nothing qualifies.
  *
  * Only BODY text is filtered. Headings (pocket / hat / block / tag), cites
  * and analytics are painted whole — their text is read in full, so there's
@@ -1908,43 +1914,32 @@ export function restrictToUnderlinedText(
       });
       const lo = Math.max(0, from - base);
       const hi = Math.min(size, to - base);
-      // Pass 1 — words. `kept` is decided for the WHOLE textblock (the
-      // join rule below needs neighbors outside the range); the emit at
-      // the end clips to [lo, hi).
+      // A quote mark is not part of a word: an apostrophe counts as a
+      // word character only between two letters or digits ("don't"), so
+      // the ticks around 'nuclear' are punctuation like double quotes.
+      const letter = (k: number): boolean =>
+        k >= 0 && k < size && isWordChar(ch[k]!) && ch[k] !== "'" && ch[k] !== '’';
+      const wordish = (k: number): boolean =>
+        letter(k) || ((ch[k] === "'" || ch[k] === '’') && letter(k - 1) && letter(k + 1));
+      // Pass 1 — words. The whole word decides, even the part outside
+      // the range; the emit at the end clips to [lo, hi).
       const kept = new Array<boolean>(size).fill(false);
       let i = 0;
       while (i < size) {
-        if (!isWordChar(ch[i]!)) { i++; continue; }
+        if (!wordish(i)) { i++; continue; }
         let j = i;
-        while (j < size && isWordChar(ch[j]!)) j++;
+        while (j < size && wordish(j)) j++;
         // Word is [i, j).
         const useEmphasis = emphasized.slice(i, j).some(Boolean);
         const keep = useEmphasis ? emphasized : underlined;
         for (let k = i; k < j; k++) if (keep[k]) kept[k] = true;
         i = j;
       }
-      // Pass 2 — joins. A run of punctuation with NO whitespace that sits
-      // between two kept characters ("nuclear—armed", "well-known",
-      // "x/y") is kept when it is underlined itself: the gap bridger
-      // deliberately never bridges dashes (a dash is a seam the user
-      // chose, see formatting-gaps.ts), so leaving it out would punch a
-      // hole in the paint that nothing fills. Any run touching whitespace
-      // is left to the bridger, like the space itself.
-      i = 0;
-      while (i < size) {
-        if (isWordChar(ch[i]!)) { i++; continue; }
-        let j = i;
-        let hasSpace = false;
-        let allUnderlined = true;
-        while (j < size && !isWordChar(ch[j]!)) {
-          if (/\s/.test(ch[j]!) || ch[j] === '\0') hasSpace = true;
-          if (!underlined[j]) allUnderlined = false;
-          j++;
-        }
-        if (!hasSpace && allUnderlined && i > 0 && j < size && kept[i - 1] && kept[j]) {
-          for (let k = i; k < j; k++) kept[k] = true;
-        }
-        i = j;
+      // Pass 2 — punctuation and symbols (quotes, %, dashes, commas) are
+      // judged on their own: kept when underlined, whatever the words
+      // beside them did. Whitespace is never kept; the bridger fills it.
+      for (let k = 0; k < size; k++) {
+        if (!wordish(k) && !/\s/.test(ch[k]!) && underlined[k]) kept[k] = true;
       }
       for (let k = lo; k < hi; k++) if (kept[k]) push(base + k, base + k + 1);
       return false;
@@ -4828,6 +4823,7 @@ export type RibbonCommandId =
   | 'aiAskAboutSelection'
   | 'aiCreateCite'
   | 'reformatAllCites'
+  | 'unloadLocalCiteModel'
   | 'translate'
   | 'repairText'
   | 'repairFormatting'
@@ -4841,14 +4837,15 @@ export type RibbonCommandId =
   | 'startFlowHost'
   | 'toggleVoice'
   | 'calibrateVoice'
-  | 'openCardCutter'
-  | 'addCutterContext'
-  | 'openCutterGuidance'
   | 'createFlashcard'
   | 'manageFlashcards'
   | 'wordCountSelection'
   | 'openShortcutsReference'
   | 'startUiTour'
+  | 'toggleRoundMode'
+  | 'checkForUpdates'
+  | 'openDownfile'
+  | 'exportRoundModeLog'
   | 'selectSimilar'
   | 'removeHyperlinks'
   | 'linkUrls'
@@ -5124,6 +5121,7 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'aiAskAboutSelection',
   'aiCreateCite',
   'reformatAllCites',
+  'unloadLocalCiteModel',
   'translate',
   'repairText',
   'repairFormatting',
@@ -5137,14 +5135,15 @@ export const RIBBON_COMMAND_IDS: RibbonCommandId[] = [
   'startFlowHost',
   'toggleVoice',
   'calibrateVoice',
-  'openCardCutter',
-  'addCutterContext',
-  'openCutterGuidance',
   'createFlashcard',
   'manageFlashcards',
   'wordCountSelection',
   'openShortcutsReference',
   'startUiTour',
+  'toggleRoundMode',
+  'checkForUpdates',
+  'openDownfile',
+  'exportRoundModeLog',
   'selectSimilar',
   'removeHyperlinks',
   'linkUrls',
@@ -5363,6 +5362,7 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   aiAskAboutSelection: 'Ask AI About Selection',
   aiCreateCite: 'Format Cite From Selection (AI)',
   reformatAllCites: 'Reformat Every Cite in Document (AI)',
+  unloadLocalCiteModel: 'Unload Local Cite Model (Free Memory)',
   translate: 'Translate Selection to Clipboard (AI)',
   repairText: 'Repair OCR/PDF Text (AI)',
   repairFormatting: 'Repair Formatting (AI)',
@@ -5376,14 +5376,15 @@ export const RIBBON_COMMAND_LABELS: Record<RibbonCommandId, string> = {
   startFlowHost: 'Start Flow Connection',
   toggleVoice: 'Toggle voice control',
   calibrateVoice: 'Calibrate voice control…',
-  openCardCutter: 'Cut card with AI…',
-  addCutterContext: 'Use Selection as Cutter Context',
-  openCutterGuidance: 'Edit File Cutting Guidance',
   createFlashcard: 'Create Flashcard From Selection',
   manageFlashcards: 'Manage Flashcards',
   wordCountSelection: 'Word Count Selection',
   openShortcutsReference: 'Open Keyboard Shortcuts',
   startUiTour: 'Take the UI Tour',
+  toggleRoundMode: 'Toggle Round Mode',
+  checkForUpdates: `Check for ${BRAND.productName} Updates`,
+  openDownfile: 'Downfile…',
+  exportRoundModeLog: 'Export Round Mode Log',
   selectSimilar: 'Select Similar Formatting',
   removeHyperlinks: 'Remove Hyperlinks',
   linkUrls: 'Link URLs',
@@ -5616,6 +5617,7 @@ export const RIBBON_COMMAND_ALIASES: Partial<Record<RibbonCommandId, readonly st
   condenseAndShrink: ['fast condense', 'condense and shrink', 'condense shrink'],
   aiAskAboutSelection: ['question'],
   reformatAllCites: ['reformat all cites', 'reformat cites', 'all cites', 'every cite', 'bulk cite'],
+  unloadLocalCiteModel: ['unload model', 'free memory', 'stop local model', 'local cite model', 'free ram'],
   pasteAsText: ['paste without formatting', 'paste unformatted', 'paste text'],
   pasteCondensed: ['paste condense', 'paste merge', 'paste flatten', 'paste no paragraphs', 'destructive paste'],
   removeHyperlinks: ['remove links', 'unlink'], // "delete …" via the delete/remove synonym group
@@ -5641,6 +5643,10 @@ export const RIBBON_COMMAND_ALIASES: Partial<Record<RibbonCommandId, readonly st
   goHome: ['start screen', 'welcome screen', 'dashboard'],
   openShortcutsReference: ['hotkeys', 'key bindings', 'shortcuts'],
   startUiTour: ['tour', 'onboarding', 'walkthrough', 'coach marks', 'tutorial'],
+  toggleRoundMode: ['round mode', 'start round', 'end round', 'tournament mode', 'competition mode', 'disable ai'],
+  openDownfile: ['downfile', 'compare files', 'merge', 'canon', 'canon file', 'diff', 'sync from canon', 'update my copy'],
+  checkForUpdates: ['update', 'software update', 'new version', 'upgrade', 'latest version'],
+  exportRoundModeLog: ['round log', 'audit log', 'round report', 'export round', 'save round log'],
   zoomReset: ['actual size'],
   cycleTheme: ['dark mode', 'light mode', 'toggle theme', 'switch theme', 'appearance'],
   cycleTimerPreset: ['switch timer preset', 'toggle timer preset', 'next timer preset', 'change timer preset', 'timer profile', 'timer preset'],
@@ -5719,15 +5725,6 @@ export const RIBBON_COMMAND_ALIASES: Partial<Record<RibbonCommandId, readonly st
   startFlowHost: ['warm flow', 'prewarm flow', 'flow connection', 'connect to flow', 'speed up flow'],
   toggleVoice: ['voice control', 'voice mode', 'dictation', 'speech', 'microphone', 'start voice', 'stop voice'],
   calibrateVoice: ['voice calibration', 'train voice', 'calibrate microphone', 'my voice'],
-  // The cutter shortcut serves double duty for its highlighting verbs, so
-  // those names resolve to it too.
-  openCardCutter: [
-    'cut card', 'card cutter', 'trim card', 'ai cut', 'auto highlight',
-    'highlight', 'add highlight', 'dehighlight', 'remove highlight', 'unhighlight',
-    'refine highlighting', 'refine highlight', 'rehighlight', 'fix highlighting',
-  ],
-  addCutterContext: ['cutter context', 'context section', 'designate context', 'cutting context'],
-  openCutterGuidance: ['file guidance', 'cutting guidance', 'cutter guidance', 'how this file works'],
   // Spelled-out slot numbers, so "one" / "two" / "three" surface the
   // slot focus (switch) + send-to-slot commands in the command bar.
   focusSlot1: ['one'],
@@ -5822,6 +5819,7 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   // far too expensive to sit behind a stray chord. Bind it in Settings →
   // Keyboard shortcuts if you want one.
   reformatAllCites: '',
+  unloadLocalCiteModel: '',
   translate: 'Mod-Shift-t',
   repairText: 'Mod-Shift-r',
   repairFormatting: 'Mod-Alt-r',
@@ -5836,14 +5834,15 @@ export const DEFAULT_RIBBON_KEYS: Record<RibbonCommandId, string | string[]> = {
   startFlowHost: '',
   toggleVoice: 'Alt-Shift-V',
   calibrateVoice: '',
-  openCardCutter: 'Mod-Alt-c',
-  addCutterContext: '',
-  openCutterGuidance: '',
   createFlashcard: '',
   manageFlashcards: '',
   wordCountSelection: '',
   openShortcutsReference: '',
   startUiTour: '',
+  toggleRoundMode: '',
+  checkForUpdates: '',
+  openDownfile: '',
+  exportRoundModeLog: '',
   selectSimilar: '',
   removeHyperlinks: '',
   linkUrls: '',
@@ -6126,6 +6125,9 @@ export interface RibbonContext {
   /** Confirm, then run the cite creator over every cite paragraph in the
    *  document — one model request each. */
   reformatAllCites: () => void;
+  /** Stop the local cite model now instead of waiting for its idle
+   *  timeout, to give its memory back. It reloads on the next cite. */
+  unloadLocalCiteModel: () => void;
   /** Translate the selection and copy the result to the clipboard. */
   translate: () => void;
   /** Repair OCR / PDF text errors in the selection in place. */
@@ -6147,18 +6149,6 @@ export interface RibbonContext {
   /** Toggle the voice-control session on/off (desktop only). */
   toggleVoice: () => void;
   calibrateVoice: () => void;
-  /** Open the AI card-cutter launch sheet for the current card. Gated on
-   *  `cardCutterActive` — a no-op when the experiment is off. */
-  openCardCutter: () => void;
-  /** Create an anchored cutter-context note from the selection. Gated
-   *  on `cardCutterActive`. */
-  addCutterContext: () => void;
-  /** Open (creating if absent) the doc's single anchorless file-guidance
-   *  note for the cutter. Gated on `cardCutterActive`. */
-  openCutterGuidance: () => void;
-  /** Whether the card-cutter experiment is currently enabled. Lets the
-   *  keymap fall through when off so the binding isn't consumed. */
-  cardCutterActive: () => boolean;
   createFlashcard: () => void;
   manageFlashcards: () => void;
   /** File-level commands. These work regardless of whether the editor
@@ -6308,6 +6298,8 @@ export interface RibbonContext {
   toggleMorphMode: () => void;
   /** Open an earlier state of a co-edited doc as its own unsaved copy. */
   recoverPreviousVersion: () => void;
+  /** Pick a canon file and a copy and open a Downfile window on them. */
+  openDownfile: () => void;
   /** Cycle the theme setting light → dark → system → light. */
   cycleTheme: () => void;
   /** Cycle the timer profile College → High School → Pomodoro (wraps). */
@@ -6368,6 +6360,7 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   aiAskAboutSelection: () => {},
   aiCreateCite: () => {},
   reformatAllCites: () => {},
+  unloadLocalCiteModel: () => {},
   translate: () => {},
   repairText: () => {},
   repairFormatting: () => {},
@@ -6381,10 +6374,6 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   startFlowHost: () => {},
   toggleVoice: () => {},
   calibrateVoice: () => {},
-  openCardCutter: () => {},
-  addCutterContext: () => {},
-  openCutterGuidance: () => {},
-  cardCutterActive: () => false,
   createFlashcard: () => {},
   manageFlashcards: () => {},
   newDocument: () => {},
@@ -6453,6 +6442,7 @@ const DEFAULT_RIBBON_CONTEXT: RibbonContext = {
   openJournalsFolder: () => {},
   toggleMorphMode: () => {},
   recoverPreviousVersion: () => {},
+  openDownfile: () => {},
   cycleTheme: () => {},
   cycleTimerPreset: () => {},
   toggleParagraphIntegrity: () => {},
@@ -6730,6 +6720,12 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
         ctx.reformatAllCites();
         return true;
       };
+    case 'unloadLocalCiteModel':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.unloadLocalCiteModel();
+        return true;
+      };
     case 'translate':
       return (state, dispatch) => {
         if (state.selection.empty) return false;
@@ -6811,31 +6807,6 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
         ctx.calibrateVoice();
         return true;
       };
-    case 'openCardCutter':
-      // Gated on the experiment being on. Returning false when off lets
-      // the keystroke fall through instead of being silently swallowed.
-      return (_state, dispatch) => {
-        if (!ctx.cardCutterActive()) return false;
-        if (!dispatch) return true;
-        ctx.openCardCutter();
-        return true;
-      };
-    case 'addCutterContext':
-      // Same gate as openCardCutter, plus a selection to anchor to.
-      return (state, dispatch) => {
-        if (!ctx.cardCutterActive()) return false;
-        if (state.selection.empty) return false;
-        if (!dispatch) return true;
-        ctx.addCutterContext();
-        return true;
-      };
-    case 'openCutterGuidance':
-      return (_state, dispatch) => {
-        if (!ctx.cardCutterActive()) return false;
-        if (!dispatch) return true;
-        ctx.openCutterGuidance();
-        return true;
-      };
     case 'createFlashcard':
       return (state, dispatch) => {
         if (state.selection.empty) return false;
@@ -6867,6 +6838,32 @@ function commandFor(id: RibbonCommandId, ctx: RibbonContext): Command {
       return (_state, dispatch) => {
         if (!dispatch) return true;
         void import('./ui-tour.js').then((m) => m.startUiTour());
+        return true;
+      };
+    case 'toggleRoundMode':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        void import('./round-mode/round-mode-ui.js').then((m) => m.toggleRoundMode());
+        return true;
+      };
+    case 'openDownfile':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        ctx.openDownfile();
+        return true;
+      };
+    case 'checkForUpdates':
+      // The Settings button's check, from the command bar or a key.
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        showToast('Checking for updates…');
+        void import('./update-check.js').then((m) => m.checkForUpdatesNow());
+        return true;
+      };
+    case 'exportRoundModeLog':
+      return (_state, dispatch) => {
+        if (!dispatch) return true;
+        void import('./round-mode/round-mode-ui.js').then((m) => m.exportRoundLog());
         return true;
       };
     case 'selectSimilar':

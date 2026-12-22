@@ -171,3 +171,33 @@ def test_separate_caps_and_watch_instead(relays):
     finally:
         for s in editors + extra:
             s.close()
+
+
+def test_a_reconnect_reclaims_only_its_own_kind_of_seat(relays):
+    """Upstream's slot reclaim (relay/test_server.py), with the caps split:
+    an editor reconnecting into a full room takes its own seat back, but a
+    spectator presenting that editor's sid gets a viewer seat and leaves
+    the editor's stream alone."""
+    a = relays["a"]  # A caps rooms at 3 editors
+    made = _made(a)
+    room = made["roomId"]
+    editors = [Sse(a, f"/rooms/{room}/stream?sid=e{i}") for i in range(3)]
+    extra = []
+    try:
+        assert [s.status for s in editors] == [200, 200, 200]
+        again = Sse(a, f"/rooms/{room}/stream?sid=e0")
+        extra.append(again)
+        assert again.status == 200
+        assert editors[0].closed.wait(5)
+        spy = Sse(a, f"/rooms/{room}/stream?sid=e1", _bearer(made["viewPass"]))
+        extra.append(spy)
+        assert spy.status == 200
+        time.sleep(0.5)
+        assert not editors[1].closed.is_set()
+        # The room is still full for a new editor.
+        over = Sse(a, f"/rooms/{room}/stream?sid=new")
+        extra.append(over)
+        assert over.status == 409
+    finally:
+        for s in editors + extra:
+            s.close()

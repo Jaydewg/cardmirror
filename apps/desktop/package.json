@@ -1,8 +1,8 @@
 {
   "name": "@cardmirror/desktop",
-  "version": "1.18.30-f",
+  "version": "1.21.22-f",
   "description": "CardMirror — Electron desktop wrapper",
-  "author": "Anthony Trufanov",
+  "author": "Jayden Wang",
   "homepage": "https://github.com/Jaydewg/cardmirror",
   "private": true,
   "type": "commonjs",
@@ -26,6 +26,7 @@
   },
   "build": {
     "appId": "com.cardmirror.app",
+    "copyright": "Copyright © 2026 Anthony Trufanov and Jayden Wang",
     "productName": "CardMirror",
     "executableName": "cardmirror",
     "electronVersion": "42.2.0",
@@ -105,7 +106,8 @@
         {
           "target": "nsis",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
           ]
         }
       ]
@@ -176,13 +178,13 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.3",
-    "koffi": "^3.0.2"
+    "koffi": "^3.1.1"
   },
   "devDependencies": {
-    "sherpa-onnx-node": "1.13.7",
     "concurrently": "^9.1.0",
     "electron": "^42.2.0",
     "electron-builder": "^26.8.1",
+    "sherpa-onnx-node": "1.13.7",
     "typescript": "^5.7.2",
     "wait-on": "^8.0.1"
   }

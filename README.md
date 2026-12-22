@@ -109,6 +109,14 @@ Desktop builds now live on the [Releases page](https://github.com/Jaydewg/cardmi
 Pick the file for your operating system, run the installer, and
 launch CardReflex like any other app.
 
+**Full guide: [INSTALL.md](INSTALL.md)**, which also covers updating
+and uninstalling. With a package manager it's one command:
+
+```sh
+winget install JaydenWang.CardReflex          # Windows
+brew install --cask jaydewg/tap/cardreflex    # macOS
+```
+
 
 ### macOS
 
@@ -120,7 +128,7 @@ launch CardReflex like any other app.
 
    - **"can't be opened because Apple cannot check it for malicious
      software"** → Open Finder → Applications, **right-click** (or
-     Control-click) **CardMirror** → **Open**. Click **Open** in the
+     Control-click) **CardReflex** → **Open**. Click **Open** in the
      confirmation dialog. From then on, normal double-click works.
 
    - **"is damaged and can't be opened"** → macOS has hard-quarantined
@@ -132,9 +140,13 @@ launch CardReflex like any other app.
      You'll be asked for your password. After that, normal
      double-click works.
 
+   Version 1.18.30 and earlier name the app **cardmirror** in Finder
+   (it keeps that name when it updates itself); use
+   `/Applications/cardmirror.app` in the command above.
+
 ### Windows
 
-1. Download `CardReflex Setup x.x.x.exe`.
+1. Download `CardReflex-Setup-x.x.x.exe`.
 2. Run the installer (Next → Install → Finish).
 3. **First launch only.** SmartScreen shows "Windows protected your
    PC." Click **More info** → **Run anyway**.
@@ -153,10 +165,16 @@ Two options for installation, depending upon distribution:
   For most graphical desktop environments with modern file managers, you should
   be able to run the AppImage by double-clicking after the `chmod +x` command.
 
-- **Arch and Arch-based distributions** — Grab `cardreflex-x.x.x.pacman` from the release directly and:
+- **Arch and Arch-based distributions**: grab `cardreflex-x.x.x.pacman`
+  from the release and run:
   ```sh
   sudo pacman -U cardreflex-x.x.x.pacman
   ```
+  **Had the CardMirror `.pacman` installed?** Run that command once
+  yourself and answer **y** when pacman asks to remove CardMirror (the
+  app's own update can't answer that question for you). Your settings
+  and documents stay where they are, and later updates work from inside
+  the app again.
 
 ### Modern Chromebooks
 
@@ -203,9 +221,6 @@ the releases page instead so you can grab the new `.dmg`.
 Going to a tournament? **Pause update checks for 1 week** (Settings →
 General → "About this install") stops all automatic checks and
 downloads until the shown resume date.
-
-Linux users who installed via the AUR can update with `yay -Syu`
-instead.
 
 *Microsoft Store versions are updated by the Store instead and may lag behind the Releases page because of the review process.*
 

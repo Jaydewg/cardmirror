@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/editor/toast.js', () => ({ showToast: vi.fn() }));
 
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState } from 'prosemirror-state';
+import { EditorState, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo } from 'prosemirror-history';
 import { schema, newHeadingId } from '../../src/schema/index.js';
@@ -218,6 +218,28 @@ describe('doc.edit engine', () => {
     expect(undone.doc.eq(st.doc)).toBe(true);
   });
 
+  it('never overwrites a selection: it inserts after it', () => {
+    const st0 = state();
+    let bodyPos = -1;
+    st0.doc.descendants((n, pos) => {
+      if (n.type.name === 'card_body') bodyPos = pos;
+    });
+    // Select the body paragraph's whole text.
+    const sel = TextSelection.create(st0.doc, bodyPos + 1, bodyPos + 1 + 'Read this not this.'.length);
+    const st = st0.apply(st0.tr.setSelection(sel));
+    for (const req of [
+      { text: 'ADDED', newParagraph: false },
+      { text: 'ADDED' },
+      { paragraphs: [{ role: 'body' as const, text: 'ADDED' }] },
+    ]) {
+      const built = buildPluginInsert(st, req, 'demo');
+      if (!('tr' in built)) throw new Error(built.error);
+      const text = st.apply(built.tr).doc.textContent;
+      expect(text).toContain('Read this not this.');
+      expect(text).toContain('ADDED');
+    }
+  });
+
   it('inserts at the end of the doc', () => {
     const st = state();
     const built = buildPluginInsert(st, { text: 'Closing block', role: 'block', at: 'end' }, 'demo');
@@ -321,9 +343,9 @@ describe('doc.edit engine: paragraphs', () => {
     expect({ ...copy, headingId: null }).toEqual({ ...src, headingId: null });
   });
 
-  it('leading body paragraphs join the card at the target', () => {
+  it('leading body paragraphs join the card at the target, bracketed (added evidence)', () => {
     const { next } = insert({ at: { after: TAG_ID }, paragraphs: [{ role: 'body', text: 'More evidence' }] });
-    expect(readDocStructure(next.doc).cards[0]!.body).toEqual(['Read this not this.', 'More evidence']);
+    expect(readDocStructure(next.doc).cards[0]!.body).toEqual(['Read this not this.', '[More evidence]']);
   });
 
   it('skips and reports unknown styles; normalizes highlight colors and shading', () => {
@@ -389,11 +411,15 @@ describe('api.doc', () => {
   it('methods exist per permission', () => {
     const h = makeHarness({ d1: mount() });
     h.register('demo', ['doc.read']);
-    expect(Object.keys(h.api().doc!)).toEqual(['read', 'jumpTo']);
+    expect(Object.keys(h.api().doc!)).toEqual(['read', 'jumpTo', 'list', 'selection']);
     h.register('editor', ['doc.edit']);
     expect(Object.keys(h.api('editor').doc!)).toEqual(['insert']);
     h.register('maker', ['doc.create']);
     expect(Object.keys(h.api('maker').doc!)).toEqual(['create']);
+    h.register('fixer', ['doc.modify']);
+    expect(Object.keys(h.api('fixer').doc!)).toEqual(['replace']);
+    h.register('cutter', ['doc.delete']);
+    expect(Object.keys(h.api('cutter').doc!)).toEqual(['remove']);
     h.register('none', ['doc.read'], []);
     expect(h.api('none').doc).toBeUndefined();
   });

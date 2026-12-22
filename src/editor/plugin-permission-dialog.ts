@@ -8,7 +8,12 @@
  */
 import { isBackdropClick } from './backdrop-click.js';
 import { popOverlay, pushOverlay } from './overlay-stack.js';
-import { PLUGIN_PERMISSIONS, type PluginPermissionInfo } from './plugin-permissions.js';
+import {
+  PLUGIN_PERMISSIONS,
+  layoutPermissions,
+  type PermissionSensitivity,
+  type PluginPermissionInfo,
+} from './plugin-permissions.js';
 import { armDialogFocus, captureFocusForDialog, installModalKeys } from './text-prompt.js';
 import { BRAND } from '../brand-build.js';
 
@@ -48,6 +53,21 @@ export function describeNetworkHosts(hosts: readonly string[]): string {
   return `Sites: ${hosts.join(', ')}`;
 }
 
+const SENSITIVITY_RANK: Record<PermissionSensitivity, number> = { low: 0, medium: 1, high: 2, critical: 3 };
+
+/** "Sensitive" for high, a red "Critical" for critical, nothing below. */
+function appendBadge(title: HTMLElement, sensitivity: PermissionSensitivity): void {
+  if (sensitivity === 'high') title.append(' ', el('span', 'pmd-plugin-perm-badge', 'Sensitive'));
+  else if (sensitivity === 'critical') {
+    title.append(' ', el('span', 'pmd-plugin-perm-badge pmd-plugin-perm-badge-critical', 'Critical'));
+  }
+}
+
+/** Whether a permission starts unticked when first asked for. */
+export function startsUnticked(permission: string): boolean {
+  return PLUGIN_PERMISSIONS[permission]?.sensitivity === 'critical';
+}
+
 /** One permission's label + description (+ a "sensitive" badge, + the
  *  plugin's reason, + for `net.fetch` the sites it would reach). When
  *  `control` is given (a checkbox) it leads the row. */
@@ -62,9 +82,7 @@ function permissionRow(
   if (control) row.append(control);
   const text = el('span', 'pmd-plugin-perm-text');
   const title = el('span', 'pmd-plugin-perm-label', info.label);
-  if (info.sensitivity === 'high') {
-    title.append(' ', el('span', 'pmd-plugin-perm-badge', 'Sensitive'));
-  }
+  appendBadge(title, info.sensitivity);
   text.append(title);
   if (info.description) text.append(el('span', 'pmd-plugin-perm-desc', info.description));
   if (permission === 'net.fetch') {
@@ -178,8 +196,11 @@ export interface PermissionConsentOptions {
   networkHosts?: readonly string[];
 }
 
-/** A ticked checkbox per permission, for the consent and manage
- *  dialogs; `boxes` collects them so OK can read the selection. */
+/** A checkbox per permission, for the consent and manage dialogs;
+ *  `boxes` collects them so OK can read the selection. Permissions are
+ *  laid out by `layoutPermissions`: related ones share a group row (one
+ *  tri-state box for all / some / none) with a Details dropdown of
+ *  per-permission boxes; critical ones always stand alone. */
 function permissionChecklist(
   permissions: readonly string[],
   checked: (p: string) => boolean,
@@ -188,23 +209,90 @@ function permissionChecklist(
   networkHosts?: readonly string[],
 ): HTMLElement {
   const list = el('div', 'pmd-plugin-perm-list');
-  for (const p of permissions) {
+  const memberBox = (p: string): HTMLInputElement => {
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.className = 'pmd-settings-toggle';
     box.checked = checked(p);
     box.setAttribute('aria-label', infoFor(p).label);
     boxes.set(p, box);
-    const reason = why ? { pluginName: why.pluginName, text: why.reasons?.[p] } : undefined;
-    list.append(permissionRow(p, box, reason, networkHosts));
+    return box;
+  };
+  const reasonFor = (p: string) => (why ? { pluginName: why.pluginName, text: why.reasons?.[p] } : undefined);
+  for (const entry of layoutPermissions(permissions)) {
+    if (entry.kind === 'single') {
+      const p = entry.permission;
+      list.append(permissionRow(p, memberBox(p), reasonFor(p), networkHosts));
+      continue;
+    }
+    list.append(groupBlock(entry.label, entry.members, memberBox, reasonFor, networkHosts));
   }
+  // Grouping reorders the rows; keep the grant in the order asked.
+  const ordered = permissions.filter((p) => boxes.has(p)).map((p) => [p, boxes.get(p)!] as const);
+  boxes.clear();
+  for (const [p, box] of ordered) boxes.set(p, box);
   return list;
+}
+
+/** A group row: its own box mirrors the members (checked when all are,
+ *  mixed when some are) and sets them all when clicked. */
+function groupBlock(
+  label: string,
+  members: readonly string[],
+  memberBox: (p: string) => HTMLInputElement,
+  reasonFor: (p: string) => { pluginName: string; text: string | undefined } | undefined,
+  networkHosts?: readonly string[],
+): HTMLElement {
+  const wrap = el('div', 'pmd-plugin-perm-group');
+  const head = el('label', 'pmd-plugin-perm-row pmd-plugin-perm-group-row');
+  const all = document.createElement('input');
+  all.type = 'checkbox';
+  all.className = 'pmd-settings-toggle';
+  all.setAttribute('aria-label', label);
+  const text = el('span', 'pmd-plugin-perm-text');
+  const title = el('span', 'pmd-plugin-perm-label', label);
+  const top = members.reduce<PermissionSensitivity>((acc, p) => {
+    const s = infoFor(p).sensitivity;
+    return SENSITIVITY_RANK[s] > SENSITIVITY_RANK[acc] ? s : acc;
+  }, 'low');
+  appendBadge(title, top);
+  text.append(title, el('span', 'pmd-plugin-perm-desc', members.map((p) => infoFor(p).label).join(' · ')));
+  head.append(all, text);
+  head.dataset.group = members.join(' ');
+
+  const details = el('details', 'pmd-plugin-perm-details');
+  details.append(el('summary', 'pmd-plugin-perm-summary', 'Details'));
+  const inner = el('div', 'pmd-plugin-perm-list pmd-plugin-perm-group-members');
+  const boxes = members.map((p) => {
+    const box = memberBox(p);
+    inner.append(permissionRow(p, box, reasonFor(p), networkHosts));
+    return box;
+  });
+  details.append(inner);
+
+  const sync = (): void => {
+    const on = boxes.filter((b) => b.checked).length;
+    all.checked = on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+  };
+  sync();
+  // A mixed group, or one carrying the plugin's own reasons, opens so
+  // the per-permission state is visible without a click.
+  if (all.indeterminate || members.some((p) => reasonFor(p)?.text)) details.open = true;
+  all.addEventListener('change', () => {
+    for (const b of boxes) b.checked = all.checked;
+    sync();
+  });
+  for (const b of boxes) b.addEventListener('change', sync);
+  wrap.append(head, details);
+  return wrap;
 }
 
 const checkedIn = (boxes: Map<string, HTMLInputElement>): string[] =>
   [...boxes].filter(([, box]) => box.checked).map(([p]) => p);
 
-/** Ask the user to consent. Every supported permission starts ticked;
+/** Ask the user to consent. Every supported permission starts ticked
+ *  (except critical ones, which start unticked);
  *  the user can untick any of them before agreeing, so a plugin never
  *  runs, even briefly, with a permission the user meant to refuse.
  *  Resolves with the ticked permissions on Install / Update / Allow
@@ -250,7 +338,8 @@ export function permissionConsentDialog(opts: PermissionConsentOptions): Promise
         body.append(
           permissionChecklist(
             opts.known,
-            (p) => !off.has(p),
+            // Critical permissions start unticked: the user opts in on purpose.
+            (p) => !off.has(p) && !startsUnticked(p),
             boxes,
             { pluginName: opts.name, reasons: opts.reasons },
             opts.networkHosts,
@@ -350,6 +439,7 @@ export function managePluginPermissionsDialog(opts: {
           });
           mark.append(undo);
           row.querySelector('.pmd-plugin-perm-text')?.append(mark);
+          row.closest('details')?.setAttribute('open', '');
         }
         body.append(list);
         const ask = el('label', 'pmd-plugin-perm-row pmd-plugin-perm-askagain');

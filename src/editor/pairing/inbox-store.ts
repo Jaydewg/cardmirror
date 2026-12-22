@@ -17,9 +17,25 @@
  * arrived — drives the unread badge and the "keep flashing" behavior.
  */
 
+import { logRoundEntry, roundModeState } from '../round-mode/round-mode.js';
 import { getElectronHost } from '../host/index.js';
 import { settings } from '../settings.js';
 import { cleanSubject } from './send-subject.js';
+import { bumpStatSince } from '../activity-stats.js';
+
+/** Round Mode: record items that arrived during the round. Every window
+ *  sees the same inbox, so each item is written once, keyed by its id. */
+function noteReceivedForRound(items: readonly InboxItem[]): void {
+  const round = roundModeState().active;
+  if (!round) return;
+  for (const it of items) {
+    if (it.receivedAt < round.startedAt) continue;
+    logRoundEntry(
+      { k: 'card-in', name: it.senderName, code: it.senderCode, label: it.subject || it.label, type: it.type },
+      `in:${it.id}`,
+    );
+  }
+}
 
 export interface InboxItem {
   /** Local id minted on receipt — stable identity within this machine. */
@@ -78,8 +94,10 @@ export function cleanInboxTags(raw: unknown): string[] {
   return out;
 }
 
-/** Longest note kept on an inbox item. */
-export const INBOX_NOTE_MAX_LENGTH = 4000;
+/** Longest note kept on an inbox item. Room for two long notes joined
+ *  by inbox mirroring when both machines edited one while apart
+ *  (apps/desktop/src/pairing-mirror.ts, which mirrors this number). */
+export const INBOX_NOTE_MAX_LENGTH = 20000;
 /** A note as stored: trailing whitespace dropped, capped. (Line breaks
  *  inside it are the user's.) */
 export function cleanInboxNote(raw: unknown): string {
@@ -143,6 +161,10 @@ class InboxStore {
   private ingest(items: InboxItem[]): void {
     this.items = items;
     recordRecentSenders(items);
+    noteReceivedForRound(items);
+    // CardReflex: activity tally. Every window sees the same inbox; the
+    // high-water mark counts each item once.
+    bumpStatSince('cardsReceived', items.map((it) => it.receivedAt));
   }
 
   /** Drop items whose sender is blocked. Blocked cards stay in the raw
@@ -200,15 +222,21 @@ class InboxStore {
     const additions = fresh.filter((f) => !this.items.some((it) => it.id === f.id));
     if (additions.length === 0) return;
     this.items = [...additions, ...this.items];
+    noteReceivedForRound(additions);
+    bumpStatSince('cardsReceived', additions.map((it) => it.receivedAt));
     writeLocal(this.items);
     this.fire();
   }
 
-  async remove(id: string): Promise<void> {
+  /** Remove an item. `localOnly` takes it off THIS machine without
+   *  deleting it from a mirrored partner: for a session invite the user
+   *  just joined, which the other machine may still want. A plain remove
+   *  is the user deleting it, and that is mirrored. */
+  async remove(id: string, opts?: { localOnly?: boolean }): Promise<void> {
     this.items = this.items.filter((it) => it.id !== id);
     const electron = getElectronHost();
     if (electron?.pairingInboxRemove) {
-      await electron.pairingInboxRemove(id);
+      await electron.pairingInboxRemove(id, opts?.localOnly === true);
     } else {
       writeLocal(this.items);
     }

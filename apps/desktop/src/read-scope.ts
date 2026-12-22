@@ -45,14 +45,16 @@ function journalPath(): string {
   return path.join(app.getPath('userData'), JOURNAL_NAME);
 }
 
-function fold(p: string): string {
+/** Normalize `p` for comparison: case-folded on Windows/macOS. */
+export function fold(p: string): string {
   const norm = path.normalize(p);
   return process.platform === 'win32' || process.platform === 'darwin'
     ? norm.toLowerCase()
     : norm;
 }
 
-async function realOrRaw(p: string): Promise<string> {
+/** `p` with symlinks resolved, or `p` itself when it can't be resolved. */
+export async function realOrRaw(p: string): Promise<string> {
   try {
     return await fs.realpath(p);
   } catch {
@@ -193,7 +195,8 @@ export async function grantLegacyRecents(paths: string[]): Promise<boolean> {
   return true;
 }
 
-function within(folded: string, base: string): boolean {
+/** Is `folded` the folder `base` or inside it (both already folded)? */
+export function within(folded: string, base: string): boolean {
   return folded === base || folded.startsWith(base.endsWith(path.sep) ? base : base + path.sep);
 }
 

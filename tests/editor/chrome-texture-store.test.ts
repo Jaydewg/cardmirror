@@ -64,7 +64,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  settings.set('chromeTexture', 'auto');
+  settings.set('appTheme', { colors: [], intensity: 0.5, grain: 0 });
   settings.set('chromeTextureCustomRev', '');
   settings.set('chromeTextureCustomTones', null);
   document.documentElement.style.removeProperty('--pmd-chrome-texture');
@@ -81,11 +81,11 @@ describe('fitWithin', () => {
 });
 
 describe('importChromeTexture', () => {
-  it('downscales to the max side, stores a data URL, and switches to custom', async () => {
+  it('downscales to the max side, stores a data URL, and switches to the image texture', async () => {
     const res = await importChromeTexture(photo());
     expect(res).toMatchObject({ ok: true, width: CUSTOM_TEXTURE_MAX_SIDE, height: 800 });
     expect(mem.value).toMatch(/^data:image\/webp;base64,/);
-    expect(settings.get('chromeTexture')).toBe('custom');
+    expect(settings.get('appTheme').texture).toBe('image');
     expect(settings.get('chromeTextureCustomRev')).not.toBe('');
     // The image never lands in the settings blob — only its two tones.
     expect(JSON.stringify(settings.all())).not.toContain('data:image');
@@ -105,14 +105,14 @@ describe('importChromeTexture', () => {
     bytesPerPixel = 100;
     const res = await importChromeTexture(photo());
     expect(res.ok).toBe(false);
-    expect(settings.get('chromeTexture')).toBe('auto');
+    expect(settings.get('appTheme').texture).toBeUndefined();
   });
 
   it('reports when storage refuses the write', async () => {
     mem.failWrites = true;
     const res = await importChromeTexture(photo());
     expect(res.ok).toBe(false);
-    expect(settings.get('chromeTexture')).toBe('auto');
+    expect(settings.get('appTheme').texture).toBeUndefined();
   });
 
   it('rejects non-images', async () => {
@@ -122,21 +122,21 @@ describe('importChromeTexture', () => {
 });
 
 describe('applying the custom image', () => {
-  it('sets the inline variable only while the texture is custom', async () => {
+  it('sets the inline variable only while the texture is the image', async () => {
     await importChromeTexture(photo());
     await syncCustomChromeTexture();
     expect(document.documentElement.style.getPropertyValue('--pmd-chrome-texture')).toMatch(/^url\("data:image\/webp/);
 
-    settings.set('chromeTexture', 'dots');
+    settings.set('appTheme', { ...settings.get('appTheme'), texture: 'dots' });
     await syncCustomChromeTexture();
     expect(document.documentElement.style.getPropertyValue('--pmd-chrome-texture')).toBe('');
   });
 
-  it('remove clears the store and falls back to the palette texture', async () => {
+  it('remove clears the store and drops the image texture', async () => {
     await importChromeTexture(photo());
     await removeChromeTexture();
     expect(mem.value).toBe('');
-    expect(settings.get('chromeTexture')).toBe('auto');
+    expect(settings.get('appTheme').texture).toBeUndefined();
     expect(settings.get('chromeTextureCustomTones')).toBeNull();
     await syncCustomChromeTexture();
     expect(document.documentElement.style.getPropertyValue('--pmd-chrome-texture')).toBe('');
