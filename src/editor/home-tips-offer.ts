@@ -6,7 +6,7 @@
  */
 
 import { BRAND } from '../brand-build.js';
-import { settings } from './settings.js';
+import { hasCustomizedSettings, settings } from './settings.js';
 import { isAnyOverlayOpen } from './overlay-stack.js';
 import { HOME_TIPS_AUDIENCES, type HomeTipsAudience } from './home-tips.js';
 
@@ -39,11 +39,39 @@ const defaultDeps: HomeTipsOfferDeps = { prompt: promptHomeTips };
 
 let asking = false;
 
-/** Ask and apply the answer. Returns what happened, for tests. */
+// CardReflex: the question is owed only to new profiles, and "Ask me
+// next time" is honored once. This per-profile marker says where a
+// profile stands: 'owed' = asked at least once from scratch (so a later
+// launch never mistakes it for an established profile), 'deferred' =
+// put off once already (the next put-off settles on the default).
+const OFFER_STATE_KEY = 'cm-home-tips-offer-state';
+type OfferState = 'owed' | 'deferred';
+
+function readOfferState(): OfferState | null {
+  try {
+    const v = localStorage.getItem(OFFER_STATE_KEY);
+    return v === 'owed' || v === 'deferred' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOfferState(v: OfferState | null): void {
+  try {
+    if (v === null) localStorage.removeItem(OFFER_STATE_KEY);
+    else localStorage.setItem(OFFER_STATE_KEY, v);
+  } catch {
+    /* storage denied: worst case the question comes back next launch */
+  }
+}
+
+/** Ask and apply the answer. Returns what happened, for tests.
+ *  'settled' = put off a second time: the default tips stay and the
+ *  question is not asked again. */
 export async function runHomeTipsOffer(
   deps: HomeTipsOfferDeps = defaultDeps,
   force = false,
-): Promise<HomeTipsAudience | 'deferred' | 'not-asked'> {
+): Promise<HomeTipsAudience | 'deferred' | 'settled' | 'not-asked'> {
   if (asking || (!force && settings.get('hasSeenTipsOffer'))) return 'not-asked';
   asking = true;
   // Recorded before the dialog opens: settings sync across windows, so
@@ -52,10 +80,17 @@ export async function runHomeTipsOffer(
   try {
     const choice = await deps.prompt();
     if (choice === null) {
-      // "Ask me next time": the next launch asks again.
+      if (readOfferState() === 'deferred' && !force) {
+        // Put off twice: keep the default tips and stop asking.
+        writeOfferState(null);
+        return 'settled';
+      }
+      // "Ask me next time": the next launch asks once more.
+      writeOfferState('deferred');
       settings.set('hasSeenTipsOffer', false);
       return 'deferred';
     }
+    writeOfferState(null);
     settings.set('homeTips', choice);
     return choice;
   } finally {
@@ -92,6 +127,21 @@ export function scheduleHomeTipsOffer(
 ): AfterHook | null {
   const force = deps === defaultDeps && forcedForDev();
   if (!force && settings.get('hasSeenTipsOffer')) return null;
+
+  // CardReflex: a profile already in use (it has seen the UI tour, or
+  // changed any setting) and never asked before isn't new to the app:
+  // don't ask, and leave tips off. A tour running now means a new
+  // profile, which is asked after it as before.
+  if (!force && readOfferState() === null) {
+    const established =
+      afterTour === null && (settings.get('hasSeenUiTour') || hasCustomizedSettings());
+    if (established) {
+      settings.set('homeTips', 'off');
+      settings.set('hasSeenTipsOffer', true);
+      return null;
+    }
+    writeOfferState('owed');
+  }
 
   const waiting: Array<() => void> = [];
   let settled = false;

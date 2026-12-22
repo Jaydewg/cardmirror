@@ -27,7 +27,9 @@ beforeEach(() => {
   settings.set('homeTipsDismissed', []);
   settings.set('hasSeenTipsOffer', false);
   settings.set('hasSeenWindowKeysOffer', false);
+  settings.set('hasSeenUiTour', false);
   settings.set('ribbonKeyOverrides', {});
+  localStorage.removeItem('cm-home-tips-offer-state');
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -141,6 +143,41 @@ describe('the one-time question', () => {
     expect(await runHomeTipsOffer({ prompt: async () => null })).toBe('deferred');
     expect(settings.get('homeTips')).toBe('cardmirror');
     expect(settings.get('hasSeenTipsOffer')).toBe(false);
+  });
+
+  it('putting it off a second time settles on the default tips', async () => {
+    expect(await runHomeTipsOffer({ prompt: async () => null })).toBe('deferred');
+    expect(await runHomeTipsOffer({ prompt: async () => null })).toBe('settled');
+    expect(settings.get('homeTips')).toBe('cardmirror');
+    expect(settings.get('hasSeenTipsOffer')).toBe(true);
+    const prompt = vi.fn(async () => 'off' as const);
+    expect(await runHomeTipsOffer({ prompt })).toBe('not-asked');
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('is not asked on an established profile, and leaves tips off', () => {
+    settings.set('hasSeenUiTour', true);
+    const prompt = vi.fn(async () => 'cardmirror' as const);
+    expect(scheduleHomeTipsOffer(null, { prompt })).toBeNull();
+    expect(settings.get('homeTips')).toBe('off');
+    expect(settings.get('hasSeenTipsOffer')).toBe(true);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('is still asked after the tour on a new profile', () => {
+    settings.set('hasSeenUiTour', true); // the tour about to run sets it
+    const hook = scheduleHomeTipsOffer(() => {}, { prompt: async () => null });
+    expect(hook).not.toBeNull();
+    expect(settings.get('homeTips')).toBe('cardmirror');
+  });
+
+  it('a new profile that put it off is asked once more, not mistaken for an established one', async () => {
+    vi.useFakeTimers();
+    scheduleHomeTipsOffer(() => {}, { prompt: async () => null }); // first launch, behind the tour
+    expect(await runHomeTipsOffer({ prompt: async () => null })).toBe('deferred');
+    settings.set('hasSeenUiTour', true); // second launch: tour done
+    expect(scheduleHomeTipsOffer(null, { prompt: async () => null })).not.toBeNull();
+    expect(settings.get('homeTips')).toBe('cardmirror');
   });
 
   it('comes before the window-keys offer', async () => {
