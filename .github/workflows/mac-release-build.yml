@@ -1,0 +1,281 @@
+name: Mac release build
+run-name: Mac release build ${{ inputs.tag }}
+
+# The macOS leg of a release: builds the universal dmg/zip for a tag and
+# uploads them to that tag's GitHub release. Split out of release.yml
+# because hosted macOS runners are scarce and their queue can sit for
+# hours. Nothing else in a release waits on this workflow:
+#
+#   - release.yml calls it with no `needs`, so it joins the mac queue
+#     the moment the tag is pushed, while Windows + Linux build in
+#     parallel. The draft can be published as soon as those land.
+#   - mac-catch-up.yml dispatches it overnight for any recent release
+#     still missing its mac files (a failed run, or one cancelled after
+#     sitting in the queue too long).
+#   - If the release is already published by the time the mac files
+#     upload, this workflow hands off to package-managers.yml itself, so
+#     Homebrew still gets the new version.
+#
+# Mac users on the previous version simply see no update until
+# latest-mac.yml lands: the background updater only logs the missing
+# manifest (apps/desktop/src/main.ts, startAutoUpdate's error handler).
+#
+# Kept identical on main and server-federation. The Lite step only runs
+# for stable tags, and server-federation's tags are all `-f`
+# pre-releases, so a federation build never produces Lite.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v1.21.22)
+        required: true
+        type: string
+      force:
+        # Unused by release.yml (a tag-push run always builds); declared
+        # so both triggers share one input set.
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v1.21.22)
+        required: true
+        type: string
+      force:
+        description: Rebuild even if the release already has its mac files
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check:
+    # Cheap ubuntu pre-check so a manual or catch-up dispatch never waits
+    # in the mac queue for a tag that's already complete. A tag-push run
+    # (called from release.yml) always builds; a re-run of release.yml is
+    # an explicit request to rebuild.
+    name: Check for existing mac files
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.c.outputs.build }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DISPATCHED: ${{ github.event_name == 'workflow_dispatch' }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          if [ "$DISPATCHED" != true ] || [ "$FORCE" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DMG="CardReflex-${TAG#v}-universal.dmg"
+          names=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                    -q ".[] | select(.tag_name == \"$TAG\") | .assets[].name")
+          if grep -qxF "$DMG" <<<"$names" && grep -qxF latest-mac.yml <<<"$names"; then
+            echo "::notice::$TAG already has $DMG and latest-mac.yml; skipping (dispatch with force to rebuild)."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build & publish (macOS)
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    # Pinned on purpose. macos-latest moved to macOS 26 in mid-2026 and
+    # its queue is the busiest; the older macos-15 pool tends to free up
+    # sooner. Pinning also keeps Xcode / the OS from changing under a
+    # release. Bump this when GitHub announces macos-15's retirement
+    # (they run brownouts first).
+    runs-on: macos-15
+    timeout-minutes: 45
+    # One mac build per tag. A second request while one is running waits;
+    # a newer pending request replaces an older pending one.
+    concurrency:
+      group: mac-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install desktop dependencies
+        # apps/desktop is intentionally NOT in the workspaces array
+        # (electron-builder's internal install step prunes hoisted
+        # dev-deps mid-build under npm workspaces — separate install
+        # is the workaround).
+        run: npm --prefix apps/desktop ci
+
+      - name: Bundle both macOS koffi arch binaries
+        # macOS runners are Apple Silicon, so the `ci` above only
+        # installs koffi's arm64 native package — the @koromix/koffi-darwin-*
+        # binaries are optional deps gated on `cpu`, so the x64 one is
+        # skipped. electron-builder then builds BOTH the x64 and arm64 dmgs
+        # from that single install, so the x64 dmg would ship with no koffi
+        # binary and Intel Macs (or Apple Silicon under Rosetta) hit
+        # "Cannot find the native Koffi module". Force-install both arch
+        # packages at koffi's own version so each dmg carries the binary it
+        # needs. --force bypasses the cpu guard; --no-save keeps the lockfile
+        # untouched (the package still lands in the hidden lockfile, so
+        # electron-builder's dependency collector bundles it).
+        run: |
+          KOFFI_VER=$(node -p "require('./apps/desktop/node_modules/koffi/package.json').version")
+          npm --prefix apps/desktop install --no-save --force \
+            "@koromix/koffi-darwin-x64@$KOFFI_VER" \
+            "@koromix/koffi-darwin-arm64@$KOFFI_VER"
+
+      - name: Import the stable mac signing identity
+        # The self-signed "CardMirror Local Signing" cert (see
+        # apps/desktop/scripts/setup-signing.sh) keeps the app's code
+        # identity — and therefore TCC grants like the microphone —
+        # stable across auto-updates. The afterSign hook
+        # (scripts/sign-mac.js) re-signs with it when the identity is
+        # present and silently no-ops otherwise, so this step is
+        # guarded the same way: without the MAC_SIGNING_CERT_P12
+        # secret the build stays ad-hoc exactly as before.
+        env:
+          MAC_SIGNING_CERT_P12: ${{ secrets.MAC_SIGNING_CERT_P12 }}
+          MAC_SIGNING_CERT_PASSWORD: ${{ secrets.MAC_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MAC_SIGNING_CERT_P12" ]; then
+            echo "MAC_SIGNING_CERT_P12 not set — mac build will be ad-hoc signed."
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/cardmirror-signing.keychain-db"
+          security create-keychain -p ci "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p ci "$KC"
+          printf '%s' "$MAC_SIGNING_CERT_P12" | base64 -d > "$RUNNER_TEMP/identity.p12"
+          security import "$RUNNER_TEMP/identity.p12" -k "$KC" -f pkcs12 \
+            -P "$MAC_SIGNING_CERT_PASSWORD" -A -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/identity.p12"
+          # Put the keychain on the search list so `security
+          # find-identity` (the hook's probe) and codesign can see it,
+          # and allow codesign to use the key non-interactively.
+          security list-keychains -d user -s "$KC" login.keychain
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KC" >/dev/null
+          security find-identity -p codesigning "$KC" | grep "CardMirror Local Signing"
+
+      - name: Bake relay token into the build
+        # Cross-machine card sharing: a packaged app can't read shell env, so
+        # the relay bearer token has to be compiled in. This writes it from the
+        # PAIRING_TOKEN secret into the (otherwise empty) pairing-build.ts in
+        # this ephemeral checkout only — the token is never committed. Card
+        # payloads are end-to-end encrypted, so this token is only light
+        # gating. No-op (empty token) if the secret isn't set.
+        env:
+          PAIRING_TOKEN: ${{ secrets.PAIRING_TOKEN }}
+        run: node apps/desktop/scripts/inject-relay-token.cjs
+
+      - name: Wait for the release
+        # release.yml's prepare-release creates the draft in well under a
+        # minute, and this job only starts once a mac runner frees up, so
+        # the release is nearly always there already. The wait covers a
+        # runner that happens to be free instantly.
+        #
+        # electron-builder's GitHub publisher has two rules that would
+        # silently skip the upload once the release is PUBLISHED (which,
+        # with mac decoupled, is now expected):
+        #   - its default publishing type is "draft", and it refuses to
+        #     upload a draft-type publish into a non-draft release;
+        #   - it skips releases published more than 2 hours ago.
+        # EP_PRE_RELEASE only changes the type used when CREATING a
+        # release (never here: this step guarantees it exists, and the
+        # publisher never edits an existing one), and EP_GH_IGNORE_TIME
+        # lifts the 2-hour rule. Both are set only for a published release.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 30); do
+            if draft=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2>/dev/null); then
+              echo "Release $TAG found (draft: $draft)."
+              if [ "$draft" != true ]; then
+                echo "EP_PRE_RELEASE=true" >> "$GITHUB_ENV"
+                echo "EP_GH_IGNORE_TIME=true" >> "$GITHUB_ENV"
+              fi
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::No GitHub release for $TAG after 5 minutes; did prepare-release fail?"
+          exit 1
+
+      - name: Build and publish desktop installer
+        env:
+          # electron-builder reads GH_TOKEN (not GITHUB_TOKEN) for
+          # GitHub Releases publishing. It finds the release for this tag
+          # (draft or published) and uploads to it.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm --prefix apps/desktop run release
+
+      - name: Build and upload Lite installer
+        # Stable tags only: Lite installers come from main's stable
+        # releases, and every server-federation tag is a `-f` pre-release
+        # (everything federation adds runs through the relay, which Lite
+        # strips). Same recipe as release.yml's Lite step on main — see
+        # the comments there; the differences in short:
+        #   - the relay token is BLANKED first — a no-internet build
+        #     must not carry the credential string in its binary;
+        #   - electron-builder runs --publish never, so Lite's latest*.yml
+        #     never overwrites the main app's auto-update manifests;
+        #   - names come from the brand profile, never from flags here.
+        if: ${{ !contains(inputs.tag, '-') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node apps/desktop/scripts/inject-lite-build.cjs 1
+          PAIRING_TOKEN='' node apps/desktop/scripts/inject-relay-token.cjs
+          VITE_LITE=1 npm --prefix apps/desktop run build:renderer
+          npm --prefix apps/desktop run build:main
+          npm --prefix apps/desktop run build:service
+          (cd apps/desktop && VITE_LITE=1 npx electron-builder \
+            --config electron-builder.config.cjs --publish never)
+          BRAND_JSON="brand/${BRAND:-cardreflex}/brand.json"
+          LITE_STEM=$(node -p "require('./$BRAND_JSON').liteName.replace(/\s+/g, '-')")
+          shopt -s nullglob
+          files=(apps/desktop/release/"$LITE_STEM"-*.dmg)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No Lite dmg found — naming regression?" >&2
+            exit 1
+          fi
+          echo "uploading: ${files[*]}"
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+      - name: Hand off to Homebrew
+        # If the release was published before the mac files landed,
+        # package-managers.yml already ran and skipped Homebrew (no dmg
+        # yet). Trigger just its Homebrew job now. A draft needs nothing:
+        # publishing it later fires package-managers.yml normally.
+        # (GITHUB_TOKEN may trigger workflow_dispatch; needs actions: write.)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          info=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+                   -q '"\(.isDraft) \(.isPrerelease)"')
+          read -r draft pre <<<"$info"
+          if [ "$draft" = true ] || [ "$pre" = true ] || [[ "${TAG#v}" == *-* ]]; then
+            echo "$TAG is a draft or pre-release; nothing to hand off."
+            exit 0
+          fi
+          gh workflow run package-managers.yml -R "$GITHUB_REPOSITORY" -f tag="$TAG" -f only=homebrew
+          echo "::notice::$TAG was already published; triggered the Homebrew bump."

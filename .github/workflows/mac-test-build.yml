@@ -18,7 +18,10 @@ on:
 jobs:
   build:
     name: Build mac dmg
-    runs-on: macos-latest
+    # Pinned, same as mac-release-build.yml: the macos-15 pool queues
+    # shorter than macos-latest (macOS 26 since mid-2026), and a test
+    # build should match the image releases are built on.
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
@@ -41,7 +44,7 @@ jobs:
         run: npm --prefix apps/desktop ci
 
       - name: Bundle both macOS koffi arch binaries
-        # macos-latest runners are Apple Silicon, so the `ci` above only
+        # macOS runners are Apple Silicon, so the `ci` above only
         # installs koffi's arm64 native package (@koromix/koffi-darwin-*
         # are optional deps gated on `cpu`). electron-builder builds BOTH
         # the x64 and arm64 dmgs from that install, so without this the x64
