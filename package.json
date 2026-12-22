@@ -41,7 +41,7 @@
     "gen:brand-assets": "python3 scripts/gen-brand-assets.py"
   },
   "dependencies": {
-    "fast-xml-parser": "^5.12.0",
+    "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.3",
     "loro-crdt": "1.13.9",
     "loro-prosemirror": "0.4.3",
