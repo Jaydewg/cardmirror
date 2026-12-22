@@ -58,6 +58,15 @@ export function activationWindowOpen(pluginId: string, now = Date.now()): boolea
   return a != null && now - a.at <= REQUEST_WINDOW_MS;
 }
 
+/** Like `activationWindowOpen`, but only the USER's own action counts:
+ *  gates the calls that open a file dialog (`files.pick`, `files.save`,
+ *  `print.show`), so an event reaching a plugin (a document opening, the
+ *  focused document changing) can never make a dialog appear. */
+export function userActivationOpen(pluginId: string, now = Date.now()): boolean {
+  const a = activations.get(pluginId);
+  return a != null && a.kind === 'user' && now - a.at <= REQUEST_WINDOW_MS;
+}
+
 /** Why a request may or may not prompt right now. */
 export type PromptGate = { ok: true; kind: ActivationKind } | { ok: false };
 

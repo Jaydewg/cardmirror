@@ -45,9 +45,11 @@ import {
   session,
   nativeImage,
   nativeTheme,
+  safeStorage,
 } from 'electron';
 import { decideNavigation, decideWindowOpen } from './navigation-guard.js';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { autoUpdater } from 'electron-updater';
 import { bundlePathFromExe, launchSwapHelper, macBundleSelfUpdatable } from './mac-swap-update.js';
 import { registerVoiceIpc } from './voice/ipc';
@@ -107,6 +109,15 @@ import {
   checkPluginUpdate,
 } from './plugin-manager.js';
 import { pluginFetch } from './plugin-net.js';
+import { nodeFileDeps, pluginPickFile, pluginSaveFile } from './plugin-files.js';
+import { pluginPrint } from './plugin-print.js';
+import { PluginSecretStore } from './plugin-keychain.js';
+import {
+  addExcludedFolder,
+  isOpenExcluded,
+  listExcludedFolders,
+  removeExcludedFolder,
+} from './plugin-open-exclusions.js';
 import {
   grantReadPath,
   grantReadDir,
@@ -1144,13 +1155,39 @@ ipcMain.handle('host:plugin-set-permissions', async (_e, id: string, granted: un
 );
 // `api.net.fetch` — see plugin-net.ts (Lite refuses inside).
 ipcMain.handle('host:plugin-fetch', async (_e, req: unknown) => pluginFetch(req));
+// `api.files.pick` / `api.files.save` — see plugin-files.ts (always a dialog).
+ipcMain.handle('host:plugin-pick-bytes', async (e, req: unknown) =>
+  pluginPickFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+ipcMain.handle('host:plugin-save-bytes', async (e, req: unknown) =>
+  pluginSaveFile(ownerWindow(e.sender), req, nodeFileDeps(dialog)),
+);
+// `api.print.*` — see plugin-print.ts (isolated hidden window).
+ipcMain.handle('host:plugin-print', async (_e, req: unknown) => pluginPrint(req));
 ipcMain.handle('host:plugin-install-discard', async (_e, token: string) => {
   discardPendingInstall(String(token));
 });
 ipcMain.handle('host:plugin-community-installs', async (_e, on: boolean) => {
   setCommunityInstallsUnlocked(on === true);
 });
-ipcMain.handle('host:plugin-list', async () => listInstalled());
+// Plugin secrets (`api.secrets`): OS-keychain encrypted, see plugin-keychain.ts.
+const pluginSecrets = new PluginSecretStore(() => path.join(app.getPath('userData'), 'plugin-keychain'), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (data) => safeStorage.decryptString(data),
+});
+ipcMain.handle('host:plugin-keychain-status', async (_e, id: unknown) => pluginSecrets.status(id));
+ipcMain.handle('host:plugin-keychain-get', async (_e, id: unknown, key: unknown) => pluginSecrets.get(id, key));
+ipcMain.handle('host:plugin-keychain-set', async (_e, id: unknown, key: unknown, value: unknown) =>
+  pluginSecrets.set(id, key, value),
+);
+ipcMain.handle('host:plugin-list', async () => {
+  const installed = await listInstalled();
+  // Secrets of plugins whose install is gone (removed by hand, or an
+  // uninstall that didn't finish) go with them.
+  void pluginSecrets.prune(installed.map((p) => p.id)).catch(() => {});
+  return installed;
+});
 ipcMain.handle('host:plugin-read', async (_e, id: string) => {
   const source = await readPluginSource(String(id));
   return source === null ? { error: 'not found' } : { source };
@@ -1164,7 +1201,10 @@ ipcMain.handle('host:plugin-read-file', async (_e, filePath: string) => {
     return { error: (err as Error).message };
   }
 });
-ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => uninstallPlugin(String(id)));
+ipcMain.handle('host:plugin-uninstall', async (_e, id: string) => {
+  await uninstallPlugin(String(id));
+  await pluginSecrets.removeAll(String(id));
+});
 ipcMain.handle('host:plugin-check-update', async (_e, id: string, repoRef: string) =>
   checkPluginUpdate(String(id), String(repoRef)),
 );
@@ -1209,8 +1249,9 @@ ipcMain.on('host:grant-dropped-path', (_event, p: unknown) => {
 ipcMain.handle('host:grant-legacy-recents', async (_event, paths: unknown) =>
   grantLegacyRecents(Array.isArray(paths) ? paths.map(String) : []),
 );
-ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
-  if (typeof filePath !== 'string' || !filePath) return null;
+/** `host:read-file-at-path`'s read: scoped (read-scope.ts), documents
+ *  only. Null (never throws) for anything it won't or can't serve. */
+async function readScopedDocument(filePath: string) {
   if (!(await isReadAllowed(filePath))) return null;
   try {
     const bytes = await readDocumentBytes(filePath);
@@ -1228,7 +1269,34 @@ ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
   } catch {
     return null;
   }
+}
+ipcMain.handle('host:read-file-at-path', async (_event, filePath: string) => {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  return readScopedDocument(filePath);
 });
+// Plugin `doc.open({ path })`: the same scoped read, minus the folders
+// the user excluded in Settings → Plugins (plugin-open-exclusions.ts).
+// Excluded reads as missing, so the plugin sees `not-found`.
+ipcMain.handle('host:plugin-read-file-at-path', async (_event, filePath: unknown) => {
+  if (typeof filePath !== 'string' || !filePath || !path.isAbsolute(filePath)) return null;
+  if (await isOpenExcluded(filePath)) return null;
+  return readScopedDocument(filePath);
+});
+ipcMain.handle('host:plugin-open-exclusions', () => listExcludedFolders());
+// Folders are only added from a dialog main shows, never from a path the
+// renderer names.
+ipcMain.handle('host:plugin-open-exclusions-add', async (event) => {
+  const win = ownerWindow(event.sender);
+  const result = await dialog.showOpenDialog(win ?? new BrowserWindow({ show: false }), {
+    title: 'Choose a folder plugins can\u2019t open',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return listExcludedFolders();
+  return addExcludedFolder(result.filePaths[0]!);
+});
+ipcMain.handle('host:plugin-open-exclusions-remove', (_event, folder: unknown) =>
+  typeof folder === 'string' ? removeExcludedFolder(folder) : listExcludedFolders(),
+);
 
 // stat a file (mtime + size) for the recovery-save staleness check. Null
 // when the path is gone / unreadable.
@@ -2590,6 +2658,26 @@ ipcMain.handle('host:doc-unregister', async (event, uid: string) => {
   }
 });
 
+/** Forget every doc window `winId` registered, as if each had
+ *  unregistered: on close, and when the window loads a new page (a
+ *  crashed or hung window is reloaded; the new page registers its docs
+ *  afresh). Without the reload half, `doc.list()` and the speech-doc
+ *  picker kept listing docs the old page had open. */
+function releaseWindowDocs(winId: number): void {
+  const docs = windowDocs.get(winId);
+  if (docs) {
+    for (const uid of docs) {
+      if (docOwners.get(uid) === winId) docOwners.delete(uid);
+      docInfo.delete(uid);
+    }
+    windowDocs.delete(winId);
+  }
+  if (speechRegistration?.windowId === winId) {
+    speechRegistration = null;
+    broadcastSpeechState();
+  }
+}
+
 /** Renderer pushes a uid's display info (currently just filename;
  *  the type is open for future fields). Called on doc mount and
  *  whenever the filename changes (save, save-as, rename). */
@@ -3090,6 +3178,77 @@ ipcMain.handle('host:speech-get', async () => {
   return speechRegistration ? { uid: speechRegistration.uid } : { uid: null };
 });
 
+// ─── Plugin api.doc across windows (doc.list, insert, jumpTo) ────────
+// The same registry as the speech doc: `docOwners` knows every doc in
+// every window. `host:plugin-list-docs` lists them for `api.doc.list()`;
+// `host:plugin-doc-op` runs an insert or a jump for a plugin in the
+// window that owns the doc, and answers with that window's result. The
+// owning window re-checks the plugin's permission before acting.
+const PLUGIN_DOC_OP_TIMEOUT_MS = 10_000;
+const pendingPluginDocOps = new Map<string, { resolve: (r: unknown) => void; timer: NodeJS.Timeout }>();
+
+ipcMain.handle('host:plugin-list-docs', async (event) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const out: { uid: string; title: string | null; here: boolean; speech: boolean }[] = [];
+  for (const [uid, windowId] of docOwners) {
+    const win = BrowserWindow.fromId(windowId);
+    if (!win || win.isDestroyed()) continue;
+    out.push({
+      uid,
+      title: docInfo.get(uid)?.filename ?? null,
+      here: !!sender && windowId === sender.id,
+      speech: speechRegistration?.uid === uid,
+    });
+  }
+  return out;
+});
+
+ipcMain.handle('host:plugin-doc-op', async (event, raw: unknown) => {
+  const req = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const { op, pluginId, uid, payload } = req;
+  if ((op !== 'insert' && op !== 'jumpTo') || typeof pluginId !== 'string' || typeof uid !== 'string') {
+    return { relayed: false, reason: 'bad-request' };
+  }
+  const ownerId = docOwners.get(uid);
+  const win = ownerId === undefined ? null : BrowserWindow.fromId(ownerId);
+  if (!win || win.isDestroyed()) return { relayed: false, reason: 'not-open' };
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (sender && sender.id === win.id) return { relayed: false, reason: 'same-window' };
+  const requestId = randomBytes(8).toString('hex');
+  const result = await new Promise<unknown>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }, PLUGIN_DOC_OP_TIMEOUT_MS);
+    pendingPluginDocOps.set(requestId, { resolve, timer });
+    try {
+      win.webContents.send('plugin:doc-op', { requestId, op, pluginId, uid, payload });
+    } catch {
+      clearTimeout(timer);
+      pendingPluginDocOps.delete(requestId);
+      resolve(null);
+    }
+  });
+  if (result === null) return { relayed: false, reason: 'timeout' };
+  // A jump takes the user to the doc, like a /jump does.
+  if (op === 'jumpTo' && (result as { ok?: unknown }).ok === true && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  return { relayed: true, result };
+});
+
+ipcMain.on('plugin:doc-op-result', (_event, raw: unknown) => {
+  const msg = (raw && typeof raw === 'object' ? raw : {}) as { requestId?: unknown; result?: unknown };
+  if (typeof msg.requestId !== 'string') return;
+  const pending = pendingPluginDocOps.get(msg.requestId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingPluginDocOps.delete(msg.requestId);
+  pending.resolve(msg.result && typeof msg.result === 'object' ? msg.result : { ok: false, error: 'bad-request' });
+});
+
 /** Route a send-to-speech slice to whatever window owns the speech
  *  doc. Returns the result of the routing — caller cares whether
  *  the slice actually got applied vs. there's no speech doc / the
@@ -3126,16 +3285,13 @@ ipcMain.handle(
 // Clean up registrations when windows die without unregistering
 // (force-close, crash, etc.).
 app.on('browser-window-created', (_event, win) => {
+  const winId = win.id;
+  // A committed main-frame load (a reload, or the crash / hang reload
+  // above) replaces the page and with it every doc it registered.
+  // In-page navigations fire `did-navigate-in-page` instead.
+  win.webContents.on('did-navigate', () => releaseWindowDocs(winId));
   win.on('closed', () => {
-    const docs = windowDocs.get(win.id);
-    if (docs) {
-      for (const uid of docs) docOwners.delete(uid);
-      windowDocs.delete(win.id);
-    }
-    if (speechRegistration?.windowId === win.id) {
-      speechRegistration = null;
-      broadcastSpeechState();
-    }
+    releaseWindowDocs(win.id);
     // Release every open-path claim the window held — if the
     // window closed without releasing (force-quit, crash, etc.)
     // we'd otherwise leave stale entries blocking future opens.

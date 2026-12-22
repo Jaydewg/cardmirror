@@ -9,6 +9,8 @@ import type { PluginPermissionRequestResult } from '../plugin-api.js';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorView } from 'prosemirror-view';
 import type { PluginCollabBridge } from './collab.js';
+import type { PluginFilePickResult, PluginFileSaveResult } from './files.js';
+import type { PrintPagesReply, PrintPagesRequest } from './print.js';
 
 /** What the editor hands the plugin API (wired in index.ts initPlugins). */
 export interface PluginApiDeps {
@@ -29,6 +31,24 @@ export interface PluginApiDeps {
   getFocusedDocUid?(): string | null;
   /** Live view of the doc with session uid `uid` (any pane), or null. */
   viewForUid?(uid: string): EditorView | null;
+  /** Session uids of every doc open in THIS window (the doc registry,
+   *  all panes and stacks). Absent (tests, legacy callers): only the
+   *  focused doc. */
+  openDocUids?(): string[];
+  /** Session uid of the doc marked as the speech doc, or null. It may be
+   *  open in another window. Absent: none. */
+  speechDocUid?(): string | null;
+  /** Every doc open in the APP (all windows), from main's registry;
+   *  null where there's no host to ask (tests, the web edition). */
+  listAllDocs?(): Promise<{ uid: string; title: string | null; here: boolean; speech: boolean }[] | null>;
+  /** Run a plugin's `insert` / `jumpTo` in the window that owns `uid`
+   *  (main relays it; that window re-checks the permission). */
+  relayDocOp?(
+    op: 'insert' | 'jumpTo',
+    pluginId: string,
+    uid: string,
+    payload: unknown,
+  ): Promise<{ relayed: true; result: unknown } | { relayed: false; reason: string }>;
   /** Identity of the doc with session uid `uid`, or null when not open. */
   docIdentityForUid?(uid: string): { docId: string | null; docTitle: string } | null;
   /** Bring the open doc `uid` to the front of its pane, so a jump into a
@@ -38,6 +58,35 @@ export interface PluginApiDeps {
    *  and focus it; resolves its session uid, or null where this build
    *  can't open another document. Absent (tests, legacy callers): null. */
   createDoc?(title: string, doc: PMNode): Promise<{ docUid: string } | null>;
+  /** `doc.open`: open a document from the picker (`path` null) or a
+   *  path; resolves the doc's uid when it opened in this window. Absent
+   *  (tests, legacy callers): `unavailable`. */
+  openFile?(
+    path: string | null,
+  ): Promise<{ docUid: string | null } | 'cancelled' | 'unavailable' | 'not-found' | 'unsupported-format'>;
+  /** `files.pick`: show the picker and read the picked file (the request
+   *  is already validated). Absent (tests, legacy callers): `unavailable`. */
+  pickFileBytes?(req: {
+    title: string;
+    extensions: string[];
+    description?: string;
+    maxBytes: number;
+  }): Promise<PluginFilePickResult>;
+  /** `files.save`: show the save dialog and write (validated request;
+   *  the host re-checks the name the user chose). */
+  saveFileBytes?(req: {
+    title: string;
+    name: string;
+    bytes: Uint8Array;
+    extensions: string[];
+  }): Promise<PluginFileSaveResult>;
+  /** `print.pages`: render finished HTML (`op`), in an isolated window.
+   *  Absent (tests, the web edition): `unavailable`. */
+  printPages?(req: PrintPagesRequest): Promise<PrintPagesReply>;
+  /** `print.pages` with a document source: the range `[from, to)` of a
+   *  view as a printable HTML page (CardMirror's copy serializer, the
+   *  user's look). Absent (tests): `unavailable`. */
+  rangeHtml?(view: EditorView, from: number, to: number, title: string): string;
   /** `collab.*` host bridge; absent where co-editing isn't available. */
   collab?: PluginCollabBridge;
   /** Whether the plugin holds `permission` RIGHT NOW (the registry's

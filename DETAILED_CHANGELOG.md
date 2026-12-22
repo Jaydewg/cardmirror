@@ -5,6 +5,282 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
+## Unreleased
+
+### Experimental: plugin API beta 2
+
+Details are in PLUGINS.md. Permission ids are permanent, and none of
+beta 1's changed.
+
+- **Text addresses.** `PluginTextRange` (`{ headingId, part, index?,
+  match?, occurrence? }`) is the shape annotations already used. It
+  moved to `plugin-caps/text-range.ts` and is now shared by
+  annotations, `replace`, `remove` and `selection`. `resolveAnchor`
+  tells a missing anchor (`not-found`) apart from one whose text
+  differs from `match` (`changed`).
+- **`doc.modify`** (high) → `api.doc.replace({ docUid?, edits })`.
+  - Every edit's range must carry `match`, and empty replacement text
+    is `bad-request`, because deleting needs `doc.delete`.
+  - All edits apply in one transaction (all or nothing, applied back
+    to front, overlapping edits refused), as one undo step. On co-edited
+    docs that step is also isolated in Loro's undo.
+  - Without `formatting`, the new text keeps the marks at the start of
+    the range.
+  - `doc.edit` stays add-only.
+  - **Card evidence is protected** (`plugin-caps/evidence.ts`). In a
+    card's body (`card_body` inside a `card`; analytic units are
+    exempt), a `replace` or a text `remove` must leave the paragraph's
+    `evidenceKey` unchanged, or the call fails with `body-text` (same
+    name as upstream's `/replace` error). The key is the letters and
+    digits after NFKC, a break wherever whitespace separated them, and
+    punctuation touching a digit; a line-break hyphen (`eco- nomic`)
+    doesn't count. All edits to one paragraph are applied together
+    before comparing. The threat this closes: rewording shrunk,
+    unread card text, which survives saves and co-editing and surfaces
+    as an evidence-ethics problem when someone reads the full card.
+    Text inside balanced `[…]` (after NFKC; nested pairs go with the
+    outermost) is left out of the key, so `[sic]` and plugin-added
+    words can be reworded or removed, while dropping a `]` so quoted
+    words fall inside a bracket still changes the key.
+  - **Words `insert` adds to evidence are bracketed by the host**
+    (`bracketForEvidence`). Inline text (`newParagraph: false`) whose
+    paragraph is a card body, and new body paragraphs in an existing
+    card (text mode, or `paragraphs` entries before the first heading),
+    get `[ ]` per non-empty line, with `formatting` offsets shifted.
+    Text bound there that carries `[`, `]` or a lookalike (`hasBracket`:
+    full-width forms via NFKC, `⟦⟧`, `【】`, `〔〕` and similar) is
+    refused with `body-text`, now also in `PluginEditError`, so a plugin
+    can't close the bracket early. New cards, tags, cites, undertags
+    and analytic units are untouched. Done in the host, not by plugin
+    convention, so it holds once plugins are sandboxed.
+  - **A `cite` paragraph entry needs cite text.** The cite classifier
+    (`cite-classifier-plugin.ts`) makes a paragraph `cite_paragraph`
+    only while some of its text carries `cite_mark`. A `role: 'cite'`
+    entry with no `cite` span (or one wholly under `emphasis`, which
+    wins) was inserted as `cite_paragraph` and then demoted to
+    `card_body` by the classifier, past the bracket rule above, while
+    `doc.create` (no transaction) kept it a cite until the paragraph
+    was next touched. `cleanParagraphs` now turns such an entry into
+    `body` up front (`hasCiteText`), so `insert` and `create` agree and
+    it is bracketed in an existing card. Text-mode `role: 'cite'` was
+    already plain body paragraphs (the bridge contract) and is
+    unchanged.
+  - **Invisible characters are stripped** from all plugin-added text
+    (`replace`, `insert` text and paragraphs, `create`): U+200B–200F,
+    U+202A–202E, U+2060–2064, U+2066–2069 and U+FEFF, with
+    `formatting` offsets remapped. A replacement left empty is
+    `bad-request`.
+- **`doc.delete`** → `api.doc.remove({ docUid?, targets })`.
+  - Uses a new `critical` sensitivity, which gets a red "Critical"
+    badge and starts unticked in the install and update dialogs.
+  - A target is a range (`match` required) or `{ headingId }`, which
+    removes a whole card or analytic unit. Other headings are refused.
+  - If removing empties the doc, an empty paragraph is put back.
+- **Guards against using `replace` to wipe a doc** (constants in
+  `doc-change.ts`):
+  - *Shrinking counts as deleting.* An edit that removes more than 20
+    characters and more than half of its `match` needs `doc.delete`;
+    otherwise it gets `needs-delete`.
+  - *Volume budget.* 50 edits or 5,000 characters, both per call and
+    per plugin, doc and rolling 10 s window. Past it, the call needs
+    the user-action window, otherwise it gets `needs-user-action`.
+  - *Undo notice.* At 20 or more edits, or 2,000 or more characters,
+    a status-bar notice appears with an Undo action. That action
+    only undoes the change while the doc is unchanged since; otherwise
+    it shows a toast pointing to Ctrl+Z.
+- **`api.doc.selection(docUid?)`** (`doc.read`) returns
+  `PluginSelection { docUid, empty, text, from, to }`.
+  - `from` and `to` are `PluginTextPoint`s
+    (`{ headingId, part, index, offset }`), so a selection can be fed
+    back into `replace` or `annotate`.
+  - `text` is capped at 10,000 characters, with `truncated` set when
+    cut.
+- **`api.doc.list()`** (`doc.read`, async) returns `PluginOpenDoc[]`,
+  one `{ docUid, docId, title, focused, speech, here }` per doc open in
+  the app. This window's docs come from the doc registry
+  `events.onDocOpen` diffs (`localUids()`); the other windows' come
+  from main's `docOwners` / `docInfo` registry (`host:plugin-list-docs`),
+  with `docId` null.
+  - That registry was only cleared on unregister and window close, so
+    after a reload (the crash / hang auto-reload) the old page's uids
+    stayed listed. `releaseWindowDocs` now runs on `did-navigate` (a
+    committed main-frame load; in-page navigations don't fire it) as
+    well as on `closed`, and also drops `docInfo` and a speech
+    registration the window held. Calls on such a uid already failed
+    cleanly (`no-doc`).
+- **`insert({ at: 'paragraphEnd' })`.** Targets the end of the textblock
+  holding `selection.$to` (outside a textblock, the `'cursor'` target),
+  so new paragraphs follow the paragraph instead of splitting it at the
+  cursor and gluing its tail onto the inserted text (the shared paste
+  primitive's behavior, kept for `'cursor'` and the bridge). Inline text
+  appends; the evidence bracket rule applies unchanged. Older builds
+  answer `bad-request`. No feature id (unreleased).
+- **`doc.open` details.** `docUid` is also set when the file was
+  already open in the calling window (both shells focus it instead of
+  opening it twice). A `.cmir-journal` path is `unsupported-format`
+  (main refused it, so it read as `not-found`).
+- **Cross-window `insert` and `jumpTo`.** A `docUid` open in another
+  window is relayed through main (`host:plugin-doc-op` →
+  `plugin:doc-op` → `plugin:doc-op-result`, 10 s timeout) to the
+  owning window, which re-checks the plugin's permission there and runs
+  the same `runPluginInsert` / `jumpToHeadingInView` path
+  (`plugin-doc-relay.ts`). A successful jump raises the owning window.
+  Relayed results are validated before the plugin sees them. `read`,
+  `selection`, `replace` and `remove` stay this-window only.
+- **Fix: plugin `insert` no longer overwrites the selection.** With
+  `at: 'cursor'` it reused the paste primitive, whose inline mode
+  (`tr.insertText`) replaces a non-empty selection, so `doc.edit` alone
+  could delete or rewrite selected text (card evidence included),
+  getting past `doc.delete` and the evidence rule. The target now
+  collapses to the selection's end first.
+- **Folders plugins can't open** (Settings → Plugins). `doc.open`
+  with a `path` now reads through `host:plugin-read-file-at-path`,
+  which refuses anything inside a listed folder before the usual
+  read-scope check. Refused reads come back null, so the plugin gets
+  `not-found` and learns nothing about the file. The list lives in
+  main (`plugin-open-exclusions.ts`, `plugin-open-exclusions.json` in
+  userData), compares realpath-canonical paths (case-insensitive on
+  Windows/macOS, using read-scope's `fold`/`realOrRaw`/`within`), and
+  only gains folders through a main-side folder dialog. The picker
+  form is unaffected, and so are documents the user opens. `doc.open`
+  stays in the "Change your documents" consent group; its description
+  now mentions the exclusions.
+- **`api.storage.delete(key)` / `keys()`** (core, no permission).
+  `keys()` is sorted and leaves out `__settings`; `delete('__settings')`
+  does nothing, so a plugin can't wipe the user's setting values. Both
+  are optional in the types, because older builds lack them.
+- **`doc.open`** (high) → `api.doc.open({ path? })`. Called `files.open` /
+  `api.files.open` before release. Renamed because it opens a document
+  (a `docUid`, read with `doc.read`), unlike the `files.*` permissions,
+  which hand over bytes, and `api.files.open` sat beside the unrelated
+  `files.onOpen` hook.
+  - With no path it shows the system picker; with an absolute path
+    (POSIX, drive letter or UNC) it opens that file directly.
+  - It needs the user-action window and accepts `.cmir` and `.docx`.
+    Files go through `routeOpenedFile`,
+    and the new doc's uid comes from diffing the open-doc registry
+    before and after.
+- **Secrets.** A new definition field `secrets: [{ key, label,
+  description? }]` (up to 8), plus `api.secrets.get(key)`, feature id
+  `plugin.secrets`.
+  - It's a separate field, not a `secret` setting type, because older
+    builds reject a registration with an unknown setting type but
+    ignore unknown fields. Declarations are sanitized leniently:
+    entries in the wrong shape are dropped without failing.
+  - In the main process, `PluginSecretStore`
+    (`apps/desktop/src/plugin-keychain.ts`) keeps one file per plugin,
+    `userData/plugin-keychain/<id>.bin`. Each file is a JSON map
+    encrypted whole with `safeStorage`, written atomically with mode
+    0600, holding at most 16 keys with values up to 8,192 characters.
+  - With no keychain, `set` fails `unavailable` and nothing is
+    written. Secrets are never stored as plaintext.
+  - IPC channels: `host:plugin-keychain-{status,get,set}`.
+    `host:plugin-uninstall` deletes a plugin's file, and
+    `host:plugin-list` prunes files left by plugins that are no longer
+    installed.
+  - The renderer only passes declared keys. The settings modal shows
+    masked Save/Clear rows and never displays a stored value.
+  - This protects secrets at rest on disk only, not from other
+    plugins, which run in the same main world.
+  - The files are named "keychain" rather than "secret" so the
+    maintainer's tooling rules don't block reading them.
+- **Grouped consent rows.**
+  - Grouping is UI-only and set by `PLUGIN_PERMISSION_GROUPS`
+    (read / change / ui / collab / data), laid out by
+    `layoutPermissions`.
+  - Each group has a tri-state checkbox and a `<details>` list of its
+    members. The list opens by itself when the group is mixed or has
+    reasons to show.
+  - A group with one declared member renders as that permission's own
+    row.
+  - Subset labels name the declared combination: `doc.create` +
+    `doc.open` is "Create and open documents", `doc.edit` +
+    `doc.modify` is "Add and change text in your documents",
+    `doc.read` + `doc.events` is "Read your documents and notice
+    changes", and `doc.read` + `doc.annotate` is "Read and mark text
+    in your documents".
+  - `doc.delete` stays its own row. Grants are still reported in the
+    order declared.
+- **SDK.** The new types are exported (`PluginTextRange`,
+  `PluginTextEdit`, `PluginTextPoint`, `PluginSelection`,
+  `PluginReplaceRequest`, `PluginRemoveRequest`/`Target`,
+  `PluginChange*`, `PluginOpenRequest`/`Result`, `PluginSecretDef`,
+  `PluginSecretsApi`). The fake api in `testing.ts` gains defaults for
+  the new methods and a `secrets` option.
+
+### Experimental: plugin API beta 3 (files and printing)
+
+The point: the PDF Export & Import plugin no longer needs a companion
+app. Every one of its jobs (picking a PDF, saving one, printing a doc)
+now has a permission. Ids and method names are permanent. Details are
+in PLUGINS.md.
+
+- **`files.pick`** (medium) → `api.files.pick({ extensions?,
+  description?, maxBytes? })` → `{ ok, name, bytes }`.
+  - Always a picker, never a path. The dialog title names the plugin.
+  - At most 64 MB (or `maxBytes`).
+  - No read scope is granted, and the file doesn't join recents.
+- **`files.save`** (medium) → `api.files.save({ name, bytes,
+  extensions? })` → `{ ok, name }`.
+  - Always a save dialog.
+  - `refused-type` for programs, scripts, launchers, libraries and
+    package/installer formats (`REFUSED_SAVE_SUFFIXES`, including
+    `.deb`, `.rpm`, `.pkg.tar.zst`, `.flatpak`, `.snap` and
+    `.AppImage`), for hidden names, and, with `extensions`, for any
+    other extension.
+  - Main checks the name the user finally chose, not only the
+    suggestion. Trailing dots and spaces are ignored, as Windows
+    ignores them.
+  - Unavailable on the web, where a download is written before its
+    name could be checked.
+- **`print.pages`** (low) → `api.print.toPdf / toImage / show`.
+  - The source is plugin HTML (`{ html }`), or a document range
+    (`{ doc: 'selection' | 'all' | { headingId }, docUid? }`), which
+    also needs `doc.read`.
+  - The document range is serialized by `serializeRangeForPrint`, which
+    is Copy's serializer and frozen look without the clipboard
+    linked-copy side effects, and then wrapped in a plain print page.
+  - Rendering is in main (`apps/desktop/src/plugin-print.ts`): a hidden
+    window with JavaScript off, sandboxed, on its own in-memory session.
+  - On that session, `https` serves only the page (served from a
+    made-up `print.cardmirror.invalid` origin) and `http`/`file` get a
+    403. A webRequest allow-list (the page and `data:` URLs) is the
+    second layer.
+  - This closes a hole the old companion had: it blocked only
+    http/ws, so `<iframe src=file:///…>` could pull local files into
+    the PDF bytes handed back to the plugin.
+  - `toPdf` passes `generateDocumentOutline` (bookmarks) and
+    `generateTaggedPDF`. Headers and footers are plain-text templates
+    (`{page}`, `{pages}`, `{title}`) turned into escaped Chromium
+    templates; plugins never supply template HTML.
+  - `toImage` uses an offscreen window and `capturePage`. The default
+    height comes from `enablePreferredSizeMode`, since there's no
+    JavaScript to measure with.
+  - `show` opens the system print dialog. The page it prints carries
+    `print-color-adjust: exact`: with the dialog, Chromium takes its
+    settings from the dialog and drops `printBackground`, so
+    highlighting and shading vanished from the printout.
+  - One render per plugin at a time, at most 3 overall, 60 s, and
+    64 MB results.
+- **User-only trigger.** `files.pick`, `files.save` and `print.show`
+  need `userActivationOpen`, which is new: an event reaching the plugin
+  never opens a dialog. A successful pick or save, and an answered
+  `ui.choose`/`ui.confirm`, now count as a user action, so
+  choose → browse → `doc.create` doesn't run out the 10-second window.
+- **`doc.create` limits.** `doc.create` takes up to 50,000 paragraphs
+  and 2,000,000 characters (insert stays at 2,000 and 100,000). In
+  single-document mode a new doc opens in another window, so a large
+  import can't be added to it in pieces.
+- **Shared rules.** `src/editor/plugin-file-rules.ts` is
+  dependency-free. Main keeps a copy
+  (`apps/desktop/src/plugin-file-rules.ts`, because its rootDir can't
+  reach `src/`), and a parity test keeps the two bodies identical.
+- **Consent.** A new display group, "Work with files you choose", with
+  subset labels such as "Open and save files you choose".
+- **SDK.** Exports `PluginFilePick*`, `PluginFileSave*`,
+  `PluginPrint*`, `PrintPageSize` and `PrintMargins`. The fake api has
+  defaults and a `print` option.
+
 ## 1.21.1 — 2026-12-16
 
 ### Toasts stay clear of the title strip

@@ -1,5 +1,8 @@
 /** `files.data` → `api.files`: the plugin's own JSON inside `.cmir`
- *  working-copy saves (host side: ../plugin-file-data.ts). */
+ *  working-copy saves (host side: ../plugin-file-data.ts).
+ *  `files.pick` / `files.save` → `api.files.pick` / `api.files.save`:
+ *  read a file the user picks, write one where the user chooses (main
+ *  side: apps/desktop/src/plugin-files.ts; rules: ../plugin-file-rules.ts). */
 import {
   getPluginFileData,
   registerPluginOpenHook,
@@ -8,52 +11,155 @@ import {
   type PluginOpenHook,
   type PluginSaveHook,
 } from '../plugin-file-data.js';
-import { targetDocUid, type CapabilityContext } from './context.js';
+import { notePluginActivation, userActivationOpen } from '../plugin-permission-requests.js';
+import {
+  PLUGIN_FILE_MAX_BYTES,
+  cleanDescription,
+  cleanExtensions,
+  cleanFileName,
+  refusedSaveName,
+} from '../plugin-file-rules.js';
+import { clip, targetDocUid, type CapabilityContext } from './context.js';
 
 export type { PluginDocContext, PluginOpenHook, PluginSaveHook, PluginSaveResult } from '../plugin-file-data.js';
 
 /** `files.data` permission: keep the plugin's own JSON inside `.cmir`
  *  working-copy saves (Save, Save As, autosave, crash journal — never
- *  exports), up to 64 KB per file. Other plugins' data is invisible. */
+ *  exports), up to 64 KB per file. Other plugins' data is invisible.
+ *  `files.pick` / `files.save` add `pick` / `save`. The namespace exists
+ *  with any of them; the `files.data` methods are always present and
+ *  throw `PluginPermissionError` without `files.data`, so check
+ *  `api.permissions.has('files.data')` when declaring several. */
 export interface PluginFilesApi {
-  /** Called synchronously on every working-copy save of every doc.
+  /** `files.data`. Called synchronously on every working-copy save of every doc.
    *  Return `{data, summary?}` to write (summary: a short ASCII notice
    *  that metadata readers can show — never secrets), `null` to remove
    *  your entry, or `undefined` to keep the stored entry unchanged.
    *  Must be fast and must not throw. One hook per plugin; registering
    *  again replaces it. Returns an unsubscribe. */
   onSave(hook: PluginSaveHook): () => void;
-  /** Called once per opened doc that carries your entry (also for docs
-   *  already open when the hook registers). Returns an unsubscribe. */
+  /** `files.data`. Called once per opened doc that carries your entry
+   *  (also for docs already open when the hook registers). Returns an
+   *  unsubscribe. */
   onOpen(hook: PluginOpenHook): () => void;
-  /** Your stored data for a doc (default: the focused doc), or null. */
+  /** `files.data`. Your stored data for a doc (default: the focused
+   *  doc), or null. */
   get(docUid?: string): unknown;
-  /** The focused doc's identity, or null when none. */
+  /** `files.data`. The focused doc's identity, or null when none. */
   focusedDoc(): PluginDocContext | null;
+  /** `files.pick`. Show the system file picker and read the file the
+   *  user picks (any kind of file, at most 64 MB, or `maxBytes`). Never
+   *  takes a path: the plugin sees only what the user picks. Only within
+   *  10 seconds of the user using this plugin (an event doesn't count);
+   *  picking a file counts as using it, so a call that needs that
+   *  window (`doc.create`, `files.save`) can follow. */
+  pick?(req?: PluginFilePickRequest): Promise<PluginFilePickResult>;
+  /** `files.save`. Show the system save dialog, starting at `name`, and
+   *  write `bytes` where the user chooses (at most 64 MB). Programs,
+   *  scripts, installers and packages (`.exe`, `.sh`, `.deb`,
+   *  `.AppImage`, …), hidden names, and (with `extensions`) any other
+   *  extension are refused as `refused-type`, also when the user renames
+   *  the file in the dialog. Same 10-second user window as `pick`. */
+  save?(req: PluginFileSaveRequest): Promise<PluginFileSaveResult>;
 }
 
+/** `files.pick`'s request. Unknown fields are ignored. */
+export interface PluginFilePickRequest {
+  /** Extensions to offer in the picker, without the dot (`['pdf']`).
+   *  Absent: any file. */
+  extensions?: string[];
+  /** The filter's label in the picker (`'PDF documents'`). */
+  description?: string;
+  /** Refuse a larger file as `too-large` (at most, and by default, 64 MB). */
+  maxBytes?: number;
+}
+
+export type PluginFilePickResult =
+  | { ok: true; name: string; bytes: Uint8Array }
+  | { ok: false; error: 'cancelled' | 'needs-user-action' | 'too-large' | 'unavailable' | 'bad-request' };
+
+/** `files.save`'s request. Unknown fields are ignored. */
+export interface PluginFileSaveRequest {
+  /** The suggested file name (a name, not a path). */
+  name: string;
+  bytes: Uint8Array;
+  /** Extensions the saved file may have, without the dot (`['pdf']`).
+   *  Also the dialog's filter. */
+  extensions?: string[];
+}
+
+export type PluginFileSaveResult =
+  /** `name`: the name the user saved it under (never the full path). */
+  | { ok: true; name: string }
+  | {
+      ok: false;
+      error: 'cancelled' | 'needs-user-action' | 'too-large' | 'refused-type' | 'unavailable' | 'bad-request';
+    };
+
 export function buildFilesApi(ctx: CapabilityContext): PluginFilesApi | undefined {
-  if (!ctx.granted.has('files.data')) return undefined;
+  const data = ctx.granted.has('files.data');
+  const picks = ctx.granted.has('files.pick');
+  const saves = ctx.granted.has('files.save');
+  if (!data && !picks && !saves) return undefined;
   const { pluginId, deps } = ctx;
-  const focusedDoc = (): PluginDocContext | null => {
-    const uid = deps.getFocusedDocUid?.() ?? null;
-    const ident = deps.getDocIdentity();
-    if (!uid || !ident) return null;
-    return { docUid: uid, docId: ident.docId, title: ident.docTitle };
-  };
-  return Object.freeze({
-    onSave(hook: PluginSaveHook) {
+  const label = clip(ctx.name || pluginId, 60);
+  // The data methods are built either way: without `files.data` the
+  // call-time guard makes them throw (see the interface comment).
+  const api: Partial<PluginFilesApi> & Pick<PluginFilesApi, 'onSave' | 'onOpen' | 'get' | 'focusedDoc'> = {
+    onSave: (hook: PluginSaveHook) => {
       if (typeof hook !== 'function') throw new Error('files.onSave needs a function');
       return registerPluginSaveHook(pluginId, hook);
     },
-    onOpen(hook: PluginOpenHook) {
+    onOpen: (hook: PluginOpenHook) => {
       if (typeof hook !== 'function') throw new Error('files.onOpen needs a function');
       return registerPluginOpenHook(pluginId, hook);
     },
-    get(docUid?: string) {
+    get: (docUid?: string) => {
       const uid = targetDocUid(deps, docUid);
       return uid ? getPluginFileData(uid, pluginId) : null;
     },
-    focusedDoc,
-  });
+    focusedDoc: (): PluginDocContext | null => {
+      const uid = deps.getFocusedDocUid?.() ?? null;
+      const ident = deps.getDocIdentity();
+      if (!uid || !ident) return null;
+      return { docUid: uid, docId: ident.docId, title: ident.docTitle };
+    },
+  };
+  if (picks) {
+    api.pick = async (req) => {
+      const r = (req === undefined ? {} : req) as Partial<PluginFilePickRequest> | null;
+      if (!r || typeof r !== 'object') return { ok: false, error: 'bad-request' };
+      const extensions = cleanExtensions(r.extensions);
+      const max = r.maxBytes;
+      if (!extensions || (max !== undefined && (typeof max !== 'number' || !Number.isFinite(max) || max < 1))) {
+        return { ok: false, error: 'bad-request' };
+      }
+      if (!userActivationOpen(pluginId)) return { ok: false, error: 'needs-user-action' };
+      if (!deps.pickFileBytes) return { ok: false, error: 'unavailable' };
+      const out = await deps.pickFileBytes({
+        title: `[${label}] Choose a file`,
+        extensions,
+        description: cleanDescription(r.description),
+        maxBytes: Math.min(max === undefined ? PLUGIN_FILE_MAX_BYTES : Math.floor(max), PLUGIN_FILE_MAX_BYTES),
+      });
+      if (out.ok) notePluginActivation(pluginId, 'user');
+      return out;
+    };
+  }
+  if (saves) {
+    api.save = async (req) => {
+      const r = (req && typeof req === 'object' ? req : null) as Partial<PluginFileSaveRequest> | null;
+      const name = r ? cleanFileName(r.name) : null;
+      const extensions = r ? cleanExtensions(r.extensions) : null;
+      if (!r || !name || !extensions || !(r.bytes instanceof Uint8Array)) return { ok: false, error: 'bad-request' };
+      if (r.bytes.byteLength > PLUGIN_FILE_MAX_BYTES) return { ok: false, error: 'too-large' };
+      if (refusedSaveName(name, extensions)) return { ok: false, error: 'refused-type' };
+      if (!userActivationOpen(pluginId)) return { ok: false, error: 'needs-user-action' };
+      if (!deps.saveFileBytes) return { ok: false, error: 'unavailable' };
+      const out = await deps.saveFileBytes({ title: `[${label}] Save a file`, name, bytes: r.bytes, extensions });
+      if (out.ok) notePluginActivation(pluginId, 'user');
+      return out;
+    };
+  }
+  return Object.freeze(api as PluginFilesApi);
 }

@@ -39,6 +39,7 @@ export function makeHarness(
     getDocIdentity: () => (focused() ? { docId: `id-${focused()}`, docTitle: `${focused()}.cmir` } : null),
     ensureDocId: () => null,
     getFocusedDocUid: focused,
+    openDocUids: () => Object.keys(views),
     viewForUid: (uid) => views[uid] ?? null,
     docIdentityForUid: (uid) => (views[uid] ? { docId: `id-${uid}`, docTitle: `${uid}.cmir` } : null),
     ...extraDeps,

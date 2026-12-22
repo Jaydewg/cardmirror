@@ -31,7 +31,8 @@ export type PluginNamespaceKey =
   | 'menu'
   | 'notices'
   | 'annotations'
-  | 'net';
+  | 'net'
+  | 'print';
 
 export const CALL_TIME_PERMISSIONS: {
   readonly [K in PluginNamespaceKey]: Readonly<Record<string, CallRule>>;
@@ -42,6 +43,8 @@ export const CALL_TIME_PERMISSIONS: {
     onOpen: sync('files.data'),
     get: sync('files.data'),
     focusedDoc: sync('files.data'),
+    pick: async('files.pick'),
+    save: async('files.save'),
   },
   collab: {
     current: sync('collab.read'),
@@ -57,7 +60,17 @@ export const CALL_TIME_PERMISSIONS: {
     viewAddress: sync('collab.viewCode'),
     join: async('collab.join'),
   },
-  doc: { read: sync('doc.read'), insert: async('doc.edit'), jumpTo: async('doc.read'), create: async('doc.create') },
+  doc: {
+    read: sync('doc.read'),
+    insert: async('doc.edit'),
+    jumpTo: async('doc.read'),
+    create: async('doc.create'),
+    open: async('doc.open'),
+    selection: sync('doc.read'),
+    list: async('doc.read'),
+    replace: async('doc.modify'),
+    remove: async('doc.delete'),
+  },
   events: {
     onDocChange: sync('doc.events'),
     onSelectionChange: sync('doc.events'),
@@ -70,6 +83,7 @@ export const CALL_TIME_PERMISSIONS: {
   notices: { post: sync('ui.notices') },
   annotations: { set: sync('doc.annotate'), clear: sync('doc.annotate') },
   net: { fetch: async('net.fetch') },
+  print: { toPdf: async('print.pages'), toImage: async('print.pages'), show: async('print.pages') },
 };
 
 /** The error a refused call throws (sync) or rejects with (async). */

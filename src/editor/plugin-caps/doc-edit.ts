@@ -8,10 +8,14 @@
  *   read mode → `read-only`, spectator seat → `spectator`, a target
  *   inside a live view / linked copy → `mirrored`, an AI-locked region →
  *   `locked`, an unknown heading → `not-found`.
+ *
+ * Text landing in an existing card's body (evidence) is bracketed by
+ * the host (`bracketForEvidence`), and refused as `body-text` when it
+ * brings its own brackets. `insert` never overwrites the selection.
  */
 import { closeHistory } from 'prosemirror-history';
 import { Fragment, Slice, type Node as PMNode, type Schema } from 'prosemirror-model';
-import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
+import { Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { coordinatorBlocks } from '../ai/edit-coordinator.js';
 import { collabCopresenceFor, collabPluginSourceFor } from '../collab/collab-hooks.js';
@@ -20,6 +24,7 @@ import { collectHeadings, computeHeadingRange } from '../headings.js';
 import { insertAtCursorPos } from '../insert-position.js';
 import { newHeadingId } from '../../schema/ids.js';
 import type { PluginTextSpan } from './doc-read.js';
+import { bracketForEvidence, stripInvisible } from './evidence.js';
 import { cleanSpans, spansToText } from './text-spans.js';
 import { inMirroredContent } from '../plugin-source-range.js';
 import { REPEAT_IGNORE_META } from '../repeat-last-action.js';
@@ -30,6 +35,11 @@ export const PLUGIN_EDIT_META = 'cm-plugin-edit';
 export const PLUGIN_INSERT_MAX_CHARS = 100_000;
 /** Most `paragraphs` one call may carry. */
 export const PLUGIN_INSERT_MAX_PARAGRAPHS = 2_000;
+/** `doc.create`'s own, larger limits: a new document has no undo history
+ *  to swamp, and in single-document mode it opens in another window, so a
+ *  big import can't be added to it in pieces afterwards. */
+export const PLUGIN_CREATE_MAX_CHARS = 2_000_000;
+export const PLUGIN_CREATE_MAX_PARAGRAPHS = 50_000;
 
 export type PluginInsertRole = ExternalInsertRole;
 const ROLES = new Set<string>(['pocket', 'hat', 'block', 'tag', 'analytic', 'body', 'card', 'cite', 'inline']);
@@ -67,9 +77,11 @@ export interface PluginInsertRequest {
    *  roles insert a heading; `tag` / `analytic` insert a one-heading card
    *  or unit. */
   role?: PluginInsertRole;
-  /** Where: the cursor (default), the end of the doc, or the end of a
-   *  heading's section / card. */
-  at?: 'cursor' | 'end' | { after: string };
+  /** Where: the cursor (default), the end of the paragraph the cursor
+   *  (or the end of the selection) is in, the end of the doc, or the end
+   *  of a heading's section / card. `cursor` in the middle of a paragraph
+   *  splits it; `paragraphEnd` never does. */
+  at?: 'cursor' | 'paragraphEnd' | 'end' | { after: string };
   /** Start a new paragraph rather than joining the one at the target
    *  (body / card / cite / inline roles). Default true. */
   newParagraph?: boolean;
@@ -82,6 +94,10 @@ export type PluginEditError =
   | 'not-found'
   | 'mirrored'
   | 'locked'
+  /** Text that would land in a card's evidence carries its own square
+   *  brackets (or lookalikes). Words added to evidence are bracketed by
+   *  CardMirror, so they can't contain brackets themselves. */
+  | 'body-text'
   | 'bad-request';
 
 export type PluginEditResult =
@@ -105,8 +121,12 @@ interface CleanParagraph {
 function cleanParagraphs(
   raw: unknown,
   ignored: Set<string>,
+  limits: { chars: number; paragraphs: number } = {
+    chars: PLUGIN_INSERT_MAX_CHARS,
+    paragraphs: PLUGIN_INSERT_MAX_PARAGRAPHS,
+  },
 ): CleanParagraph[] | null {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > PLUGIN_INSERT_MAX_PARAGRAPHS) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > limits.paragraphs) return null;
   const out: CleanParagraph[] = [];
   let chars = 0;
   for (const p of raw as unknown[]) {
@@ -115,12 +135,31 @@ function cleanParagraphs(
     if (typeof role !== 'string' || !PARAGRAPH_ROLES.has(role)) return null;
     if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
     chars += text.length;
-    if (chars > PLUGIN_INSERT_MAX_CHARS) return null;
+    if (chars > limits.chars) return null;
     const spans = cleanSpans(formatting, text.length, ignored);
     if (!spans) return null;
-    out.push({ role: role as PluginParagraphRole, text, spans });
+    // Invisible characters never enter a document from a plugin.
+    const clean = stripInvisible(text, spans);
+    // A paragraph is a cite because of its cite-formatted text (the
+    // editor's cite classifier turns one without any into a body
+    // paragraph on the next edit). Decide that here, so `insert` and
+    // `create` agree and such an entry is bracketed like any body
+    // paragraph added to an existing card's evidence.
+    const r = role === 'cite' && !hasCiteText(clean.spans) ? 'body' : (role as PluginParagraphRole);
+    out.push({ role: r, text: clean.text, spans: clean.spans });
   }
   return out;
+}
+
+/** Whether some character keeps a `cite` span (emphasis wins where the
+ *  two overlap, so a cite fully under emphasis doesn't count). */
+function hasCiteText(spans: CleanParagraph['spans']): boolean {
+  const emph = spans.filter((s) => s.style === 'emphasis');
+  return spans.some((s) => {
+    if (s.style !== 'cite') return false;
+    for (let i = s.from; i < s.to; i++) if (!emph.some((e) => e.from <= i && i < e.to)) return true;
+    return false;
+  });
 }
 
 /** Whether the selection sits inside a card / analytic unit. */
@@ -231,7 +270,10 @@ export function buildPluginDocNode(
   const ignored = new Set<string>();
   let blocks: PMNode[] = [];
   if (raw !== undefined) {
-    const paras = cleanParagraphs(raw, ignored);
+    const paras = cleanParagraphs(raw, ignored, {
+      chars: PLUGIN_CREATE_MAX_CHARS,
+      paragraphs: PLUGIN_CREATE_MAX_PARAGRAPHS,
+    });
     if (!paras) return null;
     const built = buildBlocks(schema, paras);
     if (!built) return null;
@@ -273,7 +315,21 @@ export function buildPluginInsert(
 
   let target: Selection;
   if (at === 'cursor') {
-    target = state.selection;
+    // `insert` only ever ADDS: a selection collapses to its end instead
+    // of being overwritten. (The shared paste primitive replaces it,
+    // which would be a delete/rewrite with only `doc.edit`, getting past
+    // `doc.delete` and the evidence rule.)
+    target = state.selection.empty ? state.selection : Selection.near(state.selection.$to, 1);
+  } else if (at === 'paragraphEnd') {
+    // After the paragraph instead of inside it: new paragraphs never
+    // split it, inline text appends to it. Outside a textblock (a node
+    // or gap selection) this is the cursor's target.
+    const $to = state.selection.$to;
+    target = $to.parent.isTextblock
+      ? TextSelection.create(state.doc, $to.end())
+      : state.selection.empty
+        ? state.selection
+        : Selection.near($to, 1);
   } else if (at === 'end') {
     target = Selection.atEnd(state.doc);
   } else if (at && typeof at === 'object' && typeof at.after === 'string') {
@@ -293,10 +349,36 @@ export function buildPluginInsert(
   // the live state (a selection change doesn't alter the doc, so the
   // builder's steps apply unchanged).
   const base = target.eq(state.selection) ? state : state.apply(state.tr.setSelection(target));
+
+  // Words added to an existing card's evidence go in brackets: inline
+  // text when its paragraph is a card body; new body paragraphs (text
+  // mode, or `paragraphs` before the first heading) anywhere in a card.
+  const $t = base.selection.$from;
+  let inCard = false;
+  for (let d = $t.depth; d > 0; d--) if ($t.node(d).type.name === 'card') inCard = true;
+  const inBody = $t.parent.type.name === 'card_body' && $t.depth >= 2 && $t.node($t.depth - 1).type.name === 'card';
+  let text = paras ? '' : stripInvisible(req.text as string).text;
+  if (paras) {
+    if (inCard) {
+      const firstHeading = paras.findIndex((p) => HEADING_ROLES.has(p.role));
+      for (let i = 0; i < (firstHeading < 0 ? paras.length : firstHeading); i++) {
+        const p = paras[i]!;
+        if (p.role !== 'body' || !p.text.trim()) continue;
+        const wrapped = bracketForEvidence(p.text);
+        if (wrapped === null) return { error: 'body-text' };
+        paras[i] = { ...p, text: wrapped, spans: p.spans.map((s) => ({ ...s, from: s.from + 1, to: s.to + 1 })) };
+      }
+    }
+  } else if (!HEADING_ROLES.has(role) && (req.newParagraph === false ? inBody : inCard)) {
+    const wrapped = bracketForEvidence(text);
+    if (wrapped === null) return { error: 'body-text' };
+    text = wrapped;
+  }
+
   const built = paras
     ? buildParagraphsTransaction(base, paras)
     : (buildExternalInsertTransaction(base, {
-        text: req.text as string,
+        text,
         role,
         newParagraph: req.newParagraph !== false,
       })?.tr ?? null);
@@ -311,7 +393,7 @@ export function buildPluginInsert(
   tr.setMeta('addToHistory', true);
   tr.setMeta(REPEAT_IGNORE_META, true); // Mod-Y must not repeat a plugin's edit
   tr.setMeta(PLUGIN_EDIT_META, pluginId);
-  if (at === 'cursor') tr.scrollIntoView();
+  if (at === 'cursor' || at === 'paragraphEnd') tr.scrollIntoView();
   return ignored.size > 0 ? { tr, ignoredStyles: [...ignored].sort() } : { tr };
 }
 

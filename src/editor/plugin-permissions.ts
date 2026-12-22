@@ -35,7 +35,10 @@ export const PERMISSION_ID_RE = /^[a-z]+(\.[a-z][a-zA-Z]*)+$/;
  *  older builds just keep the first 32 declared. */
 export const MAX_PERMISSIONS = 32;
 
-export type PermissionSensitivity = 'low' | 'medium' | 'high';
+/** `critical` is for abilities that can destroy the user's work (only
+ *  `doc.delete` today): it gets its own row, a "Critical" badge, and its
+ *  box starts UNticked in the install and update dialogs. */
+export type PermissionSensitivity = 'low' | 'medium' | 'high' | 'critical';
 
 export interface PluginPermissionInfo {
   /** Short name for the consent list. */
@@ -105,7 +108,7 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   'doc.read': {
     label: 'Read your open documents',
     description:
-      'Read the outline, cards (tags, cites, card text and its formatting, such as what is highlighted) and word counts of documents you have open, and move your cursor to a heading in them right after you use the plugin.',
+      'Read the outline, cards (tags, cites, card text and its formatting, such as what is highlighted), word counts and what you have selected in documents you have open, and move your cursor to a heading in them right after you use the plugin.',
     sensitivity: 'medium',
   },
   'doc.edit': {
@@ -114,10 +117,46 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
       'Insert cards, headings and text into your open documents. Each insert is a single step you can undo; nothing is added in read mode.',
     sensitivity: 'high',
   },
+  'doc.modify': {
+    label: 'Change text in your documents',
+    description:
+      'Replace text that is already in your open documents, such as fixing a cite or rewording a tag. It must name the exact text it replaces, and each change is a single step you can undo. It can\u2019t delete content, and it can\u2019t change the words or numbers of a card\u2019s evidence, only how they look.',
+    sensitivity: 'high',
+  },
+  'doc.delete': {
+    label: 'Delete content from your documents',
+    description:
+      'Remove text, or whole cards, from your open documents. It can\u2019t remove words from inside a card\u2019s evidence, only the whole card. Each removal is a single step you can undo, and large ones are announced with an Undo button.',
+    sensitivity: 'critical',
+  },
   'doc.create': {
     label: 'Open new documents',
     description:
       'Open new, unsaved documents filled with content it provides, right after you use the plugin. Nothing is saved unless you save it.',
+    sensitivity: 'low',
+  },
+  'doc.open': {
+    label: 'Open files from your computer',
+    description:
+      'Open documents from your computer, from a file picker or a file it names, right after you use the plugin. It can then work with them like your other open documents. It can\u2019t name files in folders you exclude in Settings \u2192 Plugins.',
+    sensitivity: 'high',
+  },
+  'files.pick': {
+    label: 'Read files you pick',
+    description:
+      'Ask you to pick a file, and read the one you pick, right after you use the plugin. It never sees files you don\u2019t pick.',
+    sensitivity: 'medium',
+  },
+  'files.save': {
+    label: 'Save files where you choose',
+    description:
+      'Save a file it made (such as a PDF) where you choose in a save dialog, right after you use the plugin. It can\u2019t save programs or installers.',
+    sensitivity: 'medium',
+  },
+  'print.pages': {
+    label: 'Print and render pages',
+    description:
+      'Turn pages it makes, or part of an open document it can read, into a PDF or an image, or open the print dialog for them. The pages can\u2019t reach the internet or your files.',
     sensitivity: 'low',
   },
   'doc.events': {
@@ -152,6 +191,90 @@ export const PLUGIN_PERMISSIONS: Readonly<Record<string, PluginPermissionInfo>> 
   },
 });
 
+/** How the consent dialogs bundle permissions: one row (all / some /
+ *  none) per group with a Details dropdown of its members. Display only —
+ *  ids, grants and `status()` stay per permission. `subsets` names a
+ *  group by exactly what a plugin declared from it (sorted ids joined
+ *  with `+`); a group with one declared member shows that permission's
+ *  own row. `critical` permissions never join a group. */
+export interface PluginPermissionGroup {
+  id: string;
+  label: string;
+  members: readonly string[];
+  subsets?: Readonly<Record<string, string>>;
+}
+
+export const PLUGIN_PERMISSION_GROUPS: readonly PluginPermissionGroup[] = Object.freeze<PluginPermissionGroup[]>([
+  {
+    id: 'read',
+    label: 'Read your documents',
+    members: ['doc.read', 'doc.events', 'doc.annotate'],
+    subsets: {
+      'doc.events+doc.read': 'Read your documents and notice changes',
+      'doc.annotate+doc.read': 'Read and mark text in your documents',
+    },
+  },
+  {
+    id: 'change',
+    label: 'Change your documents',
+    members: ['doc.edit', 'doc.modify', 'doc.create', 'doc.open'],
+    subsets: {
+      'doc.create+doc.open': 'Create and open documents',
+      'doc.edit+doc.modify': 'Add and change text in your documents',
+    },
+  },
+  {
+    id: 'ui',
+    label: 'Show windows and notices',
+    members: ['ui.dialogs', 'ui.notices', 'ui.panel', 'ui.contextMenu'],
+  },
+  {
+    id: 'collab',
+    label: 'Use your co-editing sessions',
+    members: ['collab.read', 'collab.server', 'collab.probe', 'collab.viewCode', 'collab.shareCode', 'collab.join'],
+  },
+  {
+    id: 'files',
+    label: 'Work with files you choose',
+    members: ['files.pick', 'files.save', 'print.pages'],
+    subsets: {
+      'files.pick+files.save': 'Open and save files you choose',
+      'files.pick+print.pages': 'Read files you pick, and print pages',
+      'files.save+print.pages': 'Print pages, and save files where you choose',
+    },
+  },
+  {
+    id: 'data',
+    label: 'Store data and connect to websites',
+    members: ['files.data', 'net.fetch'],
+  },
+]);
+
+/** Lay out a list of (known) permissions for a consent dialog, in
+ *  catalog-group order: a group with 2+ declared members becomes a
+ *  `group` entry (label from `subsets` when the declared set matches
+ *  one), everything else a `single`. */
+export type PermissionLayoutEntry =
+  | { kind: 'single'; permission: string }
+  | { kind: 'group'; id: string; label: string; members: string[] };
+
+export function layoutPermissions(permissions: readonly string[]): PermissionLayoutEntry[] {
+  const wanted = new Set(permissions);
+  const out: PermissionLayoutEntry[] = [];
+  const placed = new Set<string>();
+  for (const g of PLUGIN_PERMISSION_GROUPS) {
+    const members = g.members.filter((p) => wanted.has(p));
+    members.forEach((p) => placed.add(p));
+    if (members.length === 1) out.push({ kind: 'single', permission: members[0]! });
+    else if (members.length > 1) {
+      const key = [...members].sort().join('+');
+      out.push({ kind: 'group', id: g.id, label: g.subsets?.[key] ?? g.label, members });
+    }
+  }
+  for (const p of permissions) if (!placed.has(p)) out.push({ kind: 'single', permission: p });
+  return out;
+}
+
 export function isKnownPermission(p: string): boolean {
   return Object.prototype.hasOwnProperty.call(PLUGIN_PERMISSIONS, p);
 }
@@ -172,6 +295,8 @@ export const PLUGIN_FEATURES: ReadonlySet<string> = Object.freeze(
     'doc.insert.paragraphs',
     // A cleanup resolved by an async `activate` is honored.
     'plugin.activate.asyncCleanup',
+    // The definition's `secrets` list + `api.secrets.get` (OS keychain).
+    'plugin.secrets',
   ]),
 );
 

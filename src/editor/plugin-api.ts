@@ -14,7 +14,8 @@ import { getElectronHost } from './host/index.js';
 import { showToast } from './toast.js';
 import { extractSelection } from './plugin-extract.js';
 import { jumpToTokenInView } from './plugin-jump.js';
-import { getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
+import { PLUGIN_SETTINGS_BAG_KEY, getPluginSettingValue, subscribePluginSettings } from './plugin-settings.js';
+import { buildSecretsApi, type PluginSecretsApi } from './plugin-keychain.js';
 import { parseSourceToken } from './plugin-source-token.js';
 import { permissionStatus, supportsId, type PermissionStatus } from './plugin-permissions.js';
 import type { CapabilityContext, PluginApiDeps } from './plugin-caps/context.js';
@@ -28,6 +29,7 @@ import { buildMenuApi, type PluginMenuApi } from './plugin-caps/menu.js';
 import { buildNoticesApi, type PluginNoticesApi } from './plugin-caps/notices.js';
 import { buildAnnotationsApi, type PluginAnnotationsApi } from './plugin-caps/annotations.js';
 import { buildNetApi, type PluginNetApi } from './plugin-caps/net.js';
+import { buildPrintApi, type PluginPrintApi } from './plugin-caps/print.js';
 import { CALL_TIME_PERMISSIONS, PluginPermissionError, type PluginNamespaceKey } from './plugin-call-rules.js';
 
 export type { PluginApiDeps } from './plugin-caps/context.js';
@@ -36,6 +38,10 @@ export type {
   PluginDocContext,
   PluginFilesApi,
   PluginOpenHook,
+  PluginFilePickRequest,
+  PluginFilePickResult,
+  PluginFileSaveRequest,
+  PluginFileSaveResult,
   PluginSaveHook,
   PluginSaveResult,
 } from './plugin-caps/files.js';
@@ -55,6 +61,8 @@ export type {
 export type {
   PluginCard,
   PluginCardFormatting,
+  PluginChangeError,
+  PluginChangeResult,
   PluginCreateRequest,
   PluginCreateResult,
   PluginDocApi,
@@ -71,9 +79,21 @@ export type {
   PluginOutlineItem,
   PluginParagraphRole,
   PluginReadOptions,
+  PluginRemoveRequest,
+  PluginRemoveTarget,
+  PluginReplaceRequest,
+  PluginOpenDoc,
+  PluginOpenRequest,
+  PluginOpenResult,
+  PluginSelection,
+  PluginTextEdit,
+  PluginTextPart,
+  PluginTextPoint,
+  PluginTextRange,
   PluginTextSpan,
   PluginTextStyle,
 } from './plugin-caps/doc.js';
+export type { PluginSecretsApi } from './plugin-keychain.js';
 export type {
   PluginDocChangeEvent,
   PluginDocLifecycleEvent,
@@ -100,6 +120,17 @@ export type {
   PluginAnnotationsApi,
 } from './plugin-caps/annotations.js';
 export type { PluginFetchInit, PluginFetchResult, PluginNetApi } from './plugin-caps/net.js';
+export type {
+  PluginPrintApi,
+  PluginPrintBytesResult,
+  PluginPrintError,
+  PluginPrintImageRequest,
+  PluginPrintPageOptions,
+  PluginPrintPdfRequest,
+  PluginPrintShowResult,
+  PluginPrintSource,
+} from './plugin-caps/print.js';
+export type { PrintMargins, PrintPageSize } from './plugin-file-rules.js';
 
 export type ExtractedKind =
   | 'pocket'
@@ -159,6 +190,13 @@ export interface PluginStorage {
    *  modal). Writing it directly only corrupts your own settings; reads
    *  through `api.settings.get` fall back to declared defaults. */
   set(key: string, value: unknown): void;
+  /** Remove a key. `__settings` is ignored (the user's setting values
+   *  aren't the plugin's to wipe). Absent on builds before it existed:
+   *  check `typeof api.storage.delete === 'function'`. */
+  delete?(key: string): void;
+  /** Every key this plugin has stored, sorted, without `__settings`.
+   *  Absent on builds before it existed. */
+  keys?(): string[];
 }
 
 export interface PluginSettingsApi {
@@ -238,6 +276,11 @@ export interface CardMirrorPluginApi {
   showToast(message: string): void;
   storage: PluginStorage;
   settings: PluginSettingsApi;
+  /** Secrets the definition declared in `secrets` (feature id
+   *  `plugin.secrets`), kept in the OS keychain. No permission: declaring
+   *  a secret and the user entering it is the consent. Builds before it
+   *  lack it: `api.secrets?.get(key)`. */
+  readonly secrets?: PluginSecretsApi;
   /** Present on permission-aware builds (optional in the type because
    *  older hosts lack it). */
   readonly permissions?: PluginPermissionsApi;
@@ -247,13 +290,13 @@ export interface CardMirrorPluginApi {
   supports?(id: string): boolean;
   /** `ui.dialogs`. */
   readonly ui?: PluginUiApi;
-  /** `files.data`. */
+  /** `files.data` / `files.pick` / `files.save` (methods per permission). */
   readonly files?: PluginFilesApi;
   /** Any `collab.*` (methods per permission). Sessions are named by
    *  ADDRESS (`code@server`), the same on federated and non-federated
    *  builds. */
   readonly collab?: PluginCollabApi;
-  /** `doc.read` / `doc.edit` (methods per permission). */
+  /** `doc.read` / `doc.edit` / `doc.modify` / `doc.delete` / `doc.create` / `doc.open` (methods per permission). */
   readonly doc?: PluginDocApi;
   /** `doc.events`. */
   readonly events?: PluginEventsApi;
@@ -267,6 +310,8 @@ export interface CardMirrorPluginApi {
   readonly annotations?: PluginAnnotationsApi;
   /** `net.fetch` (to the hosts in the plugin's `networkHosts`). */
   readonly net?: PluginNetApi;
+  /** `print.pages`. */
+  readonly print?: PluginPrintApi;
 }
 
 /** What the registry hands `createPluginApi` for one plugin. */
@@ -289,7 +334,7 @@ export { PluginPermissionError };
  *  returns undefined when none of its permissions is granted). */
 type OptionalNamespaces = Pick<
   CardMirrorPluginApi,
-  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net'
+  'ui' | 'files' | 'collab' | 'doc' | 'events' | 'panel' | 'menu' | 'notices' | 'annotations' | 'net' | 'print'
 >;
 const NAMESPACES: {
   [K in keyof OptionalNamespaces]-?: (ctx: CapabilityContext) => OptionalNamespaces[K] | undefined;
@@ -304,6 +349,7 @@ const NAMESPACES: {
   notices: buildNoticesApi,
   annotations: buildAnnotationsApi,
   net: buildNetApi,
+  print: buildPrintApi,
 };
 
 // Which permission each namespace method needs (checked on every call):
@@ -476,6 +522,23 @@ export function createPluginApi(
           /* quota — non-fatal */
         }
       },
+      delete(key) {
+        const k = String(key);
+        if (k === PLUGIN_SETTINGS_BAG_KEY) return;
+        const bag = readBag();
+        if (!Object.prototype.hasOwnProperty.call(bag, k)) return;
+        delete bag[k];
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(bag));
+        } catch {
+          /* non-fatal */
+        }
+      },
+      keys() {
+        return Object.keys(readBag())
+          .filter((k) => k !== PLUGIN_SETTINGS_BAG_KEY)
+          .sort();
+      },
     },
     settings: {
       get(key) {
@@ -485,6 +548,7 @@ export function createPluginApi(
         return subscribePluginSettings(pluginId, cb);
       },
     },
+    secrets: buildSecretsApi(pluginId),
   };
   return self;
 }

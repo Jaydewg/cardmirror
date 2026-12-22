@@ -3140,7 +3140,8 @@ export const SETTING_METADATA: SettingMeta[] = [
     description:
       'Folders and files the file search never shows, even inside a search folder above. '
       + 'An excluded folder hides everything under it. Add entries here, or use the '
-      + 'exclude button (⊘) on a file result in the search bar.',
+      + 'exclude button (⊘) on a file result in the search bar. This only affects file '
+      + 'search: to keep plugins out of a folder, see Settings → Plugins.',
     kind: 'pathList',
     category: 'files',
     section: 'File search',

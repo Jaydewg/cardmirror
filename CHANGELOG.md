@@ -5,6 +5,71 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
+## Unreleased
+
+### Experimental
+
+- **Plugins can edit documents in place (plugin API beta 2).** New
+  permissions, each one you approve:
+  - changing existing text, but only text the plugin names exactly,
+    so it never overwrites something that changed under it;
+  - deleting text or whole cards. This one is marked **Critical** and
+    starts unticked, so a plugin can only delete content if you tick
+    it yourself;
+  - opening files from your computer, only right after you use the
+    plugin;
+  - reading what you have selected.
+
+  A plugin can never change the words or numbers of a card's
+  evidence, only how they look, and can only remove a card whole, so
+  no plugin can quietly alter a quote, even in shrunk text you don't
+  read aloud. Words a plugin adds to a card's evidence always appear
+  in square brackets. Plugins also can't add invisible characters. A plugin
+  without the delete permission can't cut a passage down to almost
+  nothing. A plugin that tries to change a lot at once in the
+  background has to wait until you next use it. Each change is one
+  Undo step. After a large change, a status-bar notice says what
+  happened and has an **Undo** button.
+- **Secret settings for plugins.** A plugin can ask for an API key or
+  token. You enter it in the plugin's gear dialog. It's stored
+  encrypted with your computer's keychain, never shown again, and
+  deleted when you uninstall the plugin. On a computer without a
+  keychain, nothing is saved.
+- **Simpler permission prompts.** Related permissions now share one
+  row, such as "Read your documents" or "Change your documents", with
+  a **Details** dropdown for choosing items one by one. A row names
+  only what the plugin actually asks for, such as "Create and open
+  documents".
+- **Plugins can read, save and print files (plugin API beta 3).** New
+  permissions, each one you approve:
+  - reading a file you pick in a file picker;
+  - saving a file where you choose in a save dialog. Plugins can
+    never save programs, scripts or installers (such as `.exe`,
+    `.sh`, `.deb`, `.rpm` or `.AppImage`), even if you rename the file
+    in the dialog;
+  - turning pages, or part of a document, into a PDF or an image, or
+    printing them. These pages can't reach the internet or your files.
+
+  The file dialogs only open right after you use the plugin.
+- **Fix: a plugin adding content no longer replaces selected text.**
+  Since plugins could first add content (1.18.30), adding text at the
+  cursor while you had text selected replaced the selection. It now
+  goes right after it.
+- **Plugins can add a paragraph after the one you're in** instead of
+  at the cursor, so they don't split the paragraph in two.
+- **Fix: a cite a plugin adds without cite formatting is body text.**
+  Since 1.18.30 such a cite turned into body text after the insert,
+  and a new document kept it as a cite only until it was edited. It is
+  now body text from the start, so text a plugin adds to a card's
+  evidence this way gets square brackets too.
+- **Fix: plugins no longer see documents from before a window
+  reloaded.** After a window recovered from a crash or a hang, plugins
+  listing open documents still saw the ones it had open before.
+- **Keep plugins out of folders.** In Settings → Plugins, **Folders
+  plugins can't open** lists folders no plugin may open documents
+  from by name. Plugins see the files there as missing. You can still
+  pick those files for a plugin yourself.
+
 ## 1.21.1 — 2026-12-16
 
 ### Fixed

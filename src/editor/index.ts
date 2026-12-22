@@ -101,6 +101,7 @@ import {
   type PluginCollabBridge,
   type PluginJoinOutcome,
 } from './plugin-api.js';
+import { pickFileBytes, printPages, rangeHtml, saveFileBytes } from './plugin-file-bridge.js';
 import { permissionConsentDialog, permissionRequestDialog } from './plugin-permission-dialog.js';
 import {
   adoptPluginFileData,
@@ -116,6 +117,9 @@ import {
   syncPluginOpenDocs,
 } from './plugin-caps/events.js';
 import { installPluginJumpHost } from './plugin-jump-host.js';
+import { installPluginDocRelay } from './plugin-doc-relay.js';
+import { runPluginInsert } from './plugin-caps/doc-edit.js';
+import { jumpToHeadingInView } from './plugin-jump.js';
 import { isPluginEnabled, reconcilePluginState } from './plugins-store.js';
 import { schedulePluginAutoUpdates } from './plugin-update.js';
 import { appVersion } from './install-info.js';
@@ -1096,6 +1100,67 @@ async function createPluginDoc(title: string, doc: PMNode): Promise<{ docUid: st
     return null;
   }
   return { docUid: uid };
+}
+
+/** Plugin `doc.open`: open a document from the system picker (no
+ *  `path`) or from an absolute path (desktop only), through the same
+ *  routing as File → Open — duplicate-window guard, slot picker, new
+ *  window. `docUid` is the doc when it opened in THIS window (a new
+ *  window, or a cancelled slot picker, leaves it null). */
+async function openPluginFile(
+  path: string | null,
+): Promise<{ docUid: string | null } | 'cancelled' | 'unavailable' | 'not-found' | 'unsupported-format'> {
+  let opened: OpenedFile | null;
+  if (path != null) {
+    const ext = /\.([A-Za-z0-9-]+)$/.exec(path)?.[1]?.toLowerCase();
+    // Main refuses recovery journals by path; say so rather than `not-found`.
+    if (!ext || !['cmir', 'docx'].includes(ext)) return 'unsupported-format';
+    const electron = getElectronHost();
+    if (!electron) return 'unavailable';
+    // Never the plain read: this one also refuses the folders excluded
+    // in Settings → Plugins, which then read as missing (`not-found`).
+    if (!electron.pluginReadFileAtPath) return 'unavailable';
+    let file: Awaited<ReturnType<typeof electron.readFileAtPath>>;
+    try {
+      const raw = await electron.pluginReadFileAtPath(path);
+      file = raw && {
+        name: raw.name,
+        bytes: raw.bytes instanceof Uint8Array ? raw.bytes : new Uint8Array(raw.bytes),
+        handle: raw.handle,
+        format: raw.format,
+        ...(raw.emptyOnDisk === true ? { emptyOnDisk: true } : {}),
+      };
+    } catch {
+      file = null;
+    }
+    if (!file) return 'not-found';
+    opened = {
+      name: file.name,
+      bytes: file.bytes,
+      handle: file.handle,
+      ...(file.emptyOnDisk === true ? { emptyOnDisk: true } : {}),
+    };
+  } else {
+    try {
+      opened = await getHost().openFile({ filters: OPEN_FILE_FILTERS });
+    } catch (err) {
+      console.error('Plugin doc.open: the picker failed:', err);
+      return 'unavailable';
+    }
+    if (!opened) return 'cancelled';
+  }
+  const docs = getSpeechDocResolver();
+  const before = new Set(docs.localUids());
+  await routeOpenedFile(opened);
+  const added = [...docs.localUids()].find((u) => !before.has(u));
+  if (added) return { docUid: added };
+  // Already open in this window: both shells focus that doc instead of
+  // opening it twice, so it is the focused one.
+  const focused = activeFile().handle;
+  if (opened.handle != null && focused != null && (await isSameOpenHandle(focused, opened.handle))) {
+    return { docUid: activeDocIdentity().sessionUid ?? null };
+  }
+  return { docUid: null };
 }
 
 /** Concatenate a folder path with a filename, handling trailing
@@ -10959,6 +11024,29 @@ installPluginJumpHost({
   // hosts below keep their argument-dropping wrappers deliberately.
   findViewForDocId,
 });
+// A plugin's `api.doc.insert` / `jumpTo` aimed at a doc in THIS window
+// from another window's copy of the plugin (main relays it; see
+// plugin-doc-relay.ts). No-ops without the preload bridge.
+{
+  const host = getElectronHost();
+  if (host?.onPluginDocOpRequest && host.sendPluginDocOpResult) {
+    installPluginDocRelay(
+      {
+        onPluginDocOpRequest: (handler) => host.onPluginDocOpRequest!(handler),
+        sendPluginDocOpResult: (msg) => host.sendPluginDocOpResult!(msg),
+      },
+      {
+        hasPermission: pluginHasPermission,
+        viewForUid: (uid) => getSpeechDocResolver().viewForUid(uid),
+        insert: runPluginInsert,
+        jump: (view, uid, headingId, part) => {
+          multiDocRaiseDocByUid?.(uid);
+          return jumpToHeadingInView(view, headingId, part);
+        },
+      },
+    );
+  }
+}
 // Inbound /replace handler - the same per-window token resolution the
 // jump host does, but silent: it mutates the addressed range and never
 // focuses, raises or scrolls anything (a flowing app calls it on every
@@ -11030,12 +11118,36 @@ async function initPlugins(): Promise<void> {
       },
       getFocusedDocUid: () => activeDocIdentity().sessionUid,
       viewForUid: (uid) => getSpeechDocResolver().viewForUid(uid),
+      // `doc.list`: the same registry `events.onDocOpen` diffs, plus
+      // main's app-wide one for the other windows' docs.
+      openDocUids: () => getSpeechDocResolver().localUids(),
+      speechDocUid: () => getSpeechDocResolver().getSpeechUid(),
+      listAllDocs: async () => {
+        const host = getElectronHost();
+        if (!host?.pluginListDocs) return null;
+        try {
+          return await host.pluginListDocs();
+        } catch {
+          return null;
+        }
+      },
+      relayDocOp: async (op, pluginId, uid, payload) => {
+        const host = getElectronHost();
+        if (!host?.pluginDocOp) return { relayed: false, reason: 'unavailable' };
+        return host.pluginDocOp({ op, pluginId, uid, payload });
+      },
       docIdentityForUid: (uid) => {
         if (!getSpeechDocResolver().viewForUid(uid)) return null;
         return { docId: resolveDocPersistentId(uid), docTitle: resolveDocFilename(uid) || 'Untitled' };
       },
       collab: pluginCollabBridge,
       createDoc: (title, doc) => createPluginDoc(title, doc),
+      openFile: (path) => openPluginFile(path),
+      // `files.pick` / `files.save` / `print.pages`: plugin-file-bridge.ts.
+      pickFileBytes,
+      saveFileBytes,
+      printPages,
+      rangeHtml,
       // Single-doc has one visible doc, so only the workspace can raise.
       raiseDoc: (uid) => multiDocRaiseDocByUid?.(uid),
       ensureDocId: () => {
