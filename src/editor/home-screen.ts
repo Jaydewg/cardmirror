@@ -58,7 +58,8 @@ import { promptForRouteChoice } from './text-prompt.js';
 import { showToast } from './toast.js';
 import { BRAND } from '../brand-build.js';
 import { buildHomeTips, type HomeTipsHandle } from './home-tips.js';
-import { pickHomeGreeting } from './home-greetings.js';
+import { HOME_GREETINGS, pickHomeGreeting } from './home-greetings.js';
+import { maybeShowSeasonalToast, seasonalGreetings } from './seasonal-greetings.js';
 
 export interface HomeScreenCallbacks {
   newDoc: () => void;
@@ -494,8 +495,10 @@ class HomeScreen {
 
   /** Put a fresh greeting under the app's name. */
   private greet(): void {
-    this.greeting = pickHomeGreeting(this.greeting);
+    // CardReflex: winter-break lines in season (seasonal-greetings.ts).
+    this.greeting = pickHomeGreeting(this.greeting, Math.random, seasonalGreetings() ?? HOME_GREETINGS);
     this.tagline.textContent = this.greeting;
+    if (this.visible) maybeShowSeasonalToast((m) => showToast(m));
   }
 
   hide(): void {
