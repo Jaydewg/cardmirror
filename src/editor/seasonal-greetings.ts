@@ -16,11 +16,11 @@ import { isAnyOverlayOpen } from './overlay-stack.js';
 export const WINTER_GREETINGS: readonly string[] = [
   'As everyone knows, no tournaments or practices happen over winter break.',
   'There are famously no debate tournaments in December. Or early January.',
-  'Your coach has definitely not scheduled a practice for the 27th.',
+  'Your coach has definitely not scheduled a practice for the 27th. Hopefully.',
   "It's a time for family, not for cards.",
-  'Your relatives would like to hear your 1AC. They would not.',
+  'Your relatives would for sure like to hear your 1AC. They would not.',
   'Close the backfile. Pass the potatoes.',
-  "Your New Year's resolution probably shouldn't be this app.",
+  "Your New Year's resolution probably shouldn't just be this app.",
   "The topic isn't the only resolution that matters this time of year.",
 ];
 
@@ -29,8 +29,9 @@ export const CHRISTMAS_GREETINGS: readonly string[] = [
   'Happy Christmas! (Why are you here? Go celebrate.)',
   'Happy Christmas! (Why are you here? Put the prep down.)',
   'Happy Christmas! (Nobody is cutting cards today. Go celebrate.)',
-  "Happy Christmas! (Take a day off from arguing. Your family doesn't count.)",
+  "Happy Christmas! (Take a day off from arguing. Your family doesn't count as a W30.)",
   'Happy Christmas! (There are zero tournaments today. Go outside.)',
+  "Happy Christmas! (No one's on any of the other servers. Go celebrate.)",
 ];
 
 /** Dec 31 only. */
@@ -48,7 +49,7 @@ export const NEW_YEAR_GREETINGS: readonly string[] = [
   'Happy New Year! (January prep can wait until tomorrow.)',
   'Happy New Year! (No ballots today. Fix your sleep schedule.)',
   "Happy New Year! (Your first resolution shouldn't be checking this app.)",
-  "The topic isn't the only resolution that matters this time of year.",
+  "The topic isn't the only resolution that matters for the new year.",
 ];
 
 export const WINTER_TOAST = 'Reminder: no debate happens over winter break. Famously.';
