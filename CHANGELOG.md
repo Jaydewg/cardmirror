@@ -40,6 +40,16 @@ bring. Below is what's new in CardReflex itself since 1.18.30.
   The Linux AppImage no longer writes crash dumps, which is what caused
   the message. To turn them back on (for example, to report a crash),
   start CardReflex with the environment variable `CM_CRASH_DUMPS=1`.
+- **The home-screen tips question stops nagging.** If you've been
+  using the app already, you won't be asked which tips you want, and
+  tips stay off (turn them on in Settings → General). New installs are
+  still asked once. "Ask me next time" now asks one more time only;
+  after that the default tips stay.
+- **Winter break.** From December 20 to January 2 the line under the
+  app's name on the home screen has something to say about the season,
+  with its own lines for Christmas, New Year's Eve and New Year's Day.
+  There's one reminder the first time you open the home screen, and it
+  doesn't repeat.
 
 ### Installing
 

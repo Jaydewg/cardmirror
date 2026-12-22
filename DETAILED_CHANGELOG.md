@@ -63,6 +63,38 @@ desktop reports a crash on every quit. `crashReporter.start` is now
 skipped when `APPIMAGE` is set on Linux, unless `CM_CRASH_DUMPS=1` (for
 debugging a real crash; the quit-time SIGBUS comes back with it).
 
+### Fixed: the home-tips question asked established profiles, and kept asking
+
+Upstream 1.20's one-time tips question (`home-tips-offer.ts`) was owed
+to every profile with `hasSeenTipsOffer` false, which on upgrade is
+every profile. So long-time users were asked as if they were new.
+"Ask me next time" (also Esc or an outside click) re-asked on every
+launch, with no limit. Two changes, marked CardReflex in the file:
+
+- **Established profiles aren't asked.** In `scheduleHomeTipsOffer`, a
+  profile that was never asked, with no tour about to run, and that has
+  seen the UI tour or changed any setting (`hasCustomizedSettings`, the
+  same check the tour uses), is settled at once: `homeTips` is set to
+  `'off'` and `hasSeenTipsOffer` to true.
+- **"Ask me next time" counts.** A per-profile localStorage marker,
+  `cm-home-tips-offer-state`, is `'owed'` once a new profile has been
+  asked. That keeps a new profile that put the question off from
+  looking established on its next launch (by then it has seen the
+  tour). The marker becomes `'deferred'` after the first put-off. A
+  second put-off returns `'settled'`: the default tips stay and the
+  question isn't asked again.
+
+### Added: winter-break greetings
+
+`src/editor/seasonal-greetings.ts` swaps the pool that upstream's
+`pickHomeGreeting` (`home-greetings.ts`) draws from during Dec 20 to
+Jan 2, local time. There are separate pools for Dec 25, Dec 31 and
+Jan 1, and the rest of the window uses a general one. A toast shows on
+the first home-screen appearance of each break; the marker is
+`cm-seasonal-greeting-<year of the December>`. The only change to
+`home-screen.ts` is the hook in `greet()`. The greetings never use the
+display name.
+
 ### Packaging
 
 - **Homebrew and winget** (`packaging/homebrew`, `packaging/winget`,
