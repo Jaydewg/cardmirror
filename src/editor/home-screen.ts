@@ -59,7 +59,7 @@ import { showToast } from './toast.js';
 import { BRAND } from '../brand-build.js';
 import { buildHomeTips, type HomeTipsHandle } from './home-tips.js';
 import { HOME_GREETINGS, pickHomeGreeting } from './home-greetings.js';
-import { maybeShowSeasonalToast, seasonalGreetings } from './seasonal-greetings.js';
+import { scheduleSeasonalToast, seasonalGreetings } from './seasonal-greetings.js';
 
 export interface HomeScreenCallbacks {
   newDoc: () => void;
@@ -498,7 +498,7 @@ class HomeScreen {
     // CardReflex: winter-break lines in season (seasonal-greetings.ts).
     this.greeting = pickHomeGreeting(this.greeting, Math.random, seasonalGreetings() ?? HOME_GREETINGS);
     this.tagline.textContent = this.greeting;
-    if (this.visible) maybeShowSeasonalToast((m) => showToast(m));
+    if (this.visible) scheduleSeasonalToast((m) => showToast(m));
   }
 
   hide(): void {

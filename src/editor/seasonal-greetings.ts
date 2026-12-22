@@ -10,6 +10,8 @@
  * Kept out of home-screen.ts so that upstream file only gains a hook.
  */
 
+import { isAnyOverlayOpen } from './overlay-stack.js';
+
 /** No debate happens over winter break. Famously. */
 export const WINTER_GREETINGS: readonly string[] = [
   'As everyone knows, no tournaments or practices happen over winter break.',
@@ -103,4 +105,53 @@ export function maybeShowSeasonalToast(
   }
   show(WINTER_TOAST);
   return true;
+}
+
+export interface SeasonalToastDeps {
+  /** Something to show it over and nothing in the way: the home screen
+   *  is up, the window has focus, and no tour or dialog is open. */
+  calm: () => boolean;
+  now?: () => Date;
+}
+
+/** The home screen is up, the window has focus, and neither the UI tour
+ *  (not an overlay) nor a dialog is in the way. */
+function defaultCalm(): boolean {
+  return (
+    document.documentElement.classList.contains('pmd-home-active') &&
+    document.hasFocus() &&
+    !isAnyOverlayOpen() &&
+    document.querySelector('.pmd-tour') === null
+  );
+}
+
+let scheduled = false;
+
+/** Show the season's toast at the first calm moment, so it never lands
+ *  under the first-run tour or the tips question. Polls for up to two
+ *  minutes; if no calm moment comes, the season stays unmarked and the
+ *  next launch tries again. One schedule per session. */
+export function scheduleSeasonalToast(
+  show: (message: string) => void,
+  deps: SeasonalToastDeps = { calm: defaultCalm },
+): void {
+  const now = deps.now ?? (() => new Date());
+  if (scheduled || winterBreakSeason(now()) === null) return;
+  scheduled = true;
+  let tries = 0;
+  const poll = setInterval(() => {
+    tries++;
+    if (tries > 240) {
+      clearInterval(poll);
+      return;
+    }
+    if (!deps.calm()) return;
+    clearInterval(poll);
+    maybeShowSeasonalToast(show, now());
+  }, 500);
+}
+
+/** Tests only. */
+export function __resetSeasonalToastForTests(): void {
+  scheduled = false;
 }

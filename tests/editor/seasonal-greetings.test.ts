@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CHRISTMAS_GREETINGS,
   NEW_YEAR_GREETINGS,
   NEW_YEARS_EVE_GREETINGS,
   WINTER_GREETINGS,
   WINTER_TOAST,
+  __resetSeasonalToastForTests,
   maybeShowSeasonalToast,
+  scheduleSeasonalToast,
   seasonalGreetings,
   winterBreakSeason,
 } from '../../src/editor/seasonal-greetings.js';
@@ -78,5 +81,46 @@ describe('seasonal greetings', () => {
     };
     expect(maybeShowSeasonalToast(show, d(2026, 12, 21), broken)).toBe(false);
     expect(shown).toEqual([]);
+  });
+});
+
+describe('the seasonal toast waits for a calm moment', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    __resetSeasonalToastForTests();
+    localStorage.clear();
+  });
+
+  it('holds off while something is in the way, then shows once', async () => {
+    vi.useFakeTimers();
+    let calm = false;
+    const shown: string[] = [];
+    const deps = { calm: () => calm, now: () => d(2026, 12, 21) };
+    scheduleSeasonalToast((m) => shown.push(m), deps);
+    scheduleSeasonalToast((m) => shown.push(m), deps); // a second home visit: no second schedule
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(shown).toEqual([]);
+    calm = true;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(shown).toEqual([WINTER_TOAST]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(shown).toHaveLength(1);
+  });
+
+  it('gives up after two minutes without marking the season', async () => {
+    vi.useFakeTimers();
+    const shown: string[] = [];
+    scheduleSeasonalToast((m) => shown.push(m), { calm: () => false, now: () => d(2026, 12, 21) });
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(shown).toEqual([]);
+    expect(localStorage.getItem('cm-seasonal-greeting-2026')).toBeNull();
+  });
+
+  it('does nothing outside the window', async () => {
+    vi.useFakeTimers();
+    const calm = vi.fn(() => true);
+    scheduleSeasonalToast(() => {}, { calm, now: () => d(2026, 11, 30) });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calm).not.toHaveBeenCalled();
   });
 });
