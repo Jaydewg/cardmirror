@@ -1,6 +1,6 @@
 {
   "name": "@cardmirror/desktop",
-  "version": "1.21.21",
+  "version": "1.21.22",
   "description": "CardMirror — Electron desktop wrapper",
   "author": "Jayden Wang",
   "homepage": "https://github.com/Jaydewg/cardmirror",

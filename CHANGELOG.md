@@ -5,7 +5,7 @@ changes in each release, written for users of the editor. For
 in-depth rationale and implementation context behind each entry,
 see `DETAILED_CHANGELOG.md`.
 
-## 1.21.21 — 2026-12-21
+## 1.21.22 — 2026-12-22
 
 > Theme colors and plugins that edit
 

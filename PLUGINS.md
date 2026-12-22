@@ -13,7 +13,7 @@ plugin API) are a DRAFT**: v1 plugins are full-trust code (see the
 install model below), and a future sandboxed v2 may change this surface
 — write plugins against it with that expectation.
 
-**Experimental: plugin API betas 2 and 3** (from CardReflex 1.21.21).
+**Experimental: plugin API betas 2 and 3** (from CardReflex 1.21.22).
 The permissions `doc.modify`, `doc.delete`, `doc.open`, `files.pick`,
 `files.save` and `print.pages`, the feature `plugin.secrets`, and
 `api.doc.selection` (under `doc.read`) ship as experimental. Their

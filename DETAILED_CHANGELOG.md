@@ -5,7 +5,7 @@ behavior, rationale, and (where useful) the implementation context
 behind a change. For a shorter, jargon-free summary of what's new
 in each release, see `CHANGELOG.md`.
 
-## 1.21.21 — 2026-12-21
+## 1.21.22 — 2026-12-22
 
 Fork release. It includes upstream v1.19.0, v1.20.0, v1.20.1, v1.20.2,
 v1.21.0 and v1.21.1, whose sections follow verbatim. The fork-only
@@ -89,9 +89,13 @@ launch, with no limit. Two changes, marked CardReflex in the file:
 `src/editor/seasonal-greetings.ts` swaps the pool that upstream's
 `pickHomeGreeting` (`home-greetings.ts`) draws from during Dec 20 to
 Jan 2, local time. There are separate pools for Dec 25, Dec 31 and
-Jan 1, and the rest of the window uses a general one. A toast shows on
-the first home-screen appearance of each break; the marker is
-`cm-seasonal-greeting-<year of the December>`. The only change to
+Jan 1, and the rest of the window uses a general one. A toast shows
+once per break, at the first calm moment on the home screen
+(`scheduleSeasonalToast`: window focused, no dialog, and no UI tour,
+which isn't an overlay), so a first launch doesn't bury it under the
+tour. The marker, `cm-seasonal-greeting-<year of the December>`, is
+written only when the toast shows. If no calm moment comes within two
+minutes, the next launch tries again. The only change to
 `home-screen.ts` is the hook in `greet()`. The greetings never use the
 display name.
 
