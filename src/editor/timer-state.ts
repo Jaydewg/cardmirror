@@ -19,6 +19,8 @@
  * without a per-tick broadcast.
  */
 
+import { addClockTime, bumpStat } from './activity-stats.js';
+
 const STORAGE_KEY = 'cardmirror-timer-state-v1';
 const CHANNEL_NAME = 'cardmirror-timer-v1';
 
@@ -186,7 +188,9 @@ function saveToStorage(): void {
  *  and notify local listeners. Single funnel for all mutations so
  *  these three side effects can't drift. */
 function setState(next: Partial<TimerState>): void {
+  const prev = state;
   state = sanitize({ ...state, ...next });
+  tallyClock(prev, state);
   saveToStorage();
   if (channel) {
     try {
@@ -196,6 +200,21 @@ function setState(next: Partial<TimerState>): void {
     }
   }
   for (const fn of listeners) fn(state);
+}
+
+/** CardReflex: activity tally (activity-stats.ts). Runs only in the window
+ *  that made the change (a broadcast from another window is applied
+ *  without setState), so each run is counted once. A run ends when the
+ *  clock stops, switches mode, or restarts; its length counts toward
+ *  that mode, capped at what was left on a countdown. */
+function tallyClock(prev: TimerState, next: TimerState, now: number = Date.now()): void {
+  if (!prev.running && next.running) bumpStat('timerStarts');
+  if (!prev.running || prev.runningSince === null) return;
+  const sameRun = next.running && next.mode === prev.mode && next.runningSince === prev.runningSince;
+  if (sameRun) return;
+  let ms = Math.max(0, now - prev.runningSince);
+  if (!isStopwatch(prev)) ms = Math.min(ms, baseForMode(prev, prev.mode));
+  addClockTime(prev.mode === 'affPrep' ? 'affPrepMs' : prev.mode === 'negPrep' ? 'negPrepMs' : 'speechMs', ms);
 }
 
 /** Subscribe to state changes. Returns an unsubscribe function. */

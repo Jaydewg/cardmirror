@@ -1,6 +1,6 @@
 # CardReflex Privacy Policy
 
-**Last updated: December 13, 2026**
+**Last updated: December 21, 2026**
 
 CardReflex is a debate evidence editor. This policy explains, in plain
 language, what happens to your data when you use it.
@@ -46,6 +46,10 @@ Everything CardReflex keeps is stored on your own computer:
   history file** per session, so you can recover an earlier version. History
   files are deleted automatically after 30 days, or whenever you delete them;
 - installed plugins and the data they store;
+- a tally of your activity, kept for possible future features: counts such as
+  files opened, saves, cards sent to speech and minutes of prep used, plus
+  which days you used the app. Numbers only, with no document content, filenames or
+  names. It is never sent anywhere;
 - crash logs and crash dumps (see §8).
 
 - If you turn on **Round Mode**: a log of outside contributions made while it
@@ -250,6 +254,8 @@ CardReflex, its own policies also apply.
 - **Round Mode log:** turning Round Mode off deletes it. The record of past
   rounds' start and end times is cleared with **Clear this record** in
   Settings → General → Round Mode.
+- **Activity tally:** turn off **Keep a private tally of your activity** in
+  Settings → General to stop counting, and use **Clear tally…** to erase it.
 - **AI and translation:** remove your API key, or just don't use those
   features.
 - **Microphone:** Windows Settings → Privacy & security → Microphone.

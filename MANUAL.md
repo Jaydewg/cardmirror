@@ -3471,6 +3471,15 @@ file search scans, and how much version history to keep.
   the crash journal guards unsaved work; this is a browsable trail
   behind your saves.
 
+**Activity tally**
+
+- **Keep a private tally of your activity** — on by default. Counts things
+  like files opened, saves, cards sent to speech, flashcards reviewed, and
+  prep and speech time run, for possible future features. Numbers
+  only: no document content, filenames or names. It stays on this device
+  and is never sent anywhere. Off stops counting and keeps what is there;
+  **Clear tally…** erases it.
+
 ### Appearance
 
 How things look. None of these change the file — only your view (see

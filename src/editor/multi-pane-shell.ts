@@ -109,6 +109,7 @@ import {
 } from './text-prompt.js';
 import { showToast } from './toast.js';
 import { recordRecent, recordRecentSave } from './recents-store.js';
+import { bumpStat, tallyFileOpened } from './activity-stats.js';
 import { reportWindowWorkspace, type WorkspaceDoc } from './workspace-store.js';
 import { slotPlanForSpeech } from './arrange-plan.js';
 import { maybeDecryptForOpen, OpenCancelledError } from './open-encrypted.js';
@@ -3644,6 +3645,7 @@ class MultiPaneShell {
     // screen never mounts in this window; the entry surfaces in other
     // windows' home screens and on the next launch.
     if (typeof opened.handle === 'string') {
+      tallyFileOpened(format);
       recordRecent({ handle: opened.handle, filename: opened.name, format });
     }
     // DOM focus into the just-opened doc so keyboard chords work with
@@ -3819,6 +3821,7 @@ class MultiPaneShell {
       ? slotPlanForSpeech(settings.get('arrangeSpeechSide')).speechSlot
       : await this.promptForSlot(`Speech ${trimmed}`);
     if (!target) return;
+    bumpStat('speechDocsCreated'); // CardReflex: activity tally
     const format = settings.get('defaultSpeechDocFormat');
     const filename = formatSpeechFilename(trimmed, format);
     const includePocket = settings.get('includeSpeechDocPocket');

@@ -21,6 +21,7 @@ import { logRoundEntry, roundModeState } from '../round-mode/round-mode.js';
 import { getElectronHost } from '../host/index.js';
 import { settings } from '../settings.js';
 import { cleanSubject } from './send-subject.js';
+import { bumpStatSince } from '../activity-stats.js';
 
 /** Round Mode: record items that arrived during the round. Every window
  *  sees the same inbox, so each item is written once, keyed by its id. */
@@ -161,6 +162,9 @@ class InboxStore {
     this.items = items;
     recordRecentSenders(items);
     noteReceivedForRound(items);
+    // CardReflex: activity tally. Every window sees the same inbox; the
+    // high-water mark counts each item once.
+    bumpStatSince('cardsReceived', items.map((it) => it.receivedAt));
   }
 
   /** Drop items whose sender is blocked. Blocked cards stay in the raw
@@ -219,6 +223,7 @@ class InboxStore {
     if (additions.length === 0) return;
     this.items = [...additions, ...this.items];
     noteReceivedForRound(additions);
+    bumpStatSince('cardsReceived', additions.map((it) => it.receivedAt));
     writeLocal(this.items);
     this.fire();
   }

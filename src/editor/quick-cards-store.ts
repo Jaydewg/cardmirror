@@ -23,6 +23,7 @@
 
 import { getElectronHost } from './host/index.js';
 import { WebSharedStore } from './web-shared-store.js';
+import { bumpStat } from './activity-stats.js';
 
 export interface QuickCard {
   /** UUID minted at creation — stable identity. */
@@ -233,6 +234,7 @@ class QuickCardsStore {
   /** Add-or-replace by id. Used by both Add (new card) and the manage
    *  surface's edit (existing card). */
   async upsert(card: QuickCard): Promise<void> {
+    if (!this.cards.some((c) => c.id === card.id)) bumpStat('quickCardsAdded'); // CardReflex: activity tally
     this.cards = [...this.cards.filter((c) => c.id !== card.id), card];
     const electron = getElectronHost();
     if (electron) {

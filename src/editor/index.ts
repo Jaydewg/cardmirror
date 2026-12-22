@@ -181,6 +181,7 @@ import { bulkCompressEnabled } from './bulk-compress-gate.js';
 import { openClean, runCleanSingleFileWeb } from './clean-ui.js';
 import { homeScreen, type HomeScreenCallbacks } from './home-screen.js';
 import { recordRecent, recordRecentExport, recordRecentSave, removeRecent, listRecents, clearRecents, subscribeRecents, type RecentFile } from './recents-store.js';
+import { bumpStat, markActiveDay, tallyFileOpened } from './activity-stats.js';
 import { buildMenuRecents } from './menu-recents.js';
 import {
   reportWindowWorkspace,
@@ -989,6 +990,7 @@ async function runNewSpeechDocumentSingleDoc(): Promise<void> {
   if (speechName == null) return;
   if (!speechName) return;
   const trimmed = speechName;
+  bumpStat('speechDocsCreated'); // CardReflex: activity tally
 
   const format = settings.get('defaultSpeechDocFormat');
   const initialFilename = formatSpeechFilename(trimmed, format);
@@ -2727,6 +2729,7 @@ if (homeBtn) {
  *     Cancel → bail. Esc / overlay click also cancel.
  */
 async function onNewDocClicked(): Promise<void> {
+  bumpStat('docsCreated'); // CardReflex: activity tally
   if (multiDocActive && multiDocOnNewDoc) {
     void multiDocOnNewDoc();
     return;
@@ -7885,6 +7888,7 @@ function mountOpenedSingleDoc(args: {
   // A recovered/salvaged doc has no path yet — don't record an
   // unreopenable (handle-null) recent; Save records it once written.
   if (args.recordAsRecent) {
+    tallyFileOpened(args.format);
     recordRecent({
       handle: typeof args.handle === 'string' ? args.handle : null,
       filename: args.name,
@@ -8046,6 +8050,7 @@ async function loadFileInPlace(file: {
     if (electron) void electron.openPathRegister(file.handle);
   }
   if (!file.recovered) {
+    tallyFileOpened(file.format);
     recordRecent({ handle: typeof file.handle === 'string' ? file.handle : null, filename: file.filename, format: file.format });
   }
   homeScreen.hide();
@@ -8116,6 +8121,7 @@ const homeCallbacks: HomeScreenCallbacks = {
   // home and route through the shell flows, which present the
   // slot-routing UI over the now-visible workspace.
   newDoc: () => {
+    bumpStat('docsCreated'); // CardReflex: activity tally
     if (multiDocActive) {
       homeScreen.hide();
       void multiDocOnNewDoc?.();
@@ -8830,6 +8836,7 @@ async function createSpeechDocInPlace(): Promise<boolean> {
     okLabel: 'Create',
   });
   if (!speechName) return false;
+  bumpStat('speechDocsCreated'); // CardReflex: activity tally
   const format = settings.get('defaultSpeechDocFormat');
   const filename = formatSpeechFilename(speechName, format);
   const docNode = settings.get('includeSpeechDocPocket')
@@ -11445,6 +11452,10 @@ function positionRightTray(): void {
 // Load the per-user Learn annotation store (flashcards / schedules /
 // anchors) so review counts + the comments column have it available.
 void loadLearnStore();
+// CardReflex: activity tally of days used. On boot, and on focus so a
+// window left open overnight still counts the next day.
+markActiveDay();
+window.addEventListener('focus', () => markActiveDay());
 // Round Mode: read whether a round is on before anything can ask the AI
 // gate, and put its toggle in the ribbon (not in Lite).
 void loadRoundMode();

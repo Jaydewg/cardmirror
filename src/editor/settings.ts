@@ -18,6 +18,7 @@ import { PICKUP_CHORD_DEFAULT, normalizePickupChord } from './pickup-chord.js';
 import { DEFAULT_SPEECH_FILENAME_TEMPLATE } from './speech-filename-default.js';
 import { BRAND } from '../brand-build.js';
 import { DEFAULT_APP_THEME } from './app-theme.js';
+import { setActivityStatsGate } from './activity-stats.js';
 import {
   migrateLegacyAppearance,
   sanitizeExtendedAppTheme,
@@ -728,6 +729,9 @@ export interface Settings {
   /** Hide the Round Mode button in the ribbon while Round Mode is off.
    *  It always shows while a round is on. Off by default. */
   hideRoundModeButton: boolean;
+  /** CardReflex: keep a private tally of the user's activity on this
+   *  device (activity-stats.ts). On by default; numbers only. */
+  activityStats: boolean;
   /** Whether the ribbon shows a vertically stacked Undo / Redo button
    *  pair at the far left (right of the timer panel when that's on
    *  the left, left of the file buttons). Off by default — undo/redo
@@ -2020,6 +2024,7 @@ const DEFAULTS: Settings = {
   iconSet: 'modern',
   showDocNameChip: false,
   hideRoundModeButton: false,
+  activityStats: true,
   showUndoRedoButtons: false,
   checkForUpdatesOnLaunch: true,
   updateChecksPausedUntil: 0,
@@ -4049,6 +4054,18 @@ export const SETTING_METADATA: SettingMeta[] = [
     section: 'Backup',
     aliases: ['version history', 'snapshots', 'backup versions', 'recover version', 'history'],
   },
+  {
+    // CardReflex: the activity tally (activity-stats.ts). The Clear button and
+    // this year's numbers sit just below, in the Activity tally section.
+    key: 'activityStats',
+    label: 'Keep a private tally of your activity',
+    description:
+      'On by default. Counts things like files opened, saves, cards sent to speech, and prep and speech time run, for possible future features. Numbers only: no document content, filenames or names. The tally stays on this device and is never sent anywhere. Turning this off stops counting and keeps what is there; Clear tally below erases it.',
+    kind: 'toggle',
+    category: 'general',
+    section: 'Activity tally',
+    aliases: ['stats', 'statistics', 'usage', 'tally', 'activity'],
+  },
 
   {
     key: 'headingMode',
@@ -5234,6 +5251,8 @@ function sanitize(s: Settings): Settings {
     iconSet: s.iconSet === 'classic' ? 'classic' : 'modern',
     showDocNameChip: !!s.showDocNameChip,
     hideRoundModeButton: s.hideRoundModeButton === true,
+    // Default-on: only an explicit `false` turns the tally off.
+    activityStats: s.activityStats !== false,
     showUndoRedoButtons: !!s.showUndoRedoButtons,
     checkForUpdatesOnLaunch: !!s.checkForUpdatesOnLaunch,
     updateChecksPausedUntil:
@@ -6562,6 +6581,8 @@ function sanitizePairingStarred(
 
 /** Singleton store. */
 export const settings = new SettingsStore();
+// CardReflex: the activity tally counts only while its setting is on.
+setActivityStatsGate(() => settings.get('activityStats'));
 
 /** One-shot migration for the 2026-07-27 default flip: automatic update
  *  checks became opt-OUT. `persist()` snapshots EVERY settings key, so

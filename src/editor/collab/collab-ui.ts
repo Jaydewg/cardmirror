@@ -93,6 +93,7 @@ import { CollabSession } from './collab-session.js';
 import { compareAppVersions } from '../relay-protocol.js';
 import { appVersion } from '../install-info.js';
 import { BRAND } from '../../brand-build.js';
+import { bumpStat } from '../activity-stats.js';
 
 /** The largest reorder (in moves) a session can undo. A multi-move edit
  *  is one undo step per move, and undoing it costs more than linearly:
@@ -1316,6 +1317,7 @@ async function startSessionFlowInner(
       () => true,
       () => false,
     );
+    bumpStat('coEditSessions'); // CardReflex: activity tally
     showToast(
       copied
         ? getElectronHost()
@@ -1608,6 +1610,7 @@ async function joinSessionWithCodeInner(
           : 'Joined the session',
     );
     deps.getView()?.focus();
+    bumpStat('coEditSessions'); // CardReflex: activity tally
     report('joined');
     return true;
   } catch (err) {

@@ -38,6 +38,8 @@
  * opened file.
  */
 
+import { bumpStat } from './activity-stats.js';
+
 const STORAGE_KEY = 'pmd-recent-files';
 const MAX_RECENTS = 10;
 const EXPORTS_STORAGE_KEY = 'pmd-recent-exports';
@@ -139,6 +141,7 @@ export function recordRecentExport(file: {
   format: 'cmir' | 'docx' | null;
 }): void {
   if (!file.filename) return;
+  bumpStat('speechDocsSent'); // CardReflex: activity tally
   const entry: RecentFile = {
     handle: typeof file.handle === 'string' && file.handle ? file.handle : null,
     filename: file.filename,
@@ -171,6 +174,8 @@ export function recordRecentSave(
   opts: { auto: boolean },
 ): void {
   if (!file.filename) return;
+  // CardReflex: every save counts toward the activity tally, unthrottled.
+  bumpStat(opts.auto ? 'autosaves' : 'saves');
   const handle = typeof file.handle === 'string' && file.handle ? file.handle : null;
   if (opts.auto) {
     const items = read();

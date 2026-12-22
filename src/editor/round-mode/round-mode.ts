@@ -21,6 +21,7 @@ import {
   type RoundVerdict,
 } from './round-store.js';
 import { sha256Hex } from './round-hash.js';
+import { bumpStat } from '../activity-stats.js';
 
 let state: RoundState = parseRoundState(null);
 let loadPromise: Promise<void> | null = null;
@@ -96,6 +97,7 @@ function newRoundId(): string {
 }
 
 export function startRoundMode(): Promise<void> {
+  bumpStat('rounds'); // CardReflex: activity tally
   return send({ op: 'start', at: Date.now(), id: newRoundId(), info: roundAppInfo() });
 }
 
