@@ -823,6 +823,10 @@ activate(api) {
 
 #### Dialogs (`ui.dialogs` → `api.ui`)
 
+How plugin dialogs, notices and panels should look and read, and what
+CardReflex guarantees about them, is in
+[`INTERFACE.md` → Part B](./INTERFACE.md#part-b-plugin-facing-interface).
+
 ```ts
 const picked = await api.ui?.choose({
   message: 'Which session?',

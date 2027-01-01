@@ -28,7 +28,11 @@ targets fidelity with both.
 | Path | What it is |
 |------|------------|
 | `PROJECT.md` | This file — orientation and index. |
+| `MISSION.md` | What CardReflex is for and what it isn't; the usage tiers the other policies build on. |
+| `COMPATIBILITY.md` | What keeps working across versions, the interoperability contracts, breaking-change levels, and versioning. |
+| `INTERFACE.md` | Interface guidelines (the HIG): UI, plugin-facing UI, and naming and evolving programmatic interfaces. |
 | `ARCHITECTURE.md` | The design: schema, round-trip contract, rendering model, editing rules, and the feature roadmap. |
+| `PLUGINS.md` | The plugin and flowing-app contract: packaging, permissions, the capability API, the bridge. |
 | `README.md` | User-facing install and usage; build-from-source. |
 | `MANUAL.md` | The full user manual — every feature in plain terms. |
 | `CHANGELOG.md` | Release notes for users. |
@@ -37,7 +41,7 @@ targets fidelity with both.
 | `apps/desktop/` | The Electron desktop shell. |
 | `tests/`, `benchmarks/` | Round-trip and performance suites (point `CARDMIRROR_DOCS_DIR` at your own `.docx` fixtures). |
 
-New contributor: read this file, then `ARCHITECTURE.md`.
+New contributor: read this file, then `MISSION.md`, then `ARCHITECTURE.md`.
 
 ## Status
 

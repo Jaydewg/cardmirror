@@ -307,6 +307,9 @@ hard `<w:br type="page"/>` becomes a `page_break` node rendered as a faint
 divider. The editing surface ignores them; a future print/PDF export can
 honor them.
 
+For how new UI should look, behave and read, see
+[`INTERFACE.md`](./INTERFACE.md).
+
 **Navigation panel.** A side panel showing the heading hierarchy, like
 Word's Navigation Pane, derived by walking the schema's heading nodes and
 grouping by outline level. It provides jump-to, collapse/expand
@@ -845,4 +848,6 @@ The importer drops these and the exporter never emits them:
 - **Footnotes / endnotes** — rare in debate docs; not worth modeling.
 - **Localization** beyond English, schema migration/versioning (while the
   user base is small, breaking changes are recoverable by hand), and
-  file-version history (undo + autosave suffice for v1).
+  file-version history (undo + autosave suffice for v1). For CardReflex,
+  schema migration is governed by
+  [`COMPATIBILITY.md`](./COMPATIBILITY.md#cmir-files) instead.
